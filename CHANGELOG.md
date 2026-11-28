@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+## [2.32.2] – 2026-11-28
+
 - Fixed: On the iPhone the model menu in the "Start a run" dialog (and the stage menu of a run whose stage is gone) did not open. Both now use the app's own menu instead of the system picker.
 
 ## [2.32.1] – 2026-11-28
