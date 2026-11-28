@@ -14,7 +14,7 @@ test.describe.configure({ mode: 'serial' });
 test('the examples arrive with the cockpit, a bug fix runs through a decision and a conditional stage', async ({ page }) => {
   await enableFeature(page, 'cockpit');
   await expect
-    .poll(async () => (await serverNotes(page.request)).filter((n) => /^_process-[0-9a-f-]+\.md$/.test(n.path) && n.content.includes('type: process')).length)
+    .poll(async () => (await serverNotes(page.request)).filter((n) => /^_process-[0-9a-f-]+\.md$/.test(n.path) && n.content.includes('type: process') && /"key": "(fehlerbehebung|wasserfall)"/.test(n.content)).length)
     .toBe(2);
 
   await page.goto('/processes');
@@ -157,6 +157,18 @@ test('on a phone a run starts without the Enter key: the typed repository counts
   await expect(page.locator('[data-model-card="wasserfall"]')).toHaveCount(1);
   await page.locator('[data-model-card="fehlerbehebung"]').getByRole('button', { name: 'Start a run' }).locator('visible=true').click();
   const start = page.locator('[data-process-start]');
+  // The model is picked from the app's own menu (the iPhone's native picker did not open in the sheet)
+  const modelField = start.getByRole('combobox', { name: 'Model' });
+  await modelField.click();
+  const modelOptions = page.getByRole('listbox');
+  const current = await modelField.innerText();
+  // Other tests of the same account may add models: pick any other one, then the bug fix again
+  await modelOptions.getByRole('option').filter({ hasNotText: current }).first().click();
+  await expect(modelOptions).toHaveCount(0);
+  await expect(modelField).not.toHaveText(current);
+  await modelField.click();
+  await page.getByRole('listbox').getByRole('option', { name: current, exact: true }).click();
+  await expect(modelField).toHaveText(current);
   await start.locator('[data-process-title]').fill(`Phone ${uid()}`);
   await expect(start.locator('[data-process-start-missing]')).toHaveText('Add at least one repository · Target branch missing');
   // Typed, not confirmed with Enter
