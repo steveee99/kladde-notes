@@ -4,6 +4,18 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- Changed: Design polish on Home. The page actions stand on the line of the date's summary, and "Capture" is the page's one filled button (Ctrl/⌘+Shift+E, also a pencil in the top bar on every page) instead of a floating button over the content on the desktop. A "This week" strip shows the seven days with dots where tasks are due and the next ones below; a day opens its daily note. Projects are cards with a progress bar from their ticked tasks, and with no project yet the page says how to make one.
+- Changed: The navigation rail is grouped into the day (Home, daily note, notes), the work (tasks … inbox) and the overview (graph, tags …). The new-note button and the side panel toggle left the rail: "+" sits in the side panel's caption, and the toggle shows in the rail only while the panel is collapsed.
+- Changed: The PARA folders in the tree show their color as a dot (projects amber, areas violet, resources green, archive grey, Zettelkasten pink, the inbox in the accent) with the order number set quietly in front.
+- Changed: The status bar shows the sync position (`seq`) and who else is working right now and where ("Ben is in “Offline conflicts”"; a click opens the note).
+- Changed: In a note, title, properties and text share one left edge; the notebook margin lines moved left of the text. An inbox note has one "Sort in" menu instead of five buttons. Words and reading time stand right of the breadcrumb (the character count is in their tooltip).
+- Changed: On the desktop the formatting bar appears above selected text (bold, link, code, heading, list, task) instead of covering the bottom of the note; phones and touch tablets keep the bar above the keyboard. Uploads and attachments stay in the slash menu.
+- Changed: Backlinks show the sentence that links to the note instead of the start of the other note. The outline in the inspector is a thin table of contents with the section in view marked in the accent.
+- Changed: Repeat rules read as people say them: "alle 3 Tage", "wöchentlich", "jeden Mo, Do" ("every 3 days", "weekly", "every Mon, Thu"). Due date pills drop their calendar symbol; the color already says "date".
+- Changed: Task rows show their date button only on hover or keyboard focus with a mouse; touch screens always see it. The new-task field just says "New task" and shows `due:` and `every:` hints while it has focus. The inbox count on Home reads "2 new".
+- Changed: Phones: Home has a shorter date and chips for overdue, today and inbox instead of the tall header button; the daily note is an icon in the top bar, the list/board switch is left to larger screens and the capture button is a square with just the pencil. Offline and the demo are said in words in the top bar instead of a violet cloud.
+- Changed: The tab row stays out of Home; the welcome note no longer starts with a table of contents.
+
 ## [2.32.1] – 2026-11-28
 
 - Fixed: On iPhone and iPad, tapping a field with small text (the process pages, the script editor and most other fields) zoomed the app in, and with pinch zoom switched off there was no way back out. The app now keeps iOS from zooming in on focus; pinching still follows the "Pinch to zoom" setting.

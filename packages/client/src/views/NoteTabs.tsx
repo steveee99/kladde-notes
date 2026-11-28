@@ -90,7 +90,8 @@ export function NoteTabs() {
 
   const roleConfig = vault.roleConfig();
   const tabs = ids.map((id) => vault.get(id)).filter((n): n is NonNullable<typeof n> => !!n);
-  if (!tabs.length) return null;
+  // Home is the day sheet with its own header and "recently edited": the tabs come back with the next note
+  if (!tabs.length || path === '/') return null;
 
   const menuActions = (id: string): MenuAction[] => {
     const at = ids.indexOf(id);

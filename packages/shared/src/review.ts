@@ -15,6 +15,8 @@ export interface ProjectInfo {
   folder: string;
   status: string;
   openTasks: number;
+  /** Ticked tasks in the project note (for its progress) */
+  doneTasks: number;
   nextDue: string | null;
   updatedAt: number;
 }
@@ -43,7 +45,8 @@ export function projectsOf(notes: ReviewNote[], today = new Date(), config: Role
     .filter((n) => isProjectNote(n.path, config))
     .map((n) => {
       const meta = extractMeta(n.path, n.content);
-      const open = parseTasks(n.content, today).filter((t) => !t.done);
+      const all = parseTasks(n.content, today);
+      const open = all.filter((t) => !t.done);
       const due = open.map((t) => t.due).filter((d): d is string => !!d).sort();
       return {
         id: n.id,
@@ -51,6 +54,7 @@ export function projectsOf(notes: ReviewNote[], today = new Date(), config: Role
         folder: meta.folder,
         status: (meta.frontmatter.status ?? 'aktiv').toLowerCase(),
         openTasks: open.length,
+        doneTasks: all.length - open.length,
         nextDue: due[0] ?? null,
         updatedAt: n.updatedAt,
       };

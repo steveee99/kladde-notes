@@ -1,4 +1,6 @@
-import { Archive, ArchiveRestore, Briefcase, Hash, Library, Lightbulb, Target, Unlink } from '../lib/icons';
+import { useRef, useState } from 'react';
+import { Archive, ArchiveRestore, Briefcase, ChevronDown, Hash, Library, Lightbulb, Target, Unlink } from '../lib/icons';
+import { ContextMenu, type MenuAction, type MenuAnchor } from './ContextMenu';
 import { DEFAULT_PARA_FOLDERS, PROJECT_STATUSES, ZETTEL_TYPES, extractMeta, isProjectNote, restoreTarget, roleOfPath, splitPath } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import type { LocalNote } from '../data/db';
@@ -35,36 +37,7 @@ export function ParaBar({ note }: { note: LocalNote }) {
 
   return (
     <div className="mb-3 flex flex-wrap items-center gap-2 text-sm anim-fade-in">
-      {showInboxActions && (
-        <>
-          <span className="section-label">{t('para.sortLabel')}</span>
-          <div className="edit-only flex flex-wrap items-center gap-1.5">
-            {features.para.enabled && (
-              <>
-                <button className="chip" onClick={() => void vault.moveNote(note.id, features.para.folders.projects)}>
-                  <Briefcase size={13} /> {projectsLabel}
-                </button>
-                <button className="chip" onClick={() => void vault.moveNote(note.id, features.para.folders.areas)}>
-                  <Target size={13} /> {shortLabel(features.para.folders.areas)}
-                </button>
-                <button className="chip" onClick={() => void vault.moveNote(note.id, features.para.folders.resources)}>
-                  <Library size={13} /> {shortLabel(features.para.folders.resources)}
-                </button>
-              </>
-            )}
-            {features.zettel.enabled && (
-              <button className="chip" onClick={() => void vault.toZettel(note.id)}>
-                <Lightbulb size={13} /> {t('para.zettelBtn')}
-              </button>
-            )}
-            {features.para.enabled && (
-              <button className="chip" onClick={() => void vault.archiveNote(note.id)}>
-                <Archive size={13} /> {t('para.archiveBtn')}
-              </button>
-            )}
-          </div>
-        </>
-      )}
+      {showInboxActions && <SortInMenu note={note} projectsLabel={projectsLabel} shortLabel={shortLabel} />}
 
       {showProjectControls && (
         <>
@@ -128,5 +101,48 @@ export function ParaBar({ note }: { note: LocalNote }) {
         )
       )}
     </div>
+  );
+}
+
+/**
+ * "Sort in" for an inbox note: one quiet button that opens the destinations (projects, areas, resources, Zettel,
+ * archive) as a menu, instead of a row of five equally loud buttons.
+ */
+function SortInMenu({ note, projectsLabel, shortLabel }: { note: LocalNote; projectsLabel: string; shortLabel: (folder: string) => string }) {
+  const [anchor, setAnchor] = useState<MenuAnchor | null>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  const features = vault.features();
+  const folders = features.para.folders;
+  const actions: MenuAction[] = [
+    ...(features.para.enabled
+      ? [
+          { icon: Briefcase, label: projectsLabel, onSelect: () => void vault.moveNote(note.id, folders.projects) },
+          { icon: Target, label: shortLabel(folders.areas), onSelect: () => void vault.moveNote(note.id, folders.areas) },
+          { icon: Library, label: shortLabel(folders.resources), onSelect: () => void vault.moveNote(note.id, folders.resources) },
+        ]
+      : []),
+    ...(features.zettel.enabled ? [{ icon: Lightbulb, label: t('para.zettelBtn'), onSelect: () => void vault.toZettel(note.id) }] : []),
+    ...(features.para.enabled ? [{ icon: Archive, label: t('para.archiveBtn'), onSelect: () => void vault.archiveNote(note.id) }] : []),
+  ];
+  return (
+    <span className="edit-only">
+      <button
+        ref={button}
+        type="button"
+        className="btn-outlined !h-7 !gap-1.5 !px-2.5 text-label-m"
+        aria-haspopup="menu"
+        aria-expanded={!!anchor}
+        onClick={(e) => {
+          // Opens below the button, aligned to its left edge (the note's column)
+          const r = e.currentTarget.getBoundingClientRect();
+          setAnchor(anchor ? null : { x: r.left, y: r.bottom + 4 });
+        }}
+      >
+        <span aria-hidden className="para-dot !mx-0" data-role="inbox" />
+        {t('para.sortLabel')}
+        <ChevronDown size={14} className={`transition-transform duration-150 ${anchor ? 'rotate-180' : ''}`} />
+      </button>
+      {anchor && <ContextMenu anchor={anchor} actions={actions} label={t('para.sortLabel')} onClose={() => setAnchor(null)} returnFocus={button.current} />}
+    </span>
   );
 }

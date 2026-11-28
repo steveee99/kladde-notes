@@ -83,7 +83,8 @@ export function OutlinePanel({
           </button>
         </div>
       )}
-      <ul className="space-y-0.5" role="list" aria-label={t('note.tabToc')}>
+      {/* A thin rule on the left like a table of contents; the section in view carries the accent on it */}
+      <ul className="ml-1 border-l border-line2" role="list" aria-label={t('note.tabToc')}>
         {headings.map((h, i) => {
           const isActive = i === active;
           const isFolded = folded.has(h.from);
@@ -92,15 +93,15 @@ export function OutlinePanel({
             <li key={`${h.from}-${i}`} {...dropProps(i)} className="relative">
               {over === i && <div aria-hidden className="pointer-events-none absolute inset-x-2 -top-px h-0.5 rounded-full bg-primary" />}
               <div
-                className={`state-layer group flex min-h-10 items-center rounded-full ${dragging === i ? 'opacity-40' : ''} ${
-                  isActive ? 'bg-secondary-container text-on-secondary-container' : ''
+                className={`group relative -ml-px flex min-h-8 items-center border-l-2 ${dragging === i ? 'opacity-40' : ''} ${
+                  isActive ? 'border-acc text-strong' : 'border-transparent hover:border-line2'
                 }`}
                 style={{ paddingLeft: `${(h.level - 1) * 12}px` }}
               >
                 <button
                   type="button"
                   disabled={!foldable}
-                  className={`state-layer flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-on-surface-variant transition-opacity disabled:opacity-0 ${
+                  className={`flex h-7 w-6 shrink-0 items-center justify-center rounded text-muted transition-opacity disabled:opacity-0 ${
                     isFolded ? '' : 'opacity-60 group-hover:opacity-100'
                   }`}
                   aria-label={isFolded ? t('note.outlineExpand', { text: h.text }) : t('note.outlineCollapse', { text: h.text })}
@@ -108,7 +109,7 @@ export function OutlinePanel({
                   title={isFolded ? t('note.outlineExpand', { text: h.text }) : t('note.outlineCollapse', { text: h.text })}
                   onClick={() => view && toggleSectionFold(view, h.from)}
                 >
-                  {isFolded ? <ChevronRight size={20} /> : <ChevronDown size={20} />}
+                  {isFolded ? <ChevronRight size={15} /> : <ChevronDown size={15} />}
                 </button>
                 <button
                   ref={isActive ? activeRef : undefined}
@@ -126,9 +127,9 @@ export function OutlinePanel({
                   }}
                   onClick={() => onJump(h.from)}
                   title={canDrag ? t('note.outlineItemHint', { text: h.text }) : t('note.tocJumpHint', { text: h.text })}
-                  className={`min-w-0 flex-1 truncate py-2 pr-4 text-left ${
-                    h.level === 1 ? 'text-label-l' : h.level === 2 ? 'text-body-m' : 'text-body-s'
-                  } ${isActive ? '' : h.level <= 2 ? 'text-on-surface' : 'text-on-surface-variant'} ${canDrag ? 'cursor-grab active:cursor-grabbing' : ''}`}
+                  className={`min-w-0 flex-1 truncate rounded py-1.5 pr-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-acc ${
+                    h.level === 1 ? 'text-body-m font-medium' : h.level === 2 ? 'text-body-m' : 'text-body-s'
+                  } ${isActive ? '' : h.level <= 2 ? 'text-soft hover:text-text' : 'text-muted hover:text-text'} ${canDrag ? 'cursor-grab active:cursor-grabbing' : ''}`}
                 >
                   {resolveVariables(h.text, variables)}
                 </button>

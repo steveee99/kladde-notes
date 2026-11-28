@@ -56,6 +56,34 @@ export function extractMeta(path: string, content: string): NoteMeta {
   return { title: data.title || name, folder, tags: [...tags], links: [...links], frontmatter: data };
 }
 
+/**
+ * The line of `content` that links to one of `targets` (`[[Target]]`, `[[Target|alias]]`, `[[Target#heading]]`), as
+ * plain text with the link in the middle of at most `length` characters; null when no line links there. Backlink
+ * lists show it instead of the start of the note, so one sees why the note links here.
+ */
+export function linkContext(content: string, targets: string[], length = 120): string | null {
+  const names = targets.map((n) => n.trim().toLowerCase()).filter(Boolean);
+  if (!names.length) return null;
+  const { body } = parseFrontmatter(content);
+  for (const line of body.split('\n')) {
+    let hit = false;
+    for (const m of line.matchAll(/\[\[([^\]|#\n]+)(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]/g)) {
+      if (names.includes(m[1].trim().toLowerCase())) hit = true;
+    }
+    if (!hit) continue;
+    // Heading anchors are not part of what a reader sees: [[Note#Heading]] reads as "Note"
+    const text = excerpt(line.replace(/\[\[([^\]|#\n]+)#[^\]|\n]*/g, '[[$1'), 10_000);
+    if (!text) continue;
+    if (text.length <= length) return text;
+    // Center the window on the first link target that appears in the plain text
+    const lower = text.toLowerCase();
+    const at = Math.max(0, ...names.map((n) => lower.indexOf(n)).filter((i) => i >= 0).slice(0, 1));
+    const start = Math.max(0, Math.min(at - Math.floor(length / 3), text.length - length));
+    return `${start > 0 ? '… ' : ''}${text.slice(start, start + length).trim()}${start + length < text.length ? ' …' : ''}`;
+  }
+  return null;
+}
+
 /** First lines of text without markup, for list previews */
 export function excerpt(content: string, length = 140): string {
   const { body } = parseFrontmatter(content);

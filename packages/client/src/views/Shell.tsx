@@ -59,6 +59,7 @@ import {
   pdfNoteOf,
   remoteNoteOf,
   projectTitleOf,
+  roleOfFolder,
   splitPath,
   toDateString,
 } from '@kladde/shared';
@@ -127,9 +128,12 @@ function NewNoteButton({
   recipe,
   folder,
   onNavigate,
+  compact,
 }: {
   zettel: boolean;
   recipe: boolean;
+  /** Desktop side panel: a "+" and a small chevron in the panel's caption row instead of a full-width button */
+  compact?: boolean;
   /** The folder that is open (or holds the open note): new notes start there (null: the Inbox) */
   folder: string | null;
   onNavigate?: () => void;
@@ -144,7 +148,7 @@ function NewNoteButton({
     if (!open) return;
     const place = () => {
       const r = wrapRef.current?.getBoundingClientRect();
-      if (r) setPos({ left: r.left, top: r.bottom + 6, width: r.width });
+      if (r) setPos({ left: compact ? Math.max(8, r.right - 220) : r.left, top: r.bottom + 6, width: compact ? 220 : r.width });
     };
     place();
     const onDown = (e: PointerEvent) => {
@@ -177,19 +181,25 @@ function NewNoteButton({
 
   return (
     <div ref={wrapRef} className="edit-only flex shrink-0 gap-0.5">
-      <button className="btn-tonal min-w-0 flex-1 !rounded-r-md" onClick={() => run(() => newNote(folder ?? undefined))}>
-        <Plus size={16} /> <span className="truncate">{t('nav.newNote')}</span>
-      </button>
+      {compact ? (
+        <button type="button" className="btn-icon h-8 w-8" onClick={() => run(() => newNote(folder ?? undefined))} title={t('nav.newNote')} aria-label={t('nav.newNote')}>
+          <Plus size={18} />
+        </button>
+      ) : (
+        <button className="btn-tonal min-w-0 flex-1 !rounded-r-md" onClick={() => run(() => newNote(folder ?? undefined))}>
+          <Plus size={16} /> <span className="truncate">{t('nav.newNote')}</span>
+        </button>
+      )}
       <button
         type="button"
-        className="btn-tonal !rounded-l-md !px-2.5"
+        className={compact ? 'btn-icon h-8 w-6' : 'btn-tonal !rounded-l-md !px-2.5'}
         aria-haspopup="menu"
         aria-expanded={open}
         aria-label={t('nav.newNoteMore')}
         title={t('nav.newNoteMore')}
         onClick={() => setOpen((v) => !v)}
       >
-        <ChevronDown size={18} className={`transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
+        <ChevronDown size={compact ? 15 : 18} className={`transition-transform duration-200 ${open ? 'rotate-180' : ''}`} />
       </button>
       <input
         ref={pdfInput}
@@ -301,12 +311,24 @@ export function SyncBadge({ compact, status }: { compact?: boolean; status?: boo
     );
   }
   // The demo has no server: say where the notes are instead of a sync state
+  // The state in words and in a quiet color: violet means "planned" in Kladde, not "no server"
   if (DEMO)
     return (
-      <span title={t('demo.badgeTitle')} className={compact ? 'flex h-10 w-10 shrink-0 items-center justify-center text-tertiary' : 'chip text-tertiary'}>
-        <CloudOff size={compact ? 20 : 18} />
-        {!compact && <span className="hidden sm:inline">{t('demo.badge')}</span>}
+      <span title={t('demo.badgeTitle')} className={compact ? 'flex h-10 w-10 shrink-0 items-center justify-center text-muted' : 'flex h-10 shrink-0 items-center gap-1.5 px-2 font-mono text-[11px] text-muted'}>
+        {compact ? <CloudOff size={20} /> : t('demo.badgeShort')}
       </span>
+    );
+  if (state === 'offline' && !compact)
+    return (
+      <button
+        onClick={() => (files && !navigator.onLine ? navigate('/files') : vault.kick())}
+        title={`${fullLabel} — ${hint}`}
+        aria-label={fullLabel}
+        className="flex h-10 shrink-0 items-center gap-1.5 rounded-md px-2 font-mono text-[11px] text-muted outline-none focus-visible:ring-2 focus-visible:ring-acc"
+      >
+        {(pending > 0 || files > 0) && <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-amber" />}
+        {t('common.offlineShort')}
+      </button>
     );
   return (
     <button
@@ -601,6 +623,11 @@ function FolderItem({
   const locked = useReadOnly();
   const indent = { paddingLeft: depth * 14 };
   const displayName = folderDisplayName(node.name, lang);
+  // The PARA roots show their color as a dot (docs/DESIGN.md) and their order number quietly in mono
+  const roleConfig = vault.roleConfig();
+  const role = depth === 0 ? roleOfFolder(node.path, roleConfig) : null;
+  const paraRole = role && roleConfig[role] === node.path ? role : null;
+  const order = depth === 0 ? /^(\d{1,2}) (.+)$/.exec(displayName) : null;
 
   useEffect(() => {
     if (containsActive) setOpen(true);
@@ -683,8 +710,23 @@ function FolderItem({
             }}
             onDoubleClick={() => !isReadOnly() && setMode('rename')}
           >
-            {icon ? <ItemIcon icon={icon} /> : open && hasChildren ? <FolderOpen size={15} className="shrink-0" /> : <Folder size={15} className="shrink-0" />}
-            <span className="truncate">{displayName}</span>
+            {icon ? (
+              <ItemIcon icon={icon} />
+            ) : paraRole ? (
+              <span aria-hidden className="para-dot" data-role={paraRole} />
+            ) : open && hasChildren ? (
+              <FolderOpen size={15} className="shrink-0" />
+            ) : (
+              <Folder size={15} className="shrink-0" />
+            )}
+            {order ? (
+              <span className="truncate">
+                <span className="mr-1.5 font-mono text-[11px] text-faint">{order[1]}</span>
+                {order[2]}
+              </span>
+            ) : (
+              <span className="truncate">{displayName}</span>
+            )}
           </div>
           <span className={`flex shrink-0 ${folderMenu.button && !folderMenu.open ? 'group-hover:hidden group-focus-within:hidden [@media(hover:none)]:hidden' : ''} ${folderMenu.open ? 'hidden' : ''}`}>
             <NavBadge tone="plain" count={folderNotes.length} />
@@ -1273,6 +1315,7 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
           <span className="section-label min-w-0 flex-1 truncate">{t('nav.notes')}</span>
           <span className="font-mono text-[11px] text-muted">{ownNotes.toLocaleString(loc)}</span>
           <span className="flex items-center">
+            <NewNoteButton compact zettel={features.zettel.enabled} recipe={features.recipe.enabled} folder={activeFolder} onNavigate={onNavigate} />
             <TreeOptionsMenu big />
             {headerAction}
           </span>
@@ -1294,9 +1337,11 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
         </button>
       </div>
       )}
-      <div className={`shrink-0 ${panel ? 'mb-1 mt-1' : 'mb-1.5 mt-2'}`}>
-        <NewNoteButton zettel={features.zettel.enabled} recipe={features.recipe.enabled} folder={activeFolder} onNavigate={onNavigate} />
-      </div>
+      {!panel && (
+        <div className="mb-1.5 mt-2 shrink-0">
+          <NewNoteButton zettel={features.zettel.enabled} recipe={features.recipe.enabled} folder={activeFolder} onNavigate={onNavigate} />
+        </div>
+      )}
 
       {/* Looks like a search field, opens the search overlay (Ctrl/⌘+K); on the desktop the top bar has it */}
       {!panel && (

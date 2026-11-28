@@ -381,6 +381,8 @@ class Vault {
 
   /** Online mode: the sync cursor lives in memory (each start loads the catalog again) */
   private memCursor: number | null = null;
+  /** The last sync cursor (`seq`) this device pulled up to, for the status bar; null before the first pull */
+  lastSeq: number | null = null;
   private fetching = new Map<string, Promise<LocalNote | undefined>>();
   /** Online mode: renames whose links the server still has to rewrite (sent with the next sync) */
   private relinks: { noteId: string; oldName: string; newName: string }[] = [];
@@ -2237,6 +2239,7 @@ class Vault {
     if (res.notes.length || res.revoked.length) this.pathStamp++;
     if (this.online) this.memCursor = res.cursor;
     else await this.db!.put('meta', res.cursor, 'cursor');
+    this.lastSeq = res.cursor;
     this.emit();
     if (res.notes.length || since === 0 || !this.newsLoaded) {
       this.newsLoaded = true;
