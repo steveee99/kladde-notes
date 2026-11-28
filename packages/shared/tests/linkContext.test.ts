@@ -18,6 +18,21 @@ describe('linkContext', () => {
     expect(linkContext('[[X]]', [])).toBeNull();
   });
 
+  it('takes the inner link when brackets nest', () => {
+    expect(linkContext('a [[b [[Ziel]] c', ['Ziel'])).toBe('a [[b Ziel c');
+  });
+
+  it('stays linear on hostile input', () => {
+    const start = performance.now();
+    expect(linkContext(`[[${'[[\"#|'.repeat(50_000)}`, ['Ziel'])).toBeNull();
+    expect(linkContext(`${'[['.repeat(50_000)}Ziel]] ${'[a'.repeat(50_000)}`, ['Ziel'])).toContain('Ziel');
+    expect(performance.now() - start).toBeLessThan(500);
+  });
+
+  it('drops list markers, task metadata, marks and Markdown links', () => {
+    expect(linkContext('- [ ] **Siehe** [[Ziel]] und [Doku](https://x.y) ![b](b.png) due:2026-01-02', ['Ziel'])).toBe('Siehe Ziel und Doku');
+  });
+
   it('cuts long lines around the link', () => {
     const long = `${'a '.repeat(100)}[[Ziel]] ${'b '.repeat(100)}`;
     const text = linkContext(long, ['Ziel'], 40)!;
