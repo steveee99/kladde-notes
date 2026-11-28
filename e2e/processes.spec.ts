@@ -14,7 +14,7 @@ test.describe.configure({ mode: 'serial' });
 test('the examples arrive with the cockpit, a bug fix runs through a decision and a conditional stage', async ({ page }) => {
   await enableFeature(page, 'cockpit');
   await expect
-    .poll(async () => (await serverNotes(page.request)).filter((n) => /^_process-[0-9a-f-]+\.md$/.test(n.path) && n.content.includes('type: process')).length)
+    .poll(async () => (await serverNotes(page.request)).filter((n) => /^_process-[0-9a-f-]+\.md$/.test(n.path) && n.content.includes('type: process') && /"key": "(fehlerbehebung|wasserfall)"/.test(n.content)).length)
     .toBe(2);
 
   await page.goto('/processes');
@@ -161,11 +161,14 @@ test('on a phone a run starts without the Enter key: the typed repository counts
   const modelField = start.getByRole('combobox', { name: 'Model' });
   await modelField.click();
   const modelOptions = page.getByRole('listbox');
-  await expect(modelOptions.getByRole('option')).toHaveCount(2);
-  await modelOptions.getByRole('option').filter({ hasNotText: await modelField.innerText() }).click();
+  const current = await modelField.innerText();
+  // Other tests of the same account may add models: pick any other one, then the bug fix again
+  await modelOptions.getByRole('option').filter({ hasNotText: current }).first().click();
   await expect(modelOptions).toHaveCount(0);
+  await expect(modelField).not.toHaveText(current);
   await modelField.click();
-  await page.getByRole('listbox').getByRole('option').filter({ hasNotText: await modelField.innerText() }).click();
+  await page.getByRole('listbox').getByRole('option', { name: current, exact: true }).click();
+  await expect(modelField).toHaveText(current);
   await start.locator('[data-process-title]').fill(`Phone ${uid()}`);
   await expect(start.locator('[data-process-start-missing]')).toHaveText('Add at least one repository · Target branch missing');
   // Typed, not confirmed with Enter
