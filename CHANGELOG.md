@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+## [2.33.0] – 2026-11-29
+
 - Changed: Design polish on Home. The page actions stand on the line of the date's summary, and "Capture" is the page's one filled button (Ctrl/⌘+Shift+E, also a pencil in the top bar on every page) instead of a floating button over the content on the desktop. A "This week" strip shows the seven days with dots where tasks are due and the next ones below; a day opens its daily note. Projects are cards with a progress bar from their ticked tasks, and with no project yet the page says how to make one.
 - Changed: The navigation rail is grouped into the day (Home, daily note, notes), the work (tasks … inbox) and the overview (graph, tags …). The new-note button and the side panel toggle left the rail: "+" sits in the side panel's caption, and the toggle shows in the rail only while the panel is collapsed.
 - Changed: The PARA folders in the tree show their color as a dot (projects amber, areas violet, resources green, archive grey, Zettelkasten pink, the inbox in the accent) with the order number set quietly in front.
