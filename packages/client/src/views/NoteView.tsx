@@ -70,6 +70,8 @@ import {
   resolveAnchor,
   type CommentAnchor,
   excerpt,
+  linkContext,
+  extractMeta,
   extractDailyNoteDate,
   createPeriodicExtractor,
   parseFrontmatter,
@@ -138,6 +140,7 @@ import { IconPickerDialog } from './IconPicker';
 import { DailyCarryOver, DailyNoteBar } from './DailyNoteBar';
 import { PeriodicNoteBar } from './PeriodicNoteBar';
 import { NoteStats } from './NoteStats';
+import { SelectionToolbar } from './SelectionToolbar';
 import { setFocusMode, useFocusMode } from '../lib/focus';
 import { refreshConfluence, useConfluence } from '../lib/confluence';
 import { ConfluenceDialog } from './ConfluenceDialog';
@@ -154,6 +157,20 @@ import { api } from '../lib/api';
 import { PluginInspectorContent, pluginInspectorTabs, type PluginInspectorTab } from '../plugins/registry';
 
 const IS_APPLE = /Mac|iPhone|iPad/.test(navigator.platform);
+
+/** The names a [[link]] to this note may use: its title, file name and frontmatter id */
+function linkNamesOf(noteId: string): string[] {
+  const note = vault.get(noteId);
+  if (!note) return [];
+  const meta = extractMeta(note.path, note.content);
+  const name = splitPath(note.path).name.replace(/\.md$/i, '');
+  return [meta.title, name, meta.frontmatter.id ?? ''].filter(Boolean);
+}
+
+/** What a backlink list shows below a note's title: the sentence with the link, else the start of the note */
+function backlinkPreview(b: LocalNote, names: string[], length: number): string {
+  return resolveVariables(linkContext(b.content, names, length) ?? excerpt(b.content, length), variablesOfNote(b));
+}
 
 function Toolbar({ view, lang }: { view: EditorView | null; lang: Lang }) {
   const file = useRef<HTMLInputElement>(null);
@@ -987,6 +1004,7 @@ function NoteInspectorPane({
   useLang();
   const rc = vault.roleConfig();
   const graphDepth = useLocalGraphDepth();
+  const linkNames = linkNamesOf(noteId);
   const tabs: { id: NoteSplitTab; label: string; Icon: typeof ListTree; count?: number }[] = [
     { id: 'toc', label: t('note.tabToc'), Icon: ListTree, count: outline.headings.length || undefined },
     { id: 'tasks', label: t('note.tabTasks'), Icon: ListChecks, count: tasks.length ? tasks.filter((tk) => !tk.done).length || undefined : undefined },
@@ -1060,14 +1078,17 @@ function NoteInspectorPane({
                 <p className="px-2 text-body-m text-on-surface-variant">{t('note.backlinksEmpty')}</p>
               ) : (
                 <ul className="space-y-1">
-                  {backlinks.map((b) => (
-                    <li key={b.id}>
-                      <button className={item} onClick={() => navigate(`/n/${b.id}`)}>
-                        <div className="truncate text-body-l text-on-surface">{projectTitleOf(b.path, b.content, rc)}</div>
-                        {excerpt(b.content, 85) && <div className="mt-0.5 line-clamp-2 text-body-m text-on-surface-variant">{resolveVariables(excerpt(b.content, 85), variablesOfNote(b))}</div>}
-                      </button>
-                    </li>
-                  ))}
+                  {backlinks.map((b) => {
+                    const preview = backlinkPreview(b, linkNames, 110);
+                    return (
+                      <li key={b.id}>
+                        <button className={item} onClick={() => navigate(`/n/${b.id}`)}>
+                          <div className="truncate text-body-m text-acc">{projectTitleOf(b.path, b.content, rc)}</div>
+                          {preview && <div className="mt-0.5 line-clamp-2 text-body-s text-muted">{preview}</div>}
+                        </button>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
             </section>
@@ -1621,6 +1642,11 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
 
             {/* Header actions: Lock, Copy Markdown (no frontmatter), Right Splitview toggle, 3-dot Menu */}
             <div className="ml-auto flex shrink-0 items-center gap-1">
+              {!showPdf && !remote && features.writingStats.enabled && (
+                <div className="mr-1.5 hidden md:flex">
+                  <NoteStats content={note.content} view={view} tick={statsTick} lang={lang} />
+                </div>
+              )}
               <PresenceBar noteId={id} />
               {confluenceStatus && (
                 <button
@@ -1755,9 +1781,9 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
             }}
           />
           <h1 className="font-display mb-3 hidden break-words text-headline-l print:block">{title || displayName}</h1>
-          {/* Word count sits under the title instead of a bar over the content */}
+          {/* Phones: the word count under the title (the desktop has it right of the breadcrumb) */}
           {!showPdf && !remote && features.writingStats.enabled && (
-            <div className="no-print -mt-1 mb-2">
+            <div className="no-print -mt-1 mb-2 md:hidden">
               <NoteStats content={note.content} view={view} tick={statsTick} lang={lang} />
             </div>
           )}
@@ -1873,7 +1899,7 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
                     {backlinks.map((b) => (
                       <button key={b.id} className="w-full min-w-0 rounded-xl border border-outline-variant p-3 text-left text-sm transition hover:border-primary/40" onClick={() => navigate(`/n/${b.id}`)}>
                         <div className="truncate font-medium">{projectTitleOf(b.path, b.content, rc)}</div>
-                        <div className="line-clamp-1 break-words text-on-surface-variant">{resolveVariables(excerpt(b.content, 90), variablesOfNote(b))}</div>
+                        <div className="line-clamp-1 break-words text-on-surface-variant">{backlinkPreview(b, linkNamesOf(id), 90)}</div>
                       </button>
                     ))}
                   </div>
@@ -1908,9 +1934,13 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
           )}
         </div>
         {!showPdf && !readOnly && !remote && (
-          <div className={`no-print sticky bottom-0 z-20 ${focus ? 'nav:hidden' : ''}`}>
-            <Toolbar view={view} lang={lang} />
-          </div>
+          <>
+            {/* Phones and touch tablets: the fixed bar above the keyboard; the desktop formats at the selection */}
+            <div className="no-print sticky bottom-0 z-20 nav:hidden">
+              <Toolbar view={view} lang={lang} />
+            </div>
+            <SelectionToolbar view={view} lang={lang} />
+          </>
         )}
       </div>
 

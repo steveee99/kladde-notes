@@ -2,7 +2,7 @@ import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState 
 import { useModal } from '../lib/modal';
 import { CalendarCheck, CalendarDays, CalendarMonth, FileText, Flame, Home, Speed, Route, Inbox as InboxIcon, Kanban, ListChecks, Menu, Network, PanelLeftClose, PanelLeftOpen, Pencil, Search as SearchIcon, Share2, Tags, Users, X } from '../lib/icons';
 import { openSearch, SearchDialogHost } from './SearchDialog';
-import { isHiddenPath, APP_VERSION, INBOX_FOLDER, Me, splitPath } from '@kladde/shared';
+import { isHiddenPath, APP_VERSION, INBOX_FOLDER, Me, projectTitleOf, splitPath } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { navigate, usePath } from '../lib/router';
 import { toggleMaterialSidebarMode, useMaterialSidebarMode } from '../lib/sidebarMode';
@@ -14,7 +14,7 @@ import { NavBadge } from './NavBadge';
 import { reviewDue } from './Review';
 import { Dialogs } from './Dialogs';
 import { QuickCapture } from './QuickCapture';
-import { folderOfRoute, newNote, openTodayDailyNote, ReadOnlyToggle, Sidebar, SyncBadge } from './Shell';
+import { openTodayDailyNote, ReadOnlyToggle, Sidebar, SyncBadge } from './Shell';
 import { Avatar } from './Avatar';
 import { AppLogo } from './AppLogo';
 import { NoteTabs } from './NoteTabs';
@@ -22,13 +22,15 @@ import { buildCommands } from './commands';
 import { urgentTaskCount } from './TaskParts';
 import { locale, t, useLang } from '../lib/i18n';
 import { useInboxZero } from '../lib/prefs';
-import { useReadOnly } from '../lib/readOnly';
+import { isReadOnly, useReadOnly } from '../lib/readOnly';
 import { setFocusMode, useFocusMode } from '../lib/focus';
 import { isAdminPath, isSettingsPath, useSettingsNavInPanel } from '../lib/settingsRoutes';
 import { AdminNav } from './AdminNav';
 import { NotificationsButton } from './NotificationsPanel';
 import { pluginNavItems } from '../plugins/registry';
 import { appTitle } from '../lib/appTitle';
+import { onCaptureRequest } from '../lib/capture';
+import { presence, usePresenceVersion } from '../lib/presence';
 
 const SettingsNav = lazy(() => import('./SettingsNav').then((m) => ({ default: m.SettingsNav })));
 
@@ -128,6 +130,21 @@ function Destination({
   );
 }
 
+/** Status bar: who else is working right now, and where ("Ben is in “Offline conflicts”"); a click opens that note */
+function PresenceActivity({ me }: { me: Me }) {
+  usePresenceVersion();
+  const first = presence.othersAt(me.id).find((o) => vault.get(o.noteId));
+  if (!first) return null;
+  const note = vault.get(first.noteId)!;
+  const title = projectTitleOf(note.path, note.content, vault.roleConfig());
+  const name = first.viewer.displayName || first.viewer.username;
+  return (
+    <button type="button" onClick={() => navigate(`/n/${note.id}`)} className="min-w-0 truncate rounded px-1 outline-none hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-acc">
+      {t('nav.presenceIn', { name, note: title })}
+    </button>
+  );
+}
+
 /** Separates groups of destinations in the navigation rail */
 function RailDivider() {
   return <hr aria-hidden className="my-1 w-6 shrink-0 border-0 border-t border-line" />;
@@ -218,6 +235,17 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
   const focusMode = useFocusMode();
   const focus = focusMode && !!noteId && features.focus.enabled;
   useSidePanelShortcut();
+  useEffect(() => onCaptureRequest(() => setCapture(true)), []);
+  // Ctrl/⌘+Shift+E opens the capture dialog from everywhere (not in read-only mode)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || !e.shiftKey || e.altKey || e.code !== 'KeyE' || isReadOnly()) return;
+      e.preventDefault();
+      setCapture(true);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
 
   // Focus mode belongs to a note: leaving it (or turning the feature off) ends it
   useEffect(() => {
@@ -260,6 +288,10 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
             <kbd className="kbd">⌘K</kbd>
           </button>
           <div className="m3-status flex shrink-0 items-center gap-1">
+            {/* Capture lives here on the desktop instead of a floating button over the content */}
+            <button type="button" className="edit-only btn-icon h-9 w-9" onClick={() => setCapture(true)} title={`${t('nav.capture')} (Ctrl/⌘+Shift+E)`} aria-label={t('nav.capture')}>
+              <Pencil size={19} />
+            </button>
             <ReadOnlyToggle compact />
             {showNotifications && <NotificationsButton />}
             <button
@@ -278,22 +310,23 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
       <div className="flex min-h-0 min-w-0 flex-1">
         {!focus && (
           <nav aria-label={t('nav.navigationLabel')} className="hidden w-[52px] shrink-0 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden border-r border-line bg-bar py-2 scrollbar-thin nav:flex">
-            <button type="button" className="btn-icon" onClick={toggleMaterialSidebarMode} title={`${panelToggleLabel} (Ctrl/⌘+\\)`} aria-label={panelToggleLabel} aria-expanded={panelOpen}>
-              <PanelIcon size={20} />
-            </button>
-            <button
-              type="button"
-              className="edit-only state-layer flex h-10 w-10 shrink-0 items-center justify-center rounded-md text-acc outline-none hover:bg-acc-bg focus-visible:ring-2 focus-visible:ring-acc"
-              onClick={() => newNote(folderOfRoute(path) ?? undefined)}
-              aria-label={t('nav.newNote')}
-              title={t('nav.newNote')}
-            >
-              <Pencil size={20} />
-            </button>
-            <RailDivider />
+            {/*
+              Three groups: the day (Home, daily note, notes), the work (tasks … inbox) and the overview (graph, tags …).
+              "New note" lives in the side panel and the capture button; the panel toggle only shows while the panel
+              is collapsed (the open panel has its own button).
+            */}
+            {!panelOpen && (
+              <>
+                <button type="button" className="btn-icon" onClick={toggleMaterialSidebarMode} title={`${panelToggleLabel} (Ctrl/⌘+\\)`} aria-label={panelToggleLabel} aria-expanded={panelOpen}>
+                  <PanelIcon size={20} />
+                </button>
+                <RailDivider />
+              </>
+            )}
             <NavItem to="/" Icon={Home} label={t('nav.home')} />
             {showDailyRail && <Destination active={dailyActive} onClick={() => void openTodayDailyNote()} Icon={CalendarDays} label={t('daily.navShort')} title={t('daily.todayBtn')} />}
             <NavItem to="/notes" Icon={FileText} label={t('nav.notes')} onActiveClick={toggleMaterialSidebarMode} />
+            <RailDivider />
             <NavItem to="/tasks" Icon={ListChecks} label={t('nav.tasks')} badge={taskBadge} badgeLabel={t('nav.badgeTasks', { n: urgentTasks })} />
             {ticketsAnywhere() && <NavItem to="/projects" Icon={Kanban} label={t('nav.projects')} />}
             {features.calendarView.enabled && <NavItem to="/calendar" Icon={CalendarMonth} label={t('nav.calendar')} />}
@@ -357,8 +390,14 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
             <button className="btn-icon shrink-0" onClick={() => setDrawer(true)} aria-label={t('nav.openMenu')}>
               <Menu size={22} />
             </button>
-            <span className="font-display min-w-0 truncate pl-1 text-[21px] leading-7">{appTitle()}</span>
+            {/* Home has the date as its title: the app name would only push the tasks down */}
+            {path !== '/' && <span className="font-display min-w-0 truncate pl-1 text-[21px] leading-7">{appTitle()}</span>}
             <div className="m3-status ml-auto flex shrink-0 items-center gap-0.5 pr-1">
+              {path === '/' && showDailyRail && (
+                <button type="button" className="btn-icon shrink-0" onClick={() => void openTodayDailyNote()} aria-label={t('daily.todayBtn')} title={t('daily.todayBtn')}>
+                  <CalendarDays size={22} />
+                </button>
+              )}
               <button type="button" className="btn-icon shrink-0 sm:hidden" onClick={() => openSearch()} aria-label={t('common.search')} title={t('common.search')}>
                 <SearchIcon size={22} />
               </button>
@@ -411,17 +450,27 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
       {!focus && (
         <footer aria-label={t('nav.statusBar')} className="no-print m3-status hidden h-6 shrink-0 items-center gap-4 border-t border-line bg-bar px-2.5 font-mono text-[11px] text-muted nav:flex">
           <SyncBadge status />
+          {vault.lastSeq !== null && !DEMO && (
+            <span title={t('nav.seqTitle')} className="tabular-nums">
+              seq {vault.lastSeq}
+            </span>
+          )}
           <span key={ownNotes} className="num-tick">{t('nav.noteCount', { n: ownNotes.toLocaleString(locale(lang)) })}</span>
-          <span className="ml-auto">v{APP_VERSION}</span>
+          <span className="ml-auto flex min-w-0 items-center gap-4">
+            <PresenceActivity me={me} />
+            <span className="shrink-0">v{APP_VERSION}</span>
+          </span>
         </footer>
       )}
+      {/* Phones: a square capture button above the navigation bar; the desktop has it in the top bar */}
       {!noteId && (
         <button
-          className="edit-only state-layer fixed bottom-[calc(6rem+max(0px,env(safe-area-inset-bottom)-1.5rem))] right-4 z-30 flex h-14 items-center gap-2.5 rounded-[14px] bg-acc pl-4 pr-5 text-title-m text-on-acc shadow-elevation-2 transition-transform duration-150 active:scale-95 nav:bottom-10 nav:right-8 nav:h-11 nav:rounded-[10px] nav:text-title-s"
+          className="edit-only state-layer fixed bottom-[calc(6rem+max(0px,env(safe-area-inset-bottom)-1.5rem))] right-4 z-30 flex h-14 w-14 items-center justify-center rounded-[14px] bg-acc text-on-acc shadow-elevation-2 transition-transform duration-150 active:scale-95 nav:hidden"
           onClick={() => setCapture(true)}
           title={t('nav.capture')}
+          aria-label={t('nav.capture')}
         >
-          <Pencil size={20} /> {t('nav.captureShort')}
+          <Pencil size={24} />
         </button>
       )}
       {capture && <QuickCapture onClose={() => setCapture(false)} />}

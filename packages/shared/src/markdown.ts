@@ -56,6 +56,99 @@ export function extractMeta(path: string, content: string): NoteMeta {
   return { title: data.title || name, folder, tags: [...tags], links: [...links], frontmatter: data };
 }
 
+/**
+ * The wikilinks of one line, found by hand in one pass (no backtracking regex on untrusted text): their targets and
+ * the line with every link replaced by what a reader sees (the alias, else the target without its heading anchor).
+ */
+function plainLinks(line: string): { text: string; targets: string[] } {
+  const targets: string[] = [];
+  let text = '';
+  let from = 0;
+  for (;;) {
+    const open = line.indexOf('[[', from);
+    if (open < 0) break;
+    const close = line.indexOf(']]', open + 2);
+    if (close < 0) break;
+    const inner = line.slice(open + 2, close);
+    // A "[" inside means the link starts later ("[[a [[b]]"): keep the text and look again from there
+    const nested = inner.lastIndexOf('[[');
+    if (nested >= 0) {
+      text += line.slice(from, open + 2 + nested);
+      from = open + 2 + nested;
+      continue;
+    }
+    const bar = inner.indexOf('|');
+    const ref = bar < 0 ? inner : inner.slice(0, bar);
+    const hash = ref.indexOf('#');
+    const target = (hash < 0 ? ref : ref.slice(0, hash)).trim();
+    if (target) targets.push(target);
+    text += line.slice(from, open) + (bar >= 0 ? inner.slice(bar + 1) : target);
+    from = close + 2;
+  }
+  return { text: text + line.slice(from), targets };
+}
+
+/** Markdown links `[text](url)` → text, images dropped; by hand in one pass like `plainLinks` */
+function plainMarkdownLinks(line: string): string {
+  let out = '';
+  let from = 0;
+  for (;;) {
+    const open = line.indexOf('[', from);
+    if (open < 0) break;
+    const mid = line.indexOf('](', open + 1);
+    if (mid < 0) break;
+    const end = line.indexOf(')', mid + 2);
+    if (end < 0) break;
+    const label = line.slice(open + 1, mid);
+    // Another "[" before "](" starts the link later: keep the text up to it
+    const later = label.lastIndexOf('[');
+    if (later >= 0) {
+      out += line.slice(from, open + 1 + later);
+      from = open + 1 + later;
+      continue;
+    }
+    const image = open > 0 && line[open - 1] === '!';
+    out += line.slice(from, image ? open - 1 : open) + (image ? '' : label);
+    from = end + 1;
+  }
+  return out + line.slice(from);
+}
+
+/** One line of Markdown as a reader sees it: no list, task or heading marker, no task metadata, no inline marks */
+function plainLine(line: string): string {
+  return plainMarkdownLinks(line)
+    .replace(/^#+[ \t]*/, '')
+    .replace(/^[ \t]*(?:[-*+]|\d+\.)[ \t]+(?:\[[ xXoOhH]\][ \t]+)?/, '')
+    .replace(/(?:📅 ?|\bdue:)\d{4}-\d{2}-\d{2}|(?:🔁 ?|\bevery:)\S+|✅ ?\d{4}-\d{2}-\d{2}/g, '')
+    .replace(/[*_`>~]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+/**
+ * The line of `content` that links to one of `targets` (`[[Target]]`, `[[Target|alias]]`, `[[Target#heading]]`), as
+ * plain text with the link in the middle of at most `length` characters; null when no line links there. Backlink
+ * lists show it instead of the start of the note, so one sees why the note links here.
+ */
+export function linkContext(content: string, targets: string[], length = 120): string | null {
+  const names = targets.map((n) => n.trim().toLowerCase()).filter(Boolean);
+  if (!names.length) return null;
+  const { body } = parseFrontmatter(content);
+  for (const line of body.split('\n')) {
+    const { text: plain, targets: linked } = plainLinks(line);
+    if (!linked.some((target) => names.includes(target.toLowerCase()))) continue;
+    const text = plainLine(plain);
+    if (!text) continue;
+    if (text.length <= length) return text;
+    // Center the window on the first link target that appears in the plain text
+    const lower = text.toLowerCase();
+    const at = Math.max(0, ...names.map((n) => lower.indexOf(n)).filter((i) => i >= 0).slice(0, 1));
+    const start = Math.max(0, Math.min(at - Math.floor(length / 3), text.length - length));
+    return `${start > 0 ? '… ' : ''}${text.slice(start, start + length).trim()}${start + length < text.length ? ' …' : ''}`;
+  }
+  return null;
+}
+
 /** First lines of text without markup, for list previews */
 export function excerpt(content: string, length = 140): string {
   const { body } = parseFrontmatter(content);

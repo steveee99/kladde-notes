@@ -11,7 +11,7 @@ import { vault } from '../data/vault';
 import { onlineTasks, taskOfTuple } from '../data/onlineTasks';
 import { navigate } from '../lib/router';
 import { useReadOnly } from '../lib/readOnly';
-import { formatDue, openStatusMenu } from '../editor/widgets';
+import { formatDue, formatRepeat, openStatusMenu } from '../editor/widgets';
 import { Dropdown } from './Dropdown';
 import { t, useLang, type I18nKey } from '../lib/i18n';
 
@@ -43,7 +43,7 @@ const REPEATS: { value: string; labelKey: I18nKey }[] = [
  * parent list items never trap the popover behind sibling tasks.
  */
 export function TaskMeta({ task, className = '' }: { task: TaskRow; className?: string }) {
-  useLang();
+  const lang = useLang();
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -120,7 +120,7 @@ export function TaskMeta({ task, className = '' }: { task: TaskRow; className?: 
       <button
         ref={triggerRef}
         type="button"
-        className={`rounded-full p-1.5 transition-colors ${open ? 'bg-primary/15 text-primary' : 'text-on-surface-variant hover:bg-surface-container-high hover:text-primary'}`}
+        className={`hover-reveal rounded-full p-1.5 transition-colors ${open ? 'bg-primary/15 text-primary' : 'text-on-surface-variant hover:bg-surface-container-high hover:text-primary'}`}
         title={t('home.taskDateAndRepeatAria')}
         aria-label={t('home.taskDateAndRepeatAria')}
         aria-expanded={open}
@@ -181,7 +181,7 @@ export function TaskMeta({ task, className = '' }: { task: TaskRow; className?: 
               onChange={(val) => set({ repeat: val || null })}
               options={[
                 ...REPEATS.map((r) => ({ value: r.value, label: t(r.labelKey) })),
-                ...(task.repeat && !REPEATS.some((r) => r.value === task.repeat) ? [{ value: task.repeat, label: task.repeat }] : []),
+                ...(task.repeat && !REPEATS.some((r) => r.value === task.repeat) ? [{ value: task.repeat, label: formatRepeat(task.repeat, lang) }] : []),
               ]}
             />
           </div>,
@@ -282,14 +282,13 @@ export function TaskItem({ task, compact }: { task: TaskRow; compact: boolean })
               <TaskLinks task={task} />
               {task.due && (
                 <span className={`cm-due ${bucket === 'overdue' ? 'overdue' : bucket === 'today' ? 'today' : ''}`}>
-                  <CalendarClock size={11} className="mr-1 inline" />
                   {formatDue(task.due)}
                 </span>
               )}
               {task.repeat && (
                 <span className="cm-due">
                   <Repeat size={11} className="mr-1 inline" />
-                  {task.repeat}
+                  {formatRepeat(task.repeat, lang)}
                 </span>
               )}
               {task.noteTitle && (
@@ -574,6 +573,7 @@ export function urgentTaskCount(version: number): number {
 export function TaskQuickAdd() {
   useLang();
   const [input, setInput] = useState('');
+  const [focused, setFocused] = useState(false);
   return (
     <form
       className="edit-only flex items-center gap-2.5 border-b border-line px-3.5 py-1.5 focus-within:bg-raised/50"
@@ -590,8 +590,16 @@ export function TaskQuickAdd() {
         placeholder={t('home.taskInputPlaceholder')}
         value={input}
         onChange={(e) => setInput(e.target.value)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
         aria-label={t('home.taskInputPlaceholder')}
+        aria-describedby="task-quick-add-hint"
       />
+      {/* The syntax only shows while typing a task: the empty row stays calm */}
+      <span id="task-quick-add-hint" className={`hidden shrink-0 items-center gap-1 sm:flex ${focused && !input.trim() ? '' : 'sr-only'}`}>
+        <code className="kbd">{t('home.taskInputHintDue')}</code>
+        <code className="kbd">{t('home.taskInputHintEvery')}</code>
+      </span>
       {input.trim() && <button className="btn-tonal !h-7">{t('home.addBtn')}</button>}
     </form>
   );

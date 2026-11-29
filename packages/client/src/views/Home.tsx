@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { AlignJustify, ArrowRight, Briefcase, CalendarCheck, CalendarDays, Kanban, List, ListChecks, Plus } from '../lib/icons';
+import { AlignJustify, ArrowRight, CalendarCheck, CalendarDays, Kanban, List, ListChecks, Pencil, Plus } from '../lib/icons';
 import { INBOX_FOLDER, Task, bucketOf, isHiddenPath, isoWeek, projectTitleOf, projectsOf, splitPath, toDateString } from '@kladde/shared';
 import { openDialog } from '../lib/dialogs';
 import { reviewDue } from './Review';
@@ -15,6 +15,8 @@ import { FlightGame, minigameBest } from './FlightGame';
 import { TaskBuckets, TaskKanban, TaskQuickAdd, collectTasks } from './TaskParts';
 import { locale, t, useLang } from '../lib/i18n';
 import { useInboxZero } from '../lib/prefs';
+import { openCapture } from '../lib/capture';
+import { WeekStrip } from './WeekStrip';
 
 export function HomeView() {
   const version = useVault();
@@ -89,6 +91,10 @@ export function HomeView() {
     .filter((n) => splitPath(n.path).folder === INBOX_FOLDER)
     .sort((a, b) => b.updatedAt - a.updatedAt);
   const dateTitle = new Date().toLocaleDateString(locale(lang), { weekday: 'long', day: 'numeric', month: 'long' });
+  // Phones: the short month keeps the date on one line
+  const dateTitleShort = new Date().toLocaleDateString(locale(lang), { weekday: 'long', day: 'numeric', month: 'short' });
+  const overdueCount = tasks.filter((tk) => bucketOf(tk) === 'overdue').length;
+  const todayCount = tasks.filter((tk) => bucketOf(tk) === 'today').length;
   const when = (ts: number) =>
     new Date(ts).toDateString() === new Date().toDateString()
       ? new Date(ts).toLocaleTimeString(locale(lang), { hour: '2-digit', minute: '2-digit' })
@@ -107,7 +113,7 @@ export function HomeView() {
           {compact ? <List size={18} /> : <AlignJustify size={18} />}
         </button>
       )}
-      <div role="group" aria-label={t('home.layoutAria')} className="segmented !h-7">
+      <div role="group" aria-label={t('home.layoutAria')} className="segmented !h-7 phone:!hidden">
         {(
           [
             ['list', ListChecks, 'home.layoutList'],
@@ -126,7 +132,12 @@ export function HomeView() {
     <div>
       <PageHeader
         display
-        title={<span className="capitalize">{dateTitle}</span>}
+        title={
+          <>
+            <span className="capitalize phone:hidden">{dateTitle}</span>
+            <span className="hidden capitalize phone:inline">{dateTitleShort}</span>
+          </>
+        }
         subtitle={
           <>
             <span className="font-mono text-[12px] text-soft">{t('home.weekShort', { n: isoWeek(new Date()) })}</span> · {openCountText}
@@ -140,13 +151,36 @@ export function HomeView() {
               </button>
             )}
             {showDailyBtn && (
-              <button type="button" className="btn-tonal" title={t('daily.todayBtn')} onClick={() => void vault.openDailyNote().then((n) => navigate(`/n/${n.id}`))}>
-                <CalendarDays size={16} /> {t('home.dailyOpen')}
+              <button type="button" className="btn-tonal phone:!hidden" title={t('daily.todayBtn')} onClick={() => void vault.openDailyNote().then((n) => navigate(`/n/${n.id}`))}>
+                <CalendarDays size={16} /> {t('home.dailyOpenShort')}
+                <kbd className="kbd hidden nav:inline">⇧⌘D</kbd>
               </button>
             )}
+            {/* The page's one filled button (desktop; phones have the capture button above the navigation bar) */}
+            <button type="button" className="edit-only btn-primary hidden nav:inline-flex" title={t('nav.capture')} onClick={openCapture}>
+              <Pencil size={16} /> {t('nav.captureShort')}
+              <kbd className="kbd !border-on-acc/35 !bg-transparent !text-on-acc">⇧⌘E</kbd>
+            </button>
           </>
         }
-      />
+      >
+        {/* Phones: what needs attention as chips instead of a tall header; a tap leads to the list */}
+        <div className="mt-3 hidden flex-wrap gap-1.5 phone:flex">
+          {overdueCount > 0 && (
+            <button type="button" className="chip !border-red-bg bg-red-bg text-red" onClick={() => navigate('/tasks')}>
+              {t('home.bucketOverdue')} <span className="font-mono text-[11.5px]">{overdueCount}</span>
+            </button>
+          )}
+          <button type="button" className="chip" onClick={() => navigate('/tasks')}>
+            {t('home.bucketToday')} <span className="font-mono text-[11.5px]">{todayCount}</span>
+          </button>
+          {inboxCount > 0 && (
+            <button type="button" className="chip" onClick={() => navigate('/inbox')}>
+              {t('nav.inbox')} <span className="font-mono text-[11.5px]">{inboxCount}</span>
+            </button>
+          )}
+        </div>
+      </PageHeader>
       <PageBody className="grid grid-cols-1 items-start gap-x-8 gap-y-7 pb-24 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
         <Panel
           labelId="home-tasks-heading"
@@ -196,7 +230,11 @@ export function HomeView() {
             <Panel
               labelId="home-inbox-heading"
               label={t('nav.inbox')}
-              aside={<span className={`pill ${inboxZero ? 'bg-acc-bg text-acc-hi' : 'bg-raised text-soft'}`}>{inboxChipText}</span>}
+              aside={
+                <span title={t('home.inboxChipTitle')} className={`pill ${inboxZero ? 'bg-amber-bg text-amber-hi' : 'bg-raised text-soft'}`}>
+                  {inboxChipText}
+                </span>
+              }
             >
               <ul>
                 {inboxNotes.slice(0, 4).map((n) => (
@@ -218,6 +256,9 @@ export function HomeView() {
               )}
             </Panel>
           )}
+          <Panel labelId="home-week-heading" label={t('home.weekTitle')} aside={<span className="font-mono text-[11px]">{t('home.weekShort', { n: isoWeek(new Date()) })}</span>}>
+            <WeekStrip tasks={tasks} />
+          </Panel>
           {features.heatmap.enabled && <ActivityHeatmap embedded />}
           {features.minigame.enabled && (
             <Panel labelId="home-minigame-heading" label={t('minigame.title')} aside={best > 0 && <span className="pill bg-raised font-mono text-soft">{t('minigame.bestPill', { n: best })}</span>}>
@@ -238,32 +279,48 @@ export function HomeView() {
             }
           >
             {projects.length === 0 ? (
-              <p className="px-3.5 py-4 text-body-m text-muted">{t('home.noProjectsYet')}</p>
+              <div className="empty-sheet mt-3 rounded-lg border border-dashed border-line2 px-4 py-5 text-center">
+                <p className="font-display text-[17px] text-text">{t('home.noProjectsYet')}</p>
+                <p className="mt-1 text-body-s text-muted">{t('home.noProjectsHint', { folder: features.para.folders.projects })}</p>
+              </div>
             ) : (
-              <ul className="stagger grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
-                {projects.map((p) => (
-                  <li key={p.id} className="border-b border-line sm:odd:border-r xl:border-r xl:[&:nth-child(3n)]:border-r-0">
-                    <button onClick={() => navigate(`/n/${p.id}`)} className="state-layer flex w-full min-w-0 flex-col gap-1.5 px-3.5 py-2.5 text-left outline-none focus-visible:bg-raised">
-                      <span className="flex min-w-0 items-center gap-2">
-                        <Briefcase size={14} className="shrink-0 text-amber" />
-                        <span className="truncate text-body-m text-text">{p.title}</span>
-                        {p.status === 'pausiert' && <span className="pill bg-amber-bg text-amber-hi">{t('home.statusPaused')}</span>}
-                      </span>
-                      <span className="flex flex-wrap items-center gap-1.5">
-                        {p.openTasks ? (
-                          <span className="pill bg-raised text-soft">{t('home.projectOpenTasks', { n: p.openTasks })}</span>
-                        ) : (
-                          <span className="pill bg-amber-bg text-amber-hi">{t('home.projectNoNextStep')}</span>
-                        )}
-                        {p.nextDue && (
-                          <span className={`pill ${p.nextDue < todayStr ? 'bg-red-bg text-red' : p.nextDue === todayStr ? 'bg-amber-bg text-amber-hi' : 'bg-violet-bg text-violet'}`}>
-                            {formatDue(p.nextDue)}
+              <ul className="stagger mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+                {projects.map((p) => {
+                  const total = p.openTasks + p.doneTasks;
+                  const share = total ? Math.round((p.doneTasks / total) * 100) : 0;
+                  return (
+                    <li key={p.id} className="min-w-0">
+                      <button
+                        onClick={() => navigate(`/n/${p.id}`)}
+                        className="card flex h-full w-full min-w-0 flex-col gap-2.5 px-3.5 py-3 text-left outline-none transition-colors hover:border-line2 focus-visible:ring-2 focus-visible:ring-acc"
+                      >
+                        <span className="flex min-w-0 items-center gap-2">
+                          <span aria-hidden className="para-dot !mx-0" data-role="projects" />
+                          <span className="truncate text-body-m font-semibold text-strong">{p.title}</span>
+                          {p.status === 'pausiert' && <span className="pill bg-amber-bg text-amber-hi">{t('home.statusPaused')}</span>}
+                        </span>
+                        {total > 0 && (
+                          <span
+                            role="progressbar"
+                            aria-valuemin={0}
+                            aria-valuemax={100}
+                            aria-valuenow={share}
+                            aria-label={t('home.projectProgress', { done: p.doneTasks, total })}
+                            className="block h-1 overflow-hidden rounded-full bg-line"
+                          >
+                            <span className="block h-full rounded-full bg-acc" style={{ width: `${share}%` }} />
                           </span>
                         )}
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                        <span className="flex flex-wrap items-center justify-between gap-1.5 font-mono text-[11px] text-muted">
+                          {p.openTasks ? <span>{t('home.projectOpenTasks', { n: p.openTasks })}</span> : <span className="text-amber">{t('home.projectNoNextStep')}</span>}
+                          {p.nextDue && (
+                            <span className={p.nextDue < todayStr ? 'text-red' : p.nextDue === todayStr ? 'text-amber' : 'text-violet'}>{formatDue(p.nextDue)}</span>
+                          )}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
               </ul>
             )}
           </Panel>

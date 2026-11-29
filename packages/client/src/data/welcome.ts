@@ -15,9 +15,7 @@ export function welcomeNotes(lang: Lang = getLang()): { folder: string; title: s
       {
         folder: INBOX_FOLDER,
         title: 'Welcome to Kladde',
-        content: `##TOC##
-
-Everything here is **Markdown**. When your cursor leaves a line, it renders formatted – move your cursor back in to edit the raw syntax.
+        content: `Everything here is **Markdown**. When your cursor leaves a line, it renders formatted – move your cursor back in to edit the raw syntax.
 
 ## Tasks
 - [ ] Get familiar with Kladde 📅 ${d(0)}
@@ -65,9 +63,7 @@ function greet(name: string) {
     {
       folder: INBOX_FOLDER,
       title: 'Willkommen bei Kladde',
-      content: `##TOC##
-
-Alles hier ist **Markdown**. Steht der Cursor nicht in einer Zeile, siehst du sie fertig formatiert – tippe hinein, um den Quelltext zu bearbeiten.
+      content: `Alles hier ist **Markdown**. Steht der Cursor nicht in einer Zeile, siehst du sie fertig formatiert – tippe hinein, um den Quelltext zu bearbeiten.
 
 ## Aufgaben
 - [ ] Mit Kladde vertraut machen 📅 ${d(0)}

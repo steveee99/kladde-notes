@@ -215,12 +215,16 @@ filled icons.
 ```
 
 - **Top bar (48px):** logo (to Home), the search field in the middle (a button that opens the search, Ctrl/⌘+K),
-  the read-only switch and the account avatar (to the settings).
-- **Rail (52px):** at the top the panel toggle and "new note"; then Home, daily note, Notes, Tasks, Calendar, Inbox,
-  mentions; Graph, Tags, Review, Shared, Groups. Icons only, each with a tooltip and an accessible name (badges are
-  read out with it). The active entry has a `--line` background and an accent icon. The rail never collapses.
-- **Folder panel:** `Sidebar` with `panel`: caption "Notes" with the count and the collapse button, the new-note split
-  button, favorites and the folder tree with the groups. Resizable at its edge (`SidebarResizeHandle`).
+  capture (pencil, Ctrl/⌘+Shift+E), the read-only switch and the account avatar (to the settings).
+- **Rail (52px):** three groups with a line between them: the day (Home, daily note, Notes), the work (Tasks,
+  Projects, Calendar, Habits, Cockpit, Processes, plugins, Inbox) and the overview (Graph, Tags, Review, Shared,
+  Groups). The panel toggle shows above them only while the folder panel is collapsed. Icons only, each with a
+  tooltip and an accessible name (badges are read out with it). The active entry has a `--line` background and an
+  accent icon. The rail never collapses.
+- **Folder panel:** `Sidebar` with `panel`: caption "Notes" with the count, "+" (new note) with a chevron for the
+  other kinds, tree options and the collapse button; favorites and the folder tree with the groups. The PARA roots
+  show their color as a dot (`.para-dot`) and their order number in mono `--faint`. Resizable at its edge
+  (`SidebarResizeHandle`).
 - **Tabs (38px):** every note opened in the main pane gets a tab (`views/NoteTabs.tsx`, state per device in
   `lib/tabs.ts`, at most 15). Active tab: `--bg` with a 2px accent line on top; others `--muted` on `--panel`. ×
   or a middle click closes (the neighbour opens), drag to reorder, `+` for a new note, Ctrl/⌘+Alt+PageDown/PageUp
@@ -231,8 +235,16 @@ filled icons.
   opens a note in the side pane. 640px, `--bar`, 10px radius, the only element with a large shadow.
 - **Inspector:** the note's side panel (outline, tasks, links, comments), as before.
 - **Status bar (24px, mono 11px):** the sync state with a colored dot (green synced, amber syncing or pending, red
-  error; a click syncs), the number of own notes and the version.
-- **Capture button:** bottom right, filled with the accent (56px on phones, 44px on the desktop).
+  error; a click syncs), `seq` (the last sync position), the number of own notes, who else is working and where
+  (a click opens the note) and the version.
+- **Capture:** on the desktop the pencil in the top bar and, on Home, the page's filled button ("Capture ⇧⌘E");
+  on phones a 56px square button with only the pencil, bottom right above the navigation bar.
+- **Home:** the date header with the actions on the summary's line, tasks on the left, inbox and "This week" (seven
+  day cells with dots for due tasks, the next ones below) on the right, so both columns end close together; projects
+  as cards with a progress bar; recently edited. The tab row stays out of Home.
+- **Note:** breadcrumb with words and reading time on its right, title, properties and text on one left edge (the
+  margin lines sit left of the column). An inbox note has one "Sort in" menu. On the desktop formatting appears
+  above selected text (`SelectionToolbar`); the fixed bar is for phones and touch tablets.
 
 ### Collapsible side panel
 
@@ -247,11 +259,14 @@ The folder panel can be collapsed so the content gets the full width.
 
 ### Phone (below `nav:`)
 
-- **Top bar (60px):** menu (opens the drawer with the tree) or back, title, at most two actions (search, ⋮), presence
-  avatar inside a note.
+- **Top bar (60px):** menu (opens the drawer with the tree) or back, title (none on Home, whose date is the title), at
+  most two actions (search, ⋮; on Home the daily note), presence avatar inside a note. Offline and the demo are said
+  in mono words, not with a colored symbol.
+- **Home:** the date with a short month, KW and summary, then chips for overdue, today and inbox; the list/board
+  switch is left to larger screens.
 - **Bottom navigation bar:** Start, Notizen, Aufgaben, Eingang, Suche. The active destination is in the accent color
   with a short accent line above the icon; badges as on the rail.
-- **FAB (56px, accent, 14px radius):** on lists for "new note"/"new task", bottom right above the navigation bar.
+- **FAB (56px square, accent, 14px radius, icon only):** capture, bottom right above the navigation bar.
 - **Editor:** no navigation bar. Instead a formatting bar (heading, bold, list, task, link, attachment, undo) above the
   keyboard and a mono status line (saved, words, who else is here). Properties collapse to one line (status pill and
   tags) and expand on tap.
@@ -266,10 +281,10 @@ The folder panel can be collapsed so the content gets the full width.
 | Primary button     | `--acc` fill, text `--on-acc`, weight 600; one per view                                       |
 | Icon button        | 40×40, transparent, `--muted` icon; `aria-label` always                                       |
 | Chip               | 26px, full radius, 1px `--line2`; selected: `--acc-bg`, `--acc-line`, `--acc-hi`              |
-| Pill               | 19px high, 4px radius, state foreground on state background (see colors)                      |
+| Pill               | 19px high, 4px radius, state foreground on state background (see colors); due dates without a symbol, repeat rules in words ("alle 3 Tage") with the repeat symbol |
 | Input / search     | 34px, `--bg` or `--panel`, 1px `--line2`, icon left, `kbd` hint right                         |
 | Card               | `--panel`, 1px `--line`, 8px radius; header row with an uppercase `label` and a mono count    |
-| List / tree row    | 5–11px vertical padding, selected: `--line` background, no extra border                       |
+| List / tree row    | 5–11px vertical padding, selected: `--line` background, no extra border; row actions (`.hover-reveal`) only on hover or focus with a mouse |
 | Tab                | 38px, selected: `--bg` with a 2px `--acc` line on top, others `--muted`                       |
 | Checkbox           | 15px, 1.5px `#59616C` border (3.1 : 1), done: `--acc` fill with `--on-acc` tick, text line-through |
 | `kbd`              | mono 11px, 1px `--line2`, 4px radius, `--bar` background                                      |
@@ -315,8 +330,8 @@ Dialogs keep the rules from CLAUDE.md (role, name, `useModal`).
 
 The mockups go further than the first implementation. Not built yet:
 
-- The breadcrumb above a note with a collapsed panel and a "show panel" button in the tab row.
-- `seq`, word count and other people's activity in the status bar; presence avatars in the top bar.
+- A "show panel" button in the tab row.
+- Presence avatars in the top bar.
 - The inspector's own shortcut, the settings "start collapsed" and "collapse automatically below 1280px".
 - Other people's avatars and cursors in their accent color (cursors still use the fixed set `--cursor-1…6`).
 - The density setting and the live preview next to the accent swatches (the settings navigation and the row layout

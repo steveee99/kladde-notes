@@ -10,7 +10,7 @@ test('shows the navigation that fits the device', async ({ page }, testInfo) => 
   const viewport = page.viewportSize()!;
 
   if (testInfo.project.name === 'desktop') {
-    // Rail on the left, with the new-note button
+    // Rail on the left; the side panel has the new-note button
     expect(box!.x).toBeLessThan(10);
     expect(box!.height).toBeGreaterThan(viewport.height / 2);
     await expect(page.getByRole('button', { name: 'New note', exact: true }).first()).toBeVisible();

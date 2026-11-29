@@ -13,6 +13,7 @@ import {
   serializeMarkdownTable,
   setFrontmatter,
   setTableCell,
+  splitRepeatRule,
   TASK_STATUSES,
   toDateString,
   type CalloutKind,
@@ -1325,7 +1326,7 @@ export class DueWidget extends WidgetType {
     if (this.kind !== 'due') {
       s.className = `cm-due${this.kind === 'waiting' ? ' today' : this.kind === 'progress-done' ? ' done' : ''}`;
       s.dataset.kind = this.kind === 'waiting' ? 'after' : this.kind === 'progress-done' ? 'progress' : this.kind;
-      s.textContent = this.date;
+      s.textContent = this.kind === 'repeat' ? formatRepeat(this.date, this.lang) : this.date;
       if (this.kind === 'after' || this.kind === 'waiting') {
         s.title = tl(this.lang, this.kind === 'waiting' ? 'tasks.waitingTitle' : 'tasks.afterTitle', { ids: this.date.replace(/,/g, ', ') });
       } else if (this.kind === 'id') s.title = tl(this.lang, 'tasks.idTitle', { id: this.date });
@@ -1341,6 +1342,43 @@ export class DueWidget extends WidgetType {
     s.textContent = formatDue(this.date, this.lang);
     return s;
   }
+}
+
+const REPEAT_DAYS: Record<string, [string, string]> = {
+  mo: ['Mo', 'Mon'],
+  di: ['Di', 'Tue'],
+  tu: ['Di', 'Tue'],
+  mi: ['Mi', 'Wed'],
+  we: ['Mi', 'Wed'],
+  do: ['Do', 'Thu'],
+  th: ['Do', 'Thu'],
+  fr: ['Fr', 'Fri'],
+  sa: ['Sa', 'Sat'],
+  so: ['So', 'Sun'],
+  su: ['So', 'Sun'],
+};
+const REPEAT_UNITS: [RegExp, 'day' | 'week' | 'month' | 'year'][] = [
+  [/^(day|days|tag|tage|tagen|täglich|daily)$/, 'day'],
+  [/^(week|weeks|woche|wochen|wöchentlich|weekly)$/, 'week'],
+  [/^(month|months|monat|monate|monaten|monatlich|monthly)$/, 'month'],
+  [/^(year|years|jahr|jahre|jahren|jährlich|yearly)$/, 'year'],
+];
+
+/**
+ * A repeat rule as people say it: "every:3 tage" → "alle 3 Tage", "week" → "wöchentlich", "mo,do" → "jeden Mo, Do".
+ * Unknown rules are shown as written.
+ */
+export function formatRepeat(rule: string, lang: Lang = getLang()): string {
+  const r = rule.toLowerCase().replace(/\s+/g, ' ').trim();
+  const en = lang === 'en' ? 1 : 0;
+  const parts = r.split(',').map((d) => d.trim());
+  if (parts.every((d) => d.length <= 3 && REPEAT_DAYS[d.slice(0, 2)])) {
+    return tl(lang, 'tasks.repeatWeekdays', { days: parts.map((d) => REPEAT_DAYS[d.slice(0, 2)][en]).join(', ') });
+  }
+  const step = splitRepeatRule(r);
+  const unit = step && REPEAT_UNITS.find(([re]) => re.test(step.unit))?.[1];
+  if (!step || !unit) return rule;
+  return step.n === 1 ? tl(lang, `tasks.repeat.${unit}`) : tl(lang, `tasks.repeatEvery.${unit}`, { n: step.n });
 }
 
 export function formatDue(date: string, lang: Lang = getLang()): string {

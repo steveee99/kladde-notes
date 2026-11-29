@@ -26,11 +26,20 @@ class PresenceStore {
   private listeners = new Set<() => void>();
   private current: string | null = null;
   private timer: ReturnType<typeof setInterval> | null = null;
+  /** Changes with every update, for views that read across all notes */
+  version = 0;
 
   subscribe = (l: () => void) => {
     this.listeners.add(l);
     return () => this.listeners.delete(l);
   };
+
+  /** Other people (not `userId`) and the notes they have open right now, most recent update first */
+  othersAt(userId: string): { noteId: string; viewer: PresenceViewer }[] {
+    const out: { noteId: string; viewer: PresenceViewer }[] = [];
+    for (const [noteId, viewers] of [...this.byNote].reverse()) for (const v of viewers) if (v.userId !== userId && v.clients > 0) out.push({ noteId, viewer: v });
+    return out;
+  }
 
   viewers(noteId: string | null): PresenceViewer[] {
     return (noteId && this.byNote.get(noteId)) || EMPTY;
@@ -68,6 +77,8 @@ class PresenceStore {
   reconnected = () => void this.announce();
 
   receive(update: PresenceUpdate) {
+    // Re-inserting keeps the map ordered by the last update (othersAt shows the latest first)
+    this.byNote.delete(update.noteId);
     this.byNote.set(update.noteId, update.viewers);
     if (update.cursors) this.cursorsByNote.set(update.noteId, update.cursors.filter((c) => c.clientId !== clientId));
     // Somebody joined: they learn where this tab's cursor is
@@ -116,6 +127,7 @@ class PresenceStore {
   }
 
   private emit() {
+    this.version++;
     this.listeners.forEach((l) => l());
   }
 }
@@ -130,4 +142,9 @@ export function useCursors(noteId: string | null): PresenceCursor[] {
 /** Everybody on the note (this user included, with all open devices/tabs) */
 export function usePresence(noteId: string | null): PresenceViewer[] {
   return useSyncExternalStore(presence.subscribe, () => presence.viewers(noteId));
+}
+
+/** Re-renders on every presence change (for views that look at all notes, like the status bar) */
+export function usePresenceVersion(): number {
+  return useSyncExternalStore(presence.subscribe, () => presence.version);
 }

@@ -2834,6 +2834,13 @@ span.cm-checkbox {
   -webkit-mask: var(--due-icon) center / contain no-repeat;
   mask: var(--due-icon) center / contain no-repeat;
 }
+/* A due date needs no symbol: its color already says "date" (red overdue, amber today, violet planned) */
+[data-theme='werkbank'] .cm-due[data-kind='due'] {
+  padding: 0 6px;
+}
+[data-theme='werkbank'] .cm-due[data-kind='due']::before {
+  display: none;
+}
 [data-theme='werkbank'] .cm-due[data-kind='repeat'] {
   --due-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='m227.92-223.46 74.23 74.23q6.7 6.76 6.58 15.84-.11 9.08-6.81 16.25-7.13 7.16-16.22 7.38-9.08.22-16.16-6.86l-109.31-109.3q-4.61-4.62-6.61-9.61-2-4.99-2-10.81 0-5.81 2-10.62t6.61-9.43l109.31-109.3q6.81-6.69 16.17-6.58 9.37.12 16.44 7.25 6.65 7.13 6.87 16 .21 8.87-6.87 15.94l-74.23 74.23h460.54q5.39 0 8.85-3.46t3.46-8.84v-125q0-9.67 6.57-16.18 6.56-6.52 16.3-6.52 9.74 0 16.13 6.52 6.38 6.51 6.38 16.18v125q0 23.59-17.05 40.64-17.04 17.05-40.64 17.05H227.92Zm504.16-467.69H271.54q-5.39 0-8.85 3.46t-3.46 8.84v125q0 9.67-6.57 16.18-6.56 6.52-16.3 6.52-9.74 0-16.13-6.52-6.38-6.51-6.38-16.18v-125q0-23.59 17.05-40.64 17.04-17.05 40.64-17.05h460.54l-74.23-74.23q-6.7-6.76-6.58-15.84.11-9.08 6.81-16.25 7.13-7.16 16.22-7.38 9.08-.22 16.16 6.86l109.31 109.3q4.61 4.62 6.81 9.61 2.19 4.99 2.19 10.81 0 5.81-2.19 10.62-2.2 4.81-6.81 9.43l-109.31 109.3q-6.81 6.69-16.17 6.58-9.37-.12-16.44-7.25-6.65-7.13-6.87-16-.21-8.87 6.87-15.94l74.23-74.23Z'/%3E%3C/svg%3E");
 }
@@ -3449,14 +3456,14 @@ span.cm-checkbox {
   mask-image: linear-gradient(to left, #000 0%, rgb(0 0 0 / 0.5) 35%, transparent 75%);
 }
 @media (min-width: 768px) {
+  /* The margin lines sit left of the column, so title, properties and text share one left edge */
   .note-sheet {
     position: relative;
-    padding-left: 22px;
   }
   .note-sheet::before {
     content: '';
     position: absolute;
-    left: 0;
+    left: -20px;
     top: 1.5rem;
     bottom: 3rem;
     width: 1px;
@@ -3466,7 +3473,7 @@ span.cm-checkbox {
   .note-sheet::after {
     content: '';
     position: absolute;
-    left: 3px;
+    left: -17px;
     top: 1.5rem;
     bottom: 3rem;
     width: 1px;
@@ -3877,4 +3884,44 @@ span.cm-checkbox {
   margin-top: 6px;
   font-size: 0.6875rem;
   color: rgb(var(--muted));
+}
+
+/*
+ * Row actions that only show on hover or keyboard focus (task rows): with a mouse the list stays calm, touch screens
+ * (no hover) always see them. An open popover keeps its button visible.
+ */
+@media (hover: hover) {
+  .group .hover-reveal:not([aria-expanded='true']) {
+    opacity: 0;
+    transition: opacity 120ms ease-out;
+  }
+  .group:hover .hover-reveal,
+  .group:focus-within .hover-reveal {
+    opacity: 1;
+  }
+}
+
+/*
+ * PARA roots in the folder tree get their fixed color as a dot (docs/DESIGN.md › States): projects amber, areas
+ * violet, resources green, archive grey, Zettelkasten pink, the inbox the user's accent. Decoration only; the name
+ * says the same.
+ */
+.para-dot {
+  width: 8px;
+  height: 8px;
+  margin: 0 3.5px;
+  flex-shrink: 0;
+  border-radius: 9999px;
+  background: rgb(var(--acc));
+}
+.para-dot[data-role='projects'] { background: #e8b04a; }
+.para-dot[data-role='areas'] { background: #b49cff; }
+.para-dot[data-role='resources'] { background: #7fc79a; }
+.para-dot[data-role='archive'] { background: #6b727c; }
+.para-dot[data-role='zettel'] { background: #f28fb8; }
+
+/* The formatting bar above selected text (desktop): a floating layer, so it may cast the floating shadow */
+.selection-toolbar {
+  box-shadow: 0 14px 36px rgb(0 0 0 / 0.45);
+  animation: fade-in 120ms ease-out both;
 }
