@@ -126,8 +126,9 @@ describe('Apple Shortcuts API', () => {
     expect(body.task).toBe(`- [ ] Milch kaufen 📅 ${tomorrow} ⏰ 8:30 🔁 weekly`);
     expect(body.url).toBe('https://notes.example/tasks');
     expect(notes.ownedNotes(anna.id).find((n) => n.id === `sysfreetasks-${anna.id}`)!.content).toBe(`${body.task}\n`);
-    await post('task', { text: 'Zweite', due: '2026-12-01T09:00:00+01:00' });
-    expect(notes.ownedNotes(anna.id).find((n) => n.id === `sysfreetasks-${anna.id}`)!.content).toBe(`${body.task}\n- [ ] Zweite 📅 2026-12-01\n`);
+    const nextMonth = toDateString(new Date(Date.now() + 30 * 86_400_000));
+    await post('task', { text: 'Zweite', due: `${nextMonth}T09:00:00+01:00` });
+    expect(notes.ownedNotes(anna.id).find((n) => n.id === `sysfreetasks-${anna.id}`)!.content).toBe(`${body.task}\n- [ ] Zweite 📅 ${nextMonth}\n`);
 
     await post('task', { text: 'Umzugswagen buchen', path: 'Projekte/Umzug.md' });
     expect(annaNote('Projekte/Umzug.md')!.content).toContain('- [ ] Umzugswagen buchen\n');

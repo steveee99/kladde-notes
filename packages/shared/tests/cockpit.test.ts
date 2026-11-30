@@ -218,6 +218,10 @@ describe('cockpit model', () => {
     ]);
     expect(resolveWidgetActionUrl(cmp.actions![0].url, { repo: 'team/api' }, 'anna')).toBe('https://git.example.com/team/api/-/pipelines?ref=anna');
     expect(resolveWidgetActionUrl(cmp.actions![0].url, {}, 'anna')).toBeNull();
+    // Hostile nested braces stay linear and keep literal unmatched prefixes
+    const t = Date.now();
+    expect(resolveWidgetActionUrl(`{{{{var:-||`.repeat(2000) + '{{var:repo}}', { repo: 'team/api' })).toContain('team/api');
+    expect(Date.now() - t).toBeLessThan(200);
 
     const mrs = normalizeWidget({ source: { kind: 'gitlab.mrs', params: { scope: 'review_requested', state: 'opened' } } })!;
     expect(builtInWidgetActions(mrs, {}, { gitlabUrl: 'https://git.example.com', gitlabUser: 'anna' })[0].url).toBe(
