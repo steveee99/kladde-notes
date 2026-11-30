@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- Changed: Start page widgets now appear in Cockpit-style boxes and are distributed evenly across the two columns instead of stacking most widgets on the right side.
+
 - New: Cockpit dashboards now follow the device width setting (`narrow`, `normal`, `wide`, `fluid`).
 - New: Cockpit widgets show quick actions (e.g. "Compare" and "Create merge request" on GitLab Compare widgets, "Merge requests in GitLab" on MR lists, and "Open in Jira" on JQL widgets) plus optional custom action links with `{{var:…}}`, `{{this.…}}` and `{{me}}` placeholders.
 - New: Cockpit dashboards support heading and divider widgets for visual grouping and separation.

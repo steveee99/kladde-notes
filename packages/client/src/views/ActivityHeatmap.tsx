@@ -1,4 +1,4 @@
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { CalendarDays, Maximize2, Settings } from '../lib/icons';
 import { computeHeatmapData, HeatmapCell, HeatmapRange, isHiddenPath, parseDate } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
@@ -18,7 +18,13 @@ const LABEL_COL_PX = 20 + 8; // weekday label width + gap to the grid
  * GitHub-style activity heatmap calendar.
  * Day cells only open/create Daily Notes when Daily Notes are active (`features.daily.enabled`).
  */
-export function ActivityHeatmap({ embedded = false }: { embedded?: boolean }) {
+export function ActivityHeatmap({
+  embedded = false,
+  renderBox,
+}: {
+  embedded?: boolean;
+  renderBox?: (parts: { badge: string; controls: ReactNode; body: ReactNode }) => ReactNode;
+}) {
   const version = useVault();
   const lang = useLang();
   const loc = locale(lang);
@@ -113,36 +119,32 @@ export function ActivityHeatmap({ embedded = false }: { embedded?: boolean }) {
   const activeBadgeText =
     data.activeDays === 1 ? tl(lang, 'heatmap.activeDaySingle') : tl(lang, 'heatmap.activeDays', { n: data.activeDays });
 
-  return (
-    <section className={embedded ? 'min-w-0 anim-fade-up' : 'card p-4 sm:p-5 anim-fade-up'} aria-label={tl(lang, 'heatmap.regionAria')}>
-      <div className={`flex flex-wrap items-center gap-2 ${embedded ? 'mb-3 min-h-10 border-b border-line px-3.5 pb-1' : 'mb-3'}`}>
-        <div className="flex min-w-0 flex-1 basis-40 items-baseline gap-2">
-          <h2 className={embedded ? 'panel-title truncate' : 'section-label truncate'}>{tl(lang, 'heatmap.title')}</h2>
-          <span className="shrink-0 font-mono text-[11px] text-muted">· {activeBadgeText}</span>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <Dropdown
-            variant="chip"
-            value={period}
-            options={periodOptions}
-            onChange={setPeriod}
-            aria-label={tl(lang, 'heatmap.periodAria')}
-          />
-          {embedded && (
-            <button
-              type="button"
-              className="btn-icon h-8 w-8 shrink-0"
-              title={tl(lang, 'heatmap.openFullTitle')}
-              aria-label={tl(lang, 'heatmap.openFullTitle')}
-              onClick={() => navigate('/calendar')}
-            >
-              <Maximize2 size={15} />
-            </button>
-          )}
-        </div>
-      </div>
+  const controls = (
+    <>
+      <Dropdown
+        variant="chip"
+        value={period}
+        options={periodOptions}
+        onChange={setPeriod}
+        aria-label={tl(lang, 'heatmap.periodAria')}
+      />
+      {(embedded || renderBox) && (
+        <button
+          type="button"
+          className="btn-icon h-7 w-7 shrink-0"
+          title={tl(lang, 'heatmap.openFullTitle')}
+          aria-label={tl(lang, 'heatmap.openFullTitle')}
+          onClick={() => navigate('/calendar')}
+        >
+          <Maximize2 size={15} />
+        </button>
+      )}
+    </>
+  );
 
-      <div ref={scrollRef} className={`overflow-x-auto pb-1 scrollbar-thin ${embedded ? 'px-3.5' : ''}`} onMouseLeave={() => setInspectCell(null)}>
+  const gridAndLegend = (
+    <>
+      <div ref={scrollRef} className={`overflow-x-auto pb-1 scrollbar-thin ${embedded && !renderBox ? 'px-3.5' : ''}`} onMouseLeave={() => setInspectCell(null)}>
         <div className="inline-flex min-w-max items-start gap-2">
           <div
             className="flex shrink-0 flex-col pt-[20px] text-on-surface-variant select-none"
@@ -235,6 +237,27 @@ export function ActivityHeatmap({ embedded = false }: { embedded?: boolean }) {
           <span>{tl(lang, 'heatmap.more')}</span>
         </div>
       </div>
+    </>
+  );
+
+  if (renderBox) {
+    return renderBox({
+      badge: activeBadgeText,
+      controls,
+      body: <div className="px-3.5 py-3">{gridAndLegend}</div>,
+    });
+  }
+
+  return (
+    <section className={embedded ? 'min-w-0 anim-fade-up' : 'card p-4 sm:p-5 anim-fade-up'} aria-label={tl(lang, 'heatmap.regionAria')}>
+      <div className={`flex flex-wrap items-center gap-2 ${embedded ? 'mb-3 min-h-10 border-b border-line px-3.5 pb-1' : 'mb-3'}`}>
+        <div className="flex min-w-0 flex-1 basis-40 items-baseline gap-2">
+          <h2 className={embedded ? 'panel-title truncate' : 'section-label truncate'}>{tl(lang, 'heatmap.title')}</h2>
+          <span className="shrink-0 font-mono text-[11px] text-muted">· {activeBadgeText}</span>
+        </div>
+        <div className="flex items-center gap-1.5">{controls}</div>
+      </div>
+      {gridAndLegend}
     </section>
   );
 }

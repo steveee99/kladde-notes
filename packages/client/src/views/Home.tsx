@@ -1,5 +1,21 @@
-import { useMemo, useState } from 'react';
-import { AlignJustify, ArrowRight, CalendarCheck, CalendarDays, Kanban, List, ListChecks, Pencil, Plus } from '../lib/icons';
+import { useMemo, useState, type ReactNode } from 'react';
+import {
+  Activity,
+  AlignJustify,
+  ArrowRight,
+  Briefcase,
+  CalendarCheck,
+  CalendarDays,
+  Clock,
+  Flame,
+  Gamepad,
+  Inbox,
+  Kanban,
+  List,
+  ListChecks,
+  Pencil,
+  Plus,
+} from '../lib/icons';
 import { INBOX_FOLDER, Task, bucketOf, isHiddenPath, isoWeek, projectTitleOf, projectsOf, splitPath, toDateString } from '@kladde/shared';
 import { openDialog } from '../lib/dialogs';
 import { reviewDue } from './Review';
@@ -7,7 +23,7 @@ import { useVault, vault } from '../data/vault';
 import { navigate } from '../lib/router';
 import { useReadOnly } from '../lib/readOnly';
 import { formatDue } from '../editor/widgets';
-import { PageBody, PageHeader, Panel } from './PageHeader';
+import { PageBody, PageHeader } from './PageHeader';
 import { HabitsToday } from './HabitsToday';
 import { habits as loadHabits } from '../data/habits';
 import { ActivityHeatmap } from './ActivityHeatmap';
@@ -17,6 +33,68 @@ import { locale, t, useLang } from '../lib/i18n';
 import { useInboxZero } from '../lib/prefs';
 import { openCapture } from '../lib/capture';
 import { WeekStrip } from './WeekStrip';
+
+/** Cockpit-styled box for a home page widget */
+function HomeBox({
+  icon: Icon,
+  label,
+  subtitle,
+  aside,
+  children,
+  className = '',
+  labelId,
+}: {
+  icon: typeof ListChecks;
+  label: ReactNode;
+  subtitle?: ReactNode;
+  aside?: ReactNode;
+  children: ReactNode;
+  className?: string;
+  labelId?: string;
+}) {
+  return (
+    <section aria-labelledby={labelId} className={`card flex min-w-0 flex-col ${className}`}>
+      <div className="flex items-center gap-2 border-b border-line px-3.5 py-2">
+        <span className="shrink-0 text-muted">
+          <Icon size={16} />
+        </span>
+        <div className="flex min-w-0 flex-1 items-baseline gap-2">
+          <h2 id={labelId} className="min-w-0 truncate text-title-s text-text">
+            {label}
+          </h2>
+          {subtitle}
+        </div>
+        {aside && <div className="flex shrink-0 items-center gap-1.5 text-muted">{aside}</div>}
+      </div>
+      <div className="min-w-0">{children}</div>
+    </section>
+  );
+}
+
+interface HomeWidgetEntry {
+  key: string;
+  weight: number;
+  node: ReactNode;
+}
+
+/** Distributes visible widgets evenly across left and right columns by approximate visual weight */
+function balanceColumns(primary: HomeWidgetEntry, secondary: HomeWidgetEntry[]): { left: ReactNode[]; right: ReactNode[] } {
+  const left: ReactNode[] = [primary.node];
+  const right: ReactNode[] = [];
+  let leftWeight = primary.weight;
+  let rightWeight = 0;
+
+  for (const item of secondary) {
+    if (rightWeight <= leftWeight) {
+      right.push(item.node);
+      rightWeight += item.weight;
+    } else {
+      left.push(item.node);
+      leftWeight += item.weight;
+    }
+  }
+  return { left, right };
+}
 
 export function HomeView() {
   const version = useVault();
@@ -104,13 +182,13 @@ export function HomeView() {
     <>
       {tasks.length > 0 && layout === 'list' && (
         <button
-          className="btn-icon h-8 w-8"
+          className="btn-icon h-7 w-7"
           aria-pressed={compact}
           onClick={() => setCompact(!compact)}
           title={compact ? t('home.viewNormalTitle') : t('home.viewCompactTitle')}
           aria-label={compact ? t('home.viewNormal') : t('home.viewCompact')}
         >
-          {compact ? <List size={18} /> : <AlignJustify size={18} />}
+          {compact ? <List size={16} /> : <AlignJustify size={16} />}
         </button>
       )}
       <div role="group" aria-label={t('home.layoutAria')} className="segmented !h-7 phone:!hidden">
@@ -121,12 +199,271 @@ export function HomeView() {
           ] as const
         ).map(([id, Icon, key]) => (
           <button key={id} type="button" aria-pressed={layout === id} title={t(key)} onClick={() => setLayout(id)} aria-label={t(key)} className="!px-2">
-            <Icon size={16} />
+            <Icon size={15} />
           </button>
         ))}
       </div>
     </>
   );
+
+  const tasksEntry: HomeWidgetEntry = {
+    key: 'tasks',
+    weight: 2.2,
+    node: (
+      <HomeBox
+        key="tasks"
+        icon={ListChecks}
+        labelId="home-tasks-heading"
+        label={t('home.tasksTitle')}
+        aside={
+          <>
+            <button type="button" className="btn-text !h-7 !px-2 text-label-m" onClick={() => navigate('/tasks')} title={t('tasks.allTitle')}>
+              <span className="hidden sm:inline">{t('tasks.allBtn')}</span> <ArrowRight size={14} />
+            </button>
+            {layoutSwitch}
+          </>
+        }
+      >
+        <TaskQuickAdd />
+        {layout === 'kanban' ? (
+          <div className="p-3">
+            <TaskKanban tasks={allTasks} />
+          </div>
+        ) : (
+          <div className="pb-1">
+            <TaskBuckets tasks={tasks} compact={compact} />
+            {tasks.length === 0 && <p className="px-3.5 py-4 text-body-m text-muted">{t('home.allDoneToday')}</p>}
+            {undated > 0 && (
+              <button type="button" className="btn-text mx-2 my-1.5" onClick={() => navigate('/tasks')}>
+                {t('tasks.undatedLink', { n: undated })} <ArrowRight size={14} />
+              </button>
+            )}
+          </div>
+        )}
+      </HomeBox>
+    ),
+  };
+
+  const secondary: HomeWidgetEntry[] = [
+    {
+      key: 'week',
+      weight: 1.1,
+      node: (
+        <HomeBox key="week" icon={CalendarDays} labelId="home-week-heading" label={t('home.weekTitle')} aside={<span className="font-mono text-[11px]">{t('home.weekShort', { n: isoWeek(new Date()) })}</span>}>
+          <div className="pb-2">
+            <WeekStrip tasks={tasks} />
+          </div>
+        </HomeBox>
+      ),
+    },
+    ...(inboxNotes.length > 0
+      ? [
+          {
+            key: 'inbox',
+            weight: 1.2,
+            node: (
+              <HomeBox
+                key="inbox"
+                icon={Inbox}
+                labelId="home-inbox-heading"
+                label={t('nav.inbox')}
+                aside={
+                  <span title={t('home.inboxChipTitle')} className={`pill ${inboxZero ? 'bg-amber-bg text-amber-hi' : 'bg-raised text-soft'}`}>
+                    {inboxChipText}
+                  </span>
+                }
+              >
+                <ul>
+                  {inboxNotes.slice(0, 4).map((n) => (
+                    <li key={n.id} className="flex items-center gap-3 border-b border-line px-3.5 py-2 last:border-b-0">
+                      <button type="button" className="min-w-0 flex-1 text-left outline-none focus-visible:underline" onClick={() => navigate(`/n/${n.id}`)}>
+                        <span className="block truncate text-body-m text-text">{projectTitleOf(n.path, n.content, roleConfig)}</span>
+                        <span className="block font-mono text-[11px] text-muted">{when(n.updatedAt)}</span>
+                      </button>
+                      <button type="button" className="chip shrink-0" onClick={() => navigate('/inbox')}>
+                        {t('home.inboxSortIn')}
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+                {inboxNotes.length > 4 && (
+                  <button type="button" className="btn-text mx-2 my-1.5" onClick={() => navigate('/inbox')}>
+                    {t('home.inboxMore', { n: inboxNotes.length })} <ArrowRight size={14} />
+                  </button>
+                )}
+              </HomeBox>
+            ),
+          },
+        ]
+      : []),
+    ...(vault.features().habits.enabled && habitsList.length > 0
+      ? [
+          {
+            key: 'habits',
+            weight: 0.7,
+            node: (
+              <HomeBox
+                key="habits"
+                icon={Flame}
+                labelId="home-habits-heading"
+                label={t('habits.title')}
+                aside={
+                  <button type="button" className="btn-text !h-7 !px-2 text-label-m" onClick={() => navigate('/habits')} title={t('habits.open')} aria-label={t('habits.open')}>
+                    <span className="hidden sm:inline">{t('habits.open')}</span> <ArrowRight size={14} />
+                  </button>
+                }
+              >
+                <HabitsToday />
+              </HomeBox>
+            ),
+          },
+        ]
+      : []),
+    ...(features.heatmap.enabled
+      ? [
+          {
+            key: 'heatmap',
+            weight: 1.3,
+            node: (
+              <ActivityHeatmap
+                key="heatmap"
+                renderBox={({ badge, controls, body }) => (
+                  <HomeBox
+                    icon={Activity}
+                    labelId="home-heatmap-heading"
+                    label={t('heatmap.title')}
+                    subtitle={<span className="hidden shrink-0 font-mono text-[11px] text-muted sm:inline">· {badge}</span>}
+                    aside={controls}
+                  >
+                    {body}
+                  </HomeBox>
+                )}
+              />
+            ),
+          },
+        ]
+      : []),
+    ...(features.minigame.enabled
+      ? [
+          {
+            key: 'minigame',
+            weight: 1.6,
+            node: (
+              <HomeBox
+                key="minigame"
+                icon={Gamepad}
+                labelId="home-minigame-heading"
+                label={t('minigame.title')}
+                aside={best > 0 ? <span className="pill bg-raised font-mono text-soft">{t('minigame.bestPill', { n: best })}</span> : undefined}
+              >
+                <div className="overflow-hidden rounded-b-lg">
+                  <FlightGame onBest={setBest} />
+                </div>
+              </HomeBox>
+            ),
+          },
+        ]
+      : []),
+    ...(features.para.enabled
+      ? [
+          {
+            key: 'projects',
+            weight: 1.5,
+            node: (
+              <HomeBox
+                key="projects"
+                icon={Briefcase}
+                labelId="home-projects-heading"
+                label={t('home.projectsTitle')}
+                aside={
+                  <button className="edit-only btn-text !h-7 !px-2 text-label-m" onClick={() => openDialog({ kind: 'note', folder: features.para.folders.projects })}>
+                    <Plus size={14} /> {t('home.addProject')}
+                  </button>
+                }
+              >
+                {projects.length === 0 ? (
+                  <div className="empty-sheet m-3 rounded-lg border border-dashed border-line2 px-4 py-5 text-center">
+                    <p className="font-display text-[17px] text-text">{t('home.noProjectsYet')}</p>
+                    <p className="mt-1 text-body-s text-muted">{t('home.noProjectsHint', { folder: features.para.folders.projects })}</p>
+                  </div>
+                ) : (
+                  <ul className="stagger grid grid-cols-1 gap-3 p-3.5 sm:grid-cols-2">
+                    {projects.map((p) => {
+                      const total = p.openTasks + p.doneTasks;
+                      const share = total ? Math.round((p.doneTasks / total) * 100) : 0;
+                      return (
+                        <li key={p.id} className="min-w-0">
+                          <button
+                            onClick={() => navigate(`/n/${p.id}`)}
+                            className="card flex h-full w-full min-w-0 flex-col gap-2.5 px-3.5 py-3 text-left outline-none transition-colors hover:border-line2 focus-visible:ring-2 focus-visible:ring-acc"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              <span aria-hidden className="para-dot !mx-0" data-role="projects" />
+                              <span className="truncate text-body-m font-semibold text-strong">{p.title}</span>
+                              {p.status === 'pausiert' && <span className="pill bg-amber-bg text-amber-hi">{t('home.statusPaused')}</span>}
+                            </span>
+                            {total > 0 && (
+                              <span
+                                role="progressbar"
+                                aria-valuemin={0}
+                                aria-valuemax={100}
+                                aria-valuenow={share}
+                                aria-label={t('home.projectProgress', { done: p.doneTasks, total })}
+                                className="block h-1 overflow-hidden rounded-full bg-line"
+                              >
+                                <span className="block h-full rounded-full bg-acc" style={{ width: `${share}%` }} />
+                              </span>
+                            )}
+                            <span className="flex flex-wrap items-center justify-between gap-1.5 font-mono text-[11px] text-muted">
+                              {p.openTasks ? <span>{t('home.projectOpenTasks', { n: p.openTasks })}</span> : <span className="text-amber">{t('home.projectNoNextStep')}</span>}
+                              {p.nextDue && (
+                                <span className={p.nextDue < todayStr ? 'text-red' : p.nextDue === todayStr ? 'text-amber' : 'text-violet'}>{formatDue(p.nextDue)}</span>
+                              )}
+                            </span>
+                          </button>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
+              </HomeBox>
+            ),
+          },
+        ]
+      : []),
+    {
+      key: 'recent',
+      weight: 1.4,
+      node: (
+        <HomeBox key="recent" icon={Clock} labelId="home-recent-heading" label={t('home.recentTitle')}>
+          {recent.length === 0 ? (
+            <p className="px-3.5 py-4 text-body-s text-muted">{t('home.noNotesYet')}</p>
+          ) : (
+            <table className="w-full table-fixed border-collapse text-body-m">
+              <tbody>
+                {recent.map((n) => {
+                  const { folder } = splitPath(n.path);
+                  return (
+                    <tr key={n.id} className="cursor-pointer border-b border-line last:border-b-0 hover:bg-raised/60" onClick={() => navigate(`/n/${n.id}`)}>
+                      <td className="truncate px-3.5 py-2">
+                        <a href={`/n/${n.id}`} onClick={(e) => e.preventDefault()} className="text-text no-underline outline-none focus-visible:underline">
+                          {projectTitleOf(n.path, n.content, roleConfig)}
+                        </a>
+                      </td>
+                      <td className="hidden truncate px-3 py-2 text-muted sm:table-cell">{n.group ? vault.groups.find((g) => g.id === n.group)?.name ?? '' : folder.replace(/\//g, ' / ')}</td>
+                      <td className="w-24 whitespace-nowrap px-3.5 py-2 text-right font-mono text-[11.5px] text-muted">{when(n.updatedAt)}</td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </HomeBox>
+      ),
+    },
+  ];
+
+  const { left, right } = balanceColumns(tasksEntry, secondary);
 
   return (
     <div>
@@ -181,171 +518,9 @@ export function HomeView() {
           )}
         </div>
       </PageHeader>
-      <PageBody className="grid grid-cols-1 items-start gap-x-8 gap-y-7 pb-24 lg:grid-cols-[minmax(0,1.25fr)_minmax(0,1fr)]">
-        <Panel
-          labelId="home-tasks-heading"
-          label={t('home.tasksTitle')}
-          aside={
-            <>
-              <button type="button" className="btn-text !h-7 !px-2 text-label-m" onClick={() => navigate('/tasks')} title={t('tasks.allTitle')}>
-                <span className="hidden sm:inline">{t('tasks.allBtn')}</span> <ArrowRight size={14} />
-              </button>
-              {layoutSwitch}
-            </>
-          }
-        >
-          <TaskQuickAdd />
-          {layout === 'kanban' ? (
-            <div className="p-3">
-              <TaskKanban tasks={allTasks} />
-            </div>
-          ) : (
-            <div className="pb-1">
-              <TaskBuckets tasks={tasks} compact={compact} />
-              {tasks.length === 0 && <p className="px-3.5 py-4 text-body-m text-muted">{t('home.allDoneToday')}</p>}
-              {undated > 0 && (
-                <button type="button" className="btn-text mx-2 my-1.5" onClick={() => navigate('/tasks')}>
-                  {t('tasks.undatedLink', { n: undated })} <ArrowRight size={14} />
-                </button>
-              )}
-            </div>
-          )}
-        </Panel>
-
-        <div className="flex min-w-0 flex-col gap-7">
-          {vault.features().habits.enabled && habitsList.length > 0 && (
-            <Panel
-              labelId="home-habits-heading"
-              label={t('habits.title')}
-              aside={
-                <button type="button" className="btn-text !h-7 !px-2 text-label-m" onClick={() => navigate('/habits')} title={t('habits.open')} aria-label={t('habits.open')}>
-                  <span className="hidden sm:inline">{t('habits.open')}</span> <ArrowRight size={14} />
-                </button>
-              }
-            >
-              <HabitsToday />
-            </Panel>
-          )}
-          {inboxNotes.length > 0 && (
-            <Panel
-              labelId="home-inbox-heading"
-              label={t('nav.inbox')}
-              aside={
-                <span title={t('home.inboxChipTitle')} className={`pill ${inboxZero ? 'bg-amber-bg text-amber-hi' : 'bg-raised text-soft'}`}>
-                  {inboxChipText}
-                </span>
-              }
-            >
-              <ul>
-                {inboxNotes.slice(0, 4).map((n) => (
-                  <li key={n.id} className="flex items-center gap-3 border-b border-line px-3.5 py-2 last:border-b-0">
-                    <button type="button" className="min-w-0 flex-1 text-left outline-none focus-visible:underline" onClick={() => navigate(`/n/${n.id}`)}>
-                      <span className="block truncate text-body-m text-text">{projectTitleOf(n.path, n.content, roleConfig)}</span>
-                      <span className="block font-mono text-[11px] text-muted">{when(n.updatedAt)}</span>
-                    </button>
-                    <button type="button" className="chip shrink-0" onClick={() => navigate('/inbox')}>
-                      {t('home.inboxSortIn')}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-              {inboxNotes.length > 4 && (
-                <button type="button" className="btn-text mx-2 my-1.5" onClick={() => navigate('/inbox')}>
-                  {t('home.inboxMore', { n: inboxNotes.length })} <ArrowRight size={14} />
-                </button>
-              )}
-            </Panel>
-          )}
-          <Panel labelId="home-week-heading" label={t('home.weekTitle')} aside={<span className="font-mono text-[11px]">{t('home.weekShort', { n: isoWeek(new Date()) })}</span>}>
-            <WeekStrip tasks={tasks} />
-          </Panel>
-          {features.heatmap.enabled && <ActivityHeatmap embedded />}
-          {features.minigame.enabled && (
-            <Panel labelId="home-minigame-heading" label={t('minigame.title')} aside={best > 0 && <span className="pill bg-raised font-mono text-soft">{t('minigame.bestPill', { n: best })}</span>}>
-              <FlightGame onBest={setBest} />
-            </Panel>
-          )}
-        </div>
-
-        {features.para.enabled && (
-          <Panel
-            labelId="home-projects-heading"
-            label={t('home.projectsTitle')}
-            className="lg:col-span-2"
-            aside={
-              <button className="edit-only btn-text !h-7 !px-2 text-label-m" onClick={() => openDialog({ kind: 'note', folder: features.para.folders.projects })}>
-                <Plus size={14} /> {t('home.addProject')}
-              </button>
-            }
-          >
-            {projects.length === 0 ? (
-              <div className="empty-sheet mt-3 rounded-lg border border-dashed border-line2 px-4 py-5 text-center">
-                <p className="font-display text-[17px] text-text">{t('home.noProjectsYet')}</p>
-                <p className="mt-1 text-body-s text-muted">{t('home.noProjectsHint', { folder: features.para.folders.projects })}</p>
-              </div>
-            ) : (
-              <ul className="stagger mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
-                {projects.map((p) => {
-                  const total = p.openTasks + p.doneTasks;
-                  const share = total ? Math.round((p.doneTasks / total) * 100) : 0;
-                  return (
-                    <li key={p.id} className="min-w-0">
-                      <button
-                        onClick={() => navigate(`/n/${p.id}`)}
-                        className="card flex h-full w-full min-w-0 flex-col gap-2.5 px-3.5 py-3 text-left outline-none transition-colors hover:border-line2 focus-visible:ring-2 focus-visible:ring-acc"
-                      >
-                        <span className="flex min-w-0 items-center gap-2">
-                          <span aria-hidden className="para-dot !mx-0" data-role="projects" />
-                          <span className="truncate text-body-m font-semibold text-strong">{p.title}</span>
-                          {p.status === 'pausiert' && <span className="pill bg-amber-bg text-amber-hi">{t('home.statusPaused')}</span>}
-                        </span>
-                        {total > 0 && (
-                          <span
-                            role="progressbar"
-                            aria-valuemin={0}
-                            aria-valuemax={100}
-                            aria-valuenow={share}
-                            aria-label={t('home.projectProgress', { done: p.doneTasks, total })}
-                            className="block h-1 overflow-hidden rounded-full bg-line"
-                          >
-                            <span className="block h-full rounded-full bg-acc" style={{ width: `${share}%` }} />
-                          </span>
-                        )}
-                        <span className="flex flex-wrap items-center justify-between gap-1.5 font-mono text-[11px] text-muted">
-                          {p.openTasks ? <span>{t('home.projectOpenTasks', { n: p.openTasks })}</span> : <span className="text-amber">{t('home.projectNoNextStep')}</span>}
-                          {p.nextDue && (
-                            <span className={p.nextDue < todayStr ? 'text-red' : p.nextDue === todayStr ? 'text-amber' : 'text-violet'}>{formatDue(p.nextDue)}</span>
-                          )}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </Panel>
-        )}
-
-        <Panel labelId="home-recent-heading" label={t('home.recentTitle')} className="lg:col-span-2">
-          <table className="w-full table-fixed border-collapse text-body-m">
-            <tbody>
-              {recent.map((n) => {
-                const { folder } = splitPath(n.path);
-                return (
-                  <tr key={n.id} className="cursor-pointer border-b border-line last:border-b-0 hover:bg-raised/60" onClick={() => navigate(`/n/${n.id}`)}>
-                    <td className="truncate px-3.5 py-2">
-                      <a href={`/n/${n.id}`} onClick={(e) => e.preventDefault()} className="text-text no-underline outline-none focus-visible:underline">
-                        {projectTitleOf(n.path, n.content, roleConfig)}
-                      </a>
-                    </td>
-                    <td className="hidden truncate px-3 py-2 text-muted sm:table-cell">{n.group ? vault.groups.find((g) => g.id === n.group)?.name ?? '' : folder.replace(/\//g, ' / ')}</td>
-                    <td className="w-28 whitespace-nowrap px-3.5 py-2 text-right font-mono text-[11.5px] text-muted">{when(n.updatedAt)}</td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </Panel>
+      <PageBody className="grid grid-cols-1 items-start gap-6 pb-24 lg:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-6">{left}</div>
+        <div className="flex min-w-0 flex-col gap-6">{right}</div>
       </PageBody>
     </div>
   );
