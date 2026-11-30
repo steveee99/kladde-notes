@@ -140,7 +140,8 @@ export class CockpitService {
 
   async connectJira(userId: string, input: { url?: unknown; kind?: unknown; email?: unknown; token?: unknown }): Promise<JiraConnection> {
     const kind = input.kind === 'datacenter' ? 'datacenter' : 'cloud';
-    const rawUrl = String(input.url ?? '').trim().replace(/\/+$/, '');
+    let rawUrl = String(input.url ?? '').trim();
+    while (rawUrl.endsWith('/')) rawUrl = rawUrl.slice(0, -1);
     const url = this.isSimulatorJira(rawUrl) ? this.opts.simulator!.jiraUrl : normalizeJiraUrl(rawUrl, kind, this.opts.jiraAllowPrivate);
     const email = kind === 'cloud' ? String(input.email ?? '').trim().slice(0, 200) : '';
     if (kind === 'cloud' && !/^[^\s@]+@[^\s@]+$/.test(email)) throw new CockpitError('invalid', 'email');

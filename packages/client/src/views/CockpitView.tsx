@@ -4,7 +4,7 @@
  * connections. Dashboards are hidden notes (data/cockpit.ts); widgets and whole dashboards travel as JSON.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { COCKPIT_MAX_COLUMNS, defaultDashboard, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
+import { COCKPIT_MAX_COLUMNS, defaultDashboard, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, widgetVariables, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
 import {
   createDashboard,
   deleteDashboard,
@@ -217,8 +217,7 @@ function VarsSheet({ dashboard, focus, onClose, onSave }: { dashboard: CockpitDa
     const names = new Set(Object.keys(dashboard.vars));
     for (const w of dashboard.widgets) {
       if (isLayoutWidget(w)) continue;
-      for (const v of Object.values(w.source.params)) for (const s of Array.isArray(v) ? v : [String(v)]) for (const m of s.matchAll(/\{\{\s*var:\s*([\p{L}\p{N}_.-]{1,60})/gu)) names.add(m[1]);
-      for (const a of w.actions ?? []) for (const m of a.url.matchAll(/\{\{\s*var:\s*([\p{L}\p{N}_.-]{1,60})/gu)) names.add(m[1]);
+      for (const n of widgetVariables(w)) if (!n.startsWith('this.')) names.add(n);
     }
     if (focus) names.add(focus);
     return [...names];

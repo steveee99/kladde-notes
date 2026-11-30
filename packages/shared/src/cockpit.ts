@@ -830,18 +830,83 @@ export function parseCockpitBlock(src: string): CockpitWidget | null {
 
 // ------------------------------------------------------------------ variables
 
-const VAR_RE = /\{\{\s*(?:var:\s*([\p{L}\p{N}_.-]{1,60})|this\.([\p{L}\p{N}_.-]{1,60}))\s*(?:\|([^}]*))?\}\}/gu;
+const VAR_NAME_RE = /^[\p{L}\p{N}_.-]{1,60}$/u;
 export const ME_TOKEN = '{{me}}';
+
+/**
+ * Linear scanner for `{{var:name|fallback}}`, `{{this.key|fallback}}` and `{{me}}` placeholders without
+ * backtracking regular expressions.
+ */
+function scanPlaceholders(
+  input: string,
+  onVar: (key: string, fallback: string | undefined) => string,
+  onMe?: () => string
+): string {
+  let out = '';
+  let pos = 0;
+  while (pos < input.length) {
+    const start = input.indexOf('{{', pos);
+    if (start === -1) {
+      out += input.slice(pos);
+      break;
+    }
+    const end = input.indexOf('}}', start + 2);
+    if (end === -1) {
+      out += input.slice(pos);
+      break;
+    }
+    const inner = input.slice(start + 2, end);
+    const nested = inner.indexOf('{{');
+    if (nested !== -1) {
+      out += input.slice(pos, start + 2 + nested);
+      pos = start + 2 + nested;
+      continue;
+    }
+    if (inner.includes('}')) {
+      out += input.slice(pos, start + 2);
+      pos = start + 2;
+      continue;
+    }
+    const trimmed = inner.trim();
+    if (onMe && trimmed === 'me') {
+      out += input.slice(pos, start) + onMe();
+      pos = end + 2;
+      continue;
+    }
+    const pipe = inner.indexOf('|');
+    const head = (pipe === -1 ? inner : inner.slice(0, pipe)).trim();
+    const fallback = pipe === -1 ? undefined : inner.slice(pipe + 1);
+    let key = '';
+    if (head.startsWith('var:')) {
+      const name = head.slice(4).trimStart();
+      if (VAR_NAME_RE.test(name)) key = name;
+    } else if (head.startsWith('this.')) {
+      const prop = head.slice(5);
+      if (VAR_NAME_RE.test(prop)) key = `this.${prop}`;
+    }
+    if (!key) {
+      out += input.slice(pos, start + 2);
+      pos = start + 2;
+      continue;
+    }
+    out += input.slice(pos, start) + onVar(key, fallback);
+    pos = end + 2;
+  }
+  return out;
+}
 
 /** Names a widget's parameters and custom actions use (`{{var:x}}` as `x`, `{{this.x}}` as `this.x`) */
 export function widgetVariables(w: CockpitWidget): string[] {
   const out = new Set<string>();
+  const collect = (s: string) =>
+    scanPlaceholders(s, (key) => {
+      out.add(key);
+      return '';
+    });
   for (const v of Object.values(w.source.params)) {
-    for (const s of Array.isArray(v) ? v : [String(v)]) for (const m of s.matchAll(VAR_RE)) out.add(m[1] ?? `this.${m[2]}`);
+    for (const s of Array.isArray(v) ? v : [String(v)]) collect(s);
   }
-  for (const a of w.actions ?? []) {
-    for (const m of a.url.matchAll(VAR_RE)) out.add(m[1] ?? `this.${m[2]}`);
-  }
+  for (const a of w.actions ?? []) collect(a.url);
   return [...out];
 }
 
@@ -852,8 +917,7 @@ export function widgetVariables(w: CockpitWidget): string[] {
 export function resolveParams(params: Record<string, CockpitParamValue>, vars: Record<string, string>): { params: Record<string, CockpitParamValue>; missing: string[] } {
   const missing = new Set<string>();
   const fill = (s: string) =>
-    s.replace(VAR_RE, (_all, name: string | undefined, prop: string | undefined, fallback: string | undefined) => {
-      const key = name ?? `this.${prop}`;
+    scanPlaceholders(s, (key, fallback) => {
       const value = vars[key]?.trim();
       if (value) return value;
       if (fallback !== undefined) return fallback.trim();
@@ -892,20 +956,24 @@ const isSafeRef = (s: string) => /^[A-Za-z0-9_][A-Za-z0-9_./+-]{0,199}$/.test(s)
 
 function resolveActionString(raw: string, vars: Record<string, string>, me?: string): string | null {
   let missing = false;
-  let out = raw.replace(VAR_RE, (_all, name: string | undefined, prop: string | undefined, fallback: string | undefined) => {
-    const key = name ?? `this.${prop}`;
-    const value = vars[key]?.trim();
-    if (value) return value;
-    if (fallback !== undefined) return fallback.trim();
-    missing = true;
-    return '';
-  });
-  if (missing) return null;
-  if (/\{\{\s*me\s*\}\}/.test(out)) {
-    if (!me?.trim()) return null;
-    out = out.replace(/\{\{\s*me\s*\}\}/g, me.trim());
-  }
-  return out;
+  const out = scanPlaceholders(
+    raw,
+    (key, fallback) => {
+      const value = vars[key]?.trim();
+      if (value) return value;
+      if (fallback !== undefined) return fallback.trim();
+      missing = true;
+      return '';
+    },
+    () => {
+      if (!me?.trim()) {
+        missing = true;
+        return '';
+      }
+      return me.trim();
+    }
+  );
+  return missing ? null : out;
 }
 
 /** Fills `{{var:...}}`, `{{this....}}` and `{{me}}` in a custom action URL; null when any placeholder is missing */
