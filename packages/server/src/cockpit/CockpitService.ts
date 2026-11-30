@@ -14,6 +14,7 @@ import type { RemoteInstance } from '../remote/RemoteInstances.js';
 import type { HttpTransport } from '../confluence/ConfluenceClient.js';
 import { isPrivateAddress } from '../RecipeImport.js';
 import type { CockpitStore, GitlabConnection, JiraConnection } from './CockpitStore.js';
+import type { CockpitSimulator } from './simulator.js';
 import { CockpitError, gitlabBranches, gitlabCompare, gitlabFailedJobs, gitlabGroups, gitlabMergeRequests, gitlabProjects, gitlabWhoAmI, JiraClient, type GitlabAccess } from './sources.js';
 
 /** A source's rows are read again after this long (all widgets of a dashboard with the same source share one read) */
@@ -34,6 +35,8 @@ export interface CockpitServiceOptions {
   jiraTransport: HttpTransport;
   /** JIRA_ALLOW_PRIVATE: a Jira Data Center in the intranet */
   jiraAllowPrivate: boolean;
+  /** Local dev-only GitLab/Jira simulator */
+  simulator?: CockpitSimulator;
 }
 
 /** Settings → Cockpit takes the Jira address as the user copies it from the browser */
@@ -87,12 +90,24 @@ export class CockpitService {
   ) {}
 
   hosts(): CockpitHost[] {
-    return this.opts.gitlabHosts();
+    const base = this.opts.gitlabHosts();
+    const sim = this.opts.simulator;
+    if (!sim || base.some((h) => h.id === sim.credentials.gitlabInstanceId)) return base;
+    return [...base, { id: sim.credentials.gitlabInstanceId, url: sim.gitlabUrl, apiBase: `${sim.gitlabUrl}/api/v4` }];
   }
 
   private host(id: string): RemoteInstance | null {
     const h = this.hosts().find((x) => x.id === id);
     return h ? { ...h, kind: 'gitlab', token: '', anonymous: false, allowedPaths: [], fromEnv: false } : null;
+  }
+
+  private isSimulatorJira(url: string): boolean {
+    const sim = this.opts.simulator?.jiraUrl;
+    return !!sim && (url === sim || url.startsWith(`${sim}/`));
+  }
+
+  private jiraTransportFor(url: string): HttpTransport {
+    return this.isSimulatorJira(url) && this.opts.simulator ? this.opts.simulator.jiraTransport : this.opts.jiraTransport;
   }
 
   connections(userId: string): CockpitConnections {
@@ -103,6 +118,7 @@ export class CockpitService {
       gitlab: gl && host ? { instanceId: gl.instanceId, url: host.url, username: gl.username, name: gl.name, updatedAt: gl.updatedAt } : null,
       jira: jira ? { url: jira.url, kind: jira.kind, email: jira.email, accountName: jira.accountName, updatedAt: jira.updatedAt } : null,
       instances: this.hosts().map((h) => ({ id: h.id, url: h.url })),
+      ...(this.opts.simulator ? { simulator: this.opts.simulator.credentials } : {}),
     };
   }
 
@@ -124,14 +140,15 @@ export class CockpitService {
 
   async connectJira(userId: string, input: { url?: unknown; kind?: unknown; email?: unknown; token?: unknown }): Promise<JiraConnection> {
     const kind = input.kind === 'datacenter' ? 'datacenter' : 'cloud';
-    const url = normalizeJiraUrl(String(input.url ?? ''), kind, this.opts.jiraAllowPrivate);
+    const rawUrl = String(input.url ?? '').trim().replace(/\/+$/, '');
+    const url = this.isSimulatorJira(rawUrl) ? this.opts.simulator!.jiraUrl : normalizeJiraUrl(rawUrl, kind, this.opts.jiraAllowPrivate);
     const email = kind === 'cloud' ? String(input.email ?? '').trim().slice(0, 200) : '';
     if (kind === 'cloud' && !/^[^\s@]+@[^\s@]+$/.test(email)) throw new CockpitError('invalid', 'email');
     const saved = this.store.connection(userId, 'jira');
     const typed = typeof input.token === 'string' ? input.token.trim() : '';
     const token = typed || (saved && saved.url === url && saved.kind === kind ? saved.token : '');
     if (!/^[\x21-\x7e]{8,2000}$/.test(token)) throw new CockpitError('invalid', 'token');
-    const who = await new JiraClient({ url, kind, email, token }, this.opts.jiraTransport).myself();
+    const who = await new JiraClient({ url, kind, email, token }, this.jiraTransportFor(url)).myself();
     const conn: JiraConnection = { url, kind, email, token, ...who };
     this.store.saveConnection(userId, 'jira', conn);
     this.forget(userId);
@@ -174,7 +191,7 @@ export class CockpitService {
       if (!conn) throw new CockpitError('not_connected');
       const jql = typeof params.jql === 'string' ? params.jql.trim() : '';
       if (!jql) throw new CockpitError('invalid', 'jql');
-      return { rows: await new JiraClient(conn, this.opts.jiraTransport).search(jql.slice(0, 2000)), partial: false };
+      return { rows: await new JiraClient(conn, this.jiraTransportFor(conn.url)).search(jql.slice(0, 2000)), partial: false };
     }
     const conn = this.store.connection(userId, 'gitlab');
     const host = conn && this.host(conn.instanceId);

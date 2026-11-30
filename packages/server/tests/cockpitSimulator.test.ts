@@ -1,0 +1,83 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import crypto from 'node:crypto';
+import { blankWidget, type CockpitResult } from '@kladde/shared';
+import { DataCipher } from '../src/crypto';
+import { openDatabase } from '../src/db';
+import { UserStore } from '../src/UserStore';
+import { ServerSettings } from '../src/ServerSettings';
+import { RemoteInstances } from '../src/remote/RemoteInstances';
+import { RemoteFetcher } from '../src/remote/RemoteFetcher';
+import { CockpitStore } from '../src/cockpit/CockpitStore';
+import { CockpitService, cockpitHosts } from '../src/cockpit/CockpitService';
+import { startCockpitSimulator, type CockpitSimulator } from '../src/cockpit/simulator';
+
+describe('cockpit dev simulator', () => {
+  let sim: CockpitSimulator;
+  let service: CockpitService;
+  let userId: string;
+
+  beforeAll(async () => {
+    sim = await startCockpitSimulator({ port: 0 });
+    const db = openDatabase(':memory:');
+    const cipher = new DataCipher(crypto.randomBytes(32));
+    const users = new UserStore(db);
+    userId = users.createUser('anna').id;
+    const instances = new RemoteInstances({}, new ServerSettings(db), cipher);
+    service = new CockpitService(new CockpitStore(db, cipher), {
+      gitlabHosts: cockpitHosts(() => instances.gitlabHosts(), {}, null),
+      fetcher: new RemoteFetcher(instances, { timeoutMs: 2000 }),
+      jiraTransport: sim.jiraTransport,
+      jiraAllowPrivate: false,
+      simulator: sim,
+    });
+  });
+
+  afterAll(async () => {
+    await sim.close();
+  });
+
+  it('connects GitLab and Jira through CockpitService and serves every source', async () => {
+    expect(service.connections(userId).simulator).toEqual(sim.credentials);
+
+    await expect(service.connectGitlab(userId, sim.credentials.gitlabInstanceId, 'wrong-token-123')).rejects.toMatchObject({ problem: 'no_access' });
+
+    const gl = await service.connectGitlab(userId, sim.credentials.gitlabInstanceId, sim.credentials.gitlabToken);
+    expect(gl.username).toBe('anna');
+
+    const jira = await service.connectJira(userId, {
+      kind: sim.credentials.jiraKind,
+      url: sim.credentials.jiraUrl,
+      email: sim.credentials.jiraEmail,
+      token: sim.credentials.jiraToken,
+    });
+    expect(jira.accountName).toBe('Anna Berg');
+
+    const sources = [
+      blankWidget('gitlab.mrs'),
+      blankWidget('gitlab.jobs'),
+      { ...blankWidget('gitlab.compare'), source: { kind: 'gitlab.compare' as const, params: { project: 'team/api', from: '10.100', to: '10.101', cherryPicks: 'match', merges: false } } },
+      blankWidget('gitlab.projects'),
+      blankWidget('gitlab.groups'),
+      { ...blankWidget('gitlab.branches'), source: { kind: 'gitlab.branches' as const, params: { project: 'team/api' } } },
+      blankWidget('jira.issues'),
+    ];
+    for (const w of sources) {
+      const res: CockpitResult = await service.run(userId, w, {}, true);
+      expect('rows' in res && res.rows.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('allows creating a simulated merge request via the HTML form', async () => {
+    const res = await fetch(`${sim.gitlabUrl}/team/api/-/merge_requests/new`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ source_branch: '10.100', target_branch: '10.101', title: 'Release 10.100 -> 10.101' }).toString(),
+      redirect: 'manual',
+    });
+    expect(res.status).toBe(303);
+
+    const mrWidget = { ...blankWidget('gitlab.mrs'), source: { kind: 'gitlab.mrs' as const, params: { scope: 'all', project: 'team/api', state: 'opened' } } };
+    const result = await service.run(userId, mrWidget, {}, true);
+    expect('rows' in result && result.rows.some((r) => r.values.title === 'Release 10.100 -> 10.101')).toBe(true);
+  });
+});

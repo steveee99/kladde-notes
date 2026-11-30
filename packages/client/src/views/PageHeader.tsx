@@ -32,9 +32,9 @@ export function PageHeader({
   );
 }
 
-/** The content below a `PageHeader`: the same side padding, full width up to a comfortable maximum */
-export function PageBody({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <div className={`mx-auto w-full max-w-[1600px] px-4 py-5 nav:px-7 ${className}`}>{children}</div>;
+/** The content below a `PageHeader`: the same side padding, full width up to a comfortable maximum (or the device's width setting when `followWidth` is set) */
+export function PageBody({ children, className = '', followWidth = false }: { children: ReactNode; className?: string; followWidth?: boolean }) {
+  return <div className={`mx-auto w-full ${followWidth ? 'content-container' : 'max-w-[1600px]'} px-4 py-5 nav:px-7 ${className}`}>{children}</div>;
 }
 
 /**

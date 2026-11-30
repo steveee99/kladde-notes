@@ -4,7 +4,7 @@
  * connections. Dashboards are hidden notes (data/cockpit.ts); widgets and whole dashboards travel as JSON.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { COCKPIT_MAX_COLUMNS, defaultDashboard, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, type CockpitDashboard, type CockpitWidget } from '@kladde/shared';
+import { COCKPIT_MAX_COLUMNS, defaultDashboard, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
 import {
   createDashboard,
   deleteDashboard,
@@ -27,14 +27,14 @@ import { PageBody, PageHeader } from './PageHeader';
 import { Sheet } from './Dialogs';
 import { MenuButton, useItemMenu, type MenuAction } from './ContextMenu';
 import { Dropdown } from './Dropdown';
-import { WidgetCard } from './CockpitWidget';
+import { LayoutCard, WidgetCard } from './CockpitWidget';
 import { WidgetEditor } from './CockpitWidgetEditor';
 import { CockpitConnectionsView } from './CockpitConnections';
 
 const fail = (err: unknown) => showToast((err as Error).message, 'danger');
 
 type Dialog =
-  | { kind: 'widget'; widget: CockpitWidget | null }
+  | { kind: 'widget'; widget: CockpitDashboardItem | null }
   | { kind: 'paste' }
   | { kind: 'rename' }
   | { kind: 'vars'; focus?: string }
@@ -65,12 +65,12 @@ function spanClass(width: number, columns: number): string {
 }
 
 function WidgetTile({ widget, dashboard, index, canEdit, onEdit, onChange, onConnect, onSetVar }: {
-  widget: CockpitWidget;
+  widget: CockpitDashboardItem;
   dashboard: CockpitDashboard;
   index: number;
   canEdit: boolean;
   onEdit: () => void;
-  onChange: (widgets: CockpitWidget[]) => void;
+  onChange: (widgets: CockpitDashboardItem[]) => void;
   onConnect: () => void;
   onSetVar: (name: string) => void;
 }) {
@@ -82,25 +82,41 @@ function WidgetTile({ widget, dashboard, index, canEdit, onEdit, onChange, onCon
     next.splice(to, 0, widget);
     onChange(next);
   };
+  const labelTitle = widget.title || (isLayoutWidget(widget) ? tl(lang, `cockpit.layout.${widget.kind}`) : '');
   const actions: MenuAction[] = [
     ...(canEdit ? [{ icon: Pencil, label: tl(lang, 'cockpit.editWidget'), onSelect: onEdit }] : []),
     { icon: Copy, label: tl(lang, 'cockpit.copyJson'), onSelect: () => void copyText(shareWidget(widget)).then((ok) => showToast(tl(lang, ok ? 'cockpit.copied' : 'cockpit.copyFailed'), ok ? 'ok' : 'warn')) },
     ...(canEdit
       ? [
-          { icon: LayoutGrid, label: tl(lang, 'cockpit.duplicate'), onSelect: () => onChange([...list.slice(0, index + 1), { ...widget, id: newWidgetId(), title: `${widget.title} (2)` }, ...list.slice(index + 1)]) },
+          { icon: LayoutGrid, label: tl(lang, 'cockpit.duplicate'), onSelect: () => onChange([...list.slice(0, index + 1), { ...widget, id: newWidgetId(), ...(widget.title ? { title: `${widget.title} (2)` } : {}) }, ...list.slice(index + 1)]) },
           ...(index > 0 ? [{ icon: ArrowUp, label: tl(lang, 'cockpit.moveUp'), onSelect: () => move(index - 1) }] : []),
           ...(index < list.length - 1 ? [{ icon: ArrowDown, label: tl(lang, 'cockpit.moveDown'), onSelect: () => move(index + 1) }] : []),
           { icon: Trash2, label: tl(lang, 'cockpit.removeWidget'), danger: true, onSelect: () => onChange(list.filter((w) => w.id !== widget.id)) },
         ]
       : []),
   ];
-  const { button, menu } = useItemMenu(actions, tl(lang, 'cockpit.widgetMenu', { title: widget.title }), { buttonClass: 'btn-icon h-7 w-7', iconSize: 16 });
+  const { button, menu } = useItemMenu(actions, tl(lang, 'cockpit.widgetMenu', { title: labelTitle }), { buttonClass: 'btn-icon h-7 w-7', iconSize: 16 });
+  const span = spanClass(widget.width, dashboard.columns);
+  if (isLayoutWidget(widget)) {
+    return (
+      <LayoutCard
+        widget={widget}
+        className={span}
+        actions={
+          <>
+            {button}
+            {menu}
+          </>
+        }
+      />
+    );
+  }
   return (
     <WidgetCard
       widget={widget}
       vars={dashboard.vars}
       refreshMinutes={dashboard.refreshMinutes}
-      className={spanClass(widget.width, dashboard.columns)}
+      className={span}
       onConnect={onConnect}
       onSetVar={onSetVar}
       actions={
@@ -113,22 +129,64 @@ function WidgetTile({ widget, dashboard, index, canEdit, onEdit, onChange, onCon
   );
 }
 
-function PasteSheet({ onClose, onWidgets, onDashboard }: { onClose: () => void; onWidgets: (w: CockpitWidget[]) => void; onDashboard: (d: CockpitDashboard) => void }) {
+function PasteSheet({
+  hasEditableCurrent,
+  currentGroup,
+  onClose,
+  onWidgets,
+  onDashboard,
+}: {
+  hasEditableCurrent: boolean;
+  currentGroup?: string;
+  onClose: () => void;
+  onWidgets: (w: CockpitDashboardItem[], targetGroup?: string | null) => void;
+  onDashboard: (d: CockpitDashboard, group?: string) => void;
+}) {
   const lang = useLang();
+  const groups = vault.groups.filter((g) => g.role === 'owner' || g.role === 'editor');
   const [text, setText] = useState('');
+  const [target, setTarget] = useState<'current' | 'new'>(() => (hasEditableCurrent ? 'current' : 'new'));
+  const [space, setSpace] = useState(() => (currentGroup && groups.some((g) => g.id === currentGroup) ? currentGroup : ''));
   const shared = useMemo(() => (text.trim() ? readShared(text) : null), [text]);
+  const showTargetSwitch = shared?.kind === 'widgets' && hasEditableCurrent && groups.length > 0;
+  const creatingNewDashboard = shared?.kind === 'dashboard' || (shared?.kind === 'widgets' && (!hasEditableCurrent || target === 'new'));
   return (
     <Sheet title={tl(lang, 'cockpit.paste')} onClose={onClose}>
       <form
         className="space-y-3 pb-1"
         onSubmit={(e) => {
           e.preventDefault();
-          if (shared?.kind === 'widgets') onWidgets(shared.widgets);
-          else if (shared?.kind === 'dashboard') onDashboard(shared.dashboard);
+          if (shared?.kind === 'widgets') onWidgets(shared.widgets, hasEditableCurrent && target === 'current' ? null : space || undefined);
+          else if (shared?.kind === 'dashboard') onDashboard(shared.dashboard, space || undefined);
         }}
       >
         <p className="text-body-s text-muted">{tl(lang, 'cockpit.pasteHint')}</p>
         <textarea className="input min-h-48 w-full py-2 font-mono text-body-s" spellCheck={false} value={text} onChange={(e) => setText(e.target.value)} aria-label={tl(lang, 'cockpit.json')} autoFocus data-cockpit-paste />
+        {showTargetSwitch && (
+          <label className="block">
+            <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.pasteTarget')}</span>
+            <Dropdown
+              aria-label={tl(lang, 'cockpit.pasteTarget')}
+              value={target}
+              onChange={(v) => setTarget(v === 'new' ? 'new' : 'current')}
+              options={[
+                { value: 'current', label: tl(lang, 'cockpit.pasteThisDashboard') },
+                { value: 'new', label: tl(lang, 'cockpit.pasteNewDashboard') },
+              ]}
+            />
+          </label>
+        )}
+        {creatingNewDashboard && groups.length > 0 && (
+          <label className="block">
+            <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.space')}</span>
+            <Dropdown
+              aria-label={tl(lang, 'cockpit.space')}
+              value={space}
+              onChange={setSpace}
+              options={[{ value: '', label: tl(lang, 'cockpit.ownSpace') }, ...groups.map((g) => ({ value: g.id, label: g.name }))]}
+            />
+          </label>
+        )}
         <p className={`text-body-s ${text.trim() && !shared ? 'text-red' : 'text-muted'}`} role="status">
           {!text.trim()
             ? ''
@@ -136,7 +194,9 @@ function PasteSheet({ onClose, onWidgets, onDashboard }: { onClose: () => void; 
               ? tl(lang, 'cockpit.jsonInvalid')
               : shared.kind === 'dashboard'
                 ? tl(lang, 'cockpit.pasteDashboard', { title: shared.dashboard.title, n: shared.dashboard.widgets.length })
-                : tl(lang, 'cockpit.pasteWidgets', { n: shared.widgets.length })}
+                : hasEditableCurrent && target === 'current'
+                  ? tl(lang, 'cockpit.pasteWidgets', { n: shared.widgets.length })
+                  : tl(lang, 'cockpit.pasteWidgetsNew', { n: shared.widgets.length })}
         </p>
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-text" onClick={onClose}>
@@ -155,7 +215,11 @@ function VarsSheet({ dashboard, focus, onClose, onSave }: { dashboard: CockpitDa
   const lang = useLang();
   const used = useMemo(() => {
     const names = new Set(Object.keys(dashboard.vars));
-    for (const w of dashboard.widgets) for (const v of Object.values(w.source.params)) for (const s of Array.isArray(v) ? v : [String(v)]) for (const m of s.matchAll(/\{\{\s*var:\s*([\p{L}\p{N}_.-]{1,60})/gu)) names.add(m[1]);
+    for (const w of dashboard.widgets) {
+      if (isLayoutWidget(w)) continue;
+      for (const v of Object.values(w.source.params)) for (const s of Array.isArray(v) ? v : [String(v)]) for (const m of s.matchAll(/\{\{\s*var:\s*([\p{L}\p{N}_.-]{1,60})/gu)) names.add(m[1]);
+      for (const a of w.actions ?? []) for (const m of a.url.matchAll(/\{\{\s*var:\s*([\p{L}\p{N}_.-]{1,60})/gu)) names.add(m[1]);
+    }
     if (focus) names.add(focus);
     return [...names];
   }, [dashboard, focus]);
@@ -329,7 +393,7 @@ export function CockpitView({ id }: { id?: string }) {
     return (
       <>
         <PageHeader title={tl(lang, 'cockpit.title')} />
-        <PageBody>
+        <PageBody followWidth>
           <div className="card flex flex-col items-start gap-3 p-6">
             <Speed size={28} className="text-muted" />
             <p className="text-body-m text-muted">{tl(lang, 'cockpit.off')}</p>
@@ -371,11 +435,13 @@ export function CockpitView({ id }: { id?: string }) {
       : []),
   ];
 
+  const widgetCount = d ? d.widgets.filter((w) => !isLayoutWidget(w)).length : 0;
+
   return (
     <>
       <PageHeader
         title={d?.title ?? tl(lang, 'cockpit.title')}
-        subtitle={d ? tl(lang, 'cockpit.subtitle', { n: d.widgets.length }) : tl(lang, 'cockpit.intro')}
+        subtitle={d ? tl(lang, 'cockpit.subtitle', { n: widgetCount }) : tl(lang, 'cockpit.intro')}
         actions={
           <>
             {list.length > 1 && (
@@ -393,7 +459,7 @@ export function CockpitView({ id }: { id?: string }) {
                 className="btn-icon"
                 title={tl(lang, 'cockpit.refreshAll')}
                 aria-label={tl(lang, 'cockpit.refreshAll')}
-                onClick={() => d.widgets.forEach((w) => void runWidget(w, d.vars, true))}
+                onClick={() => d.widgets.forEach((w) => !isLayoutWidget(w) && void runWidget(w, d.vars, true))}
               >
                 <RefreshCw size={18} />
               </button>
@@ -407,7 +473,7 @@ export function CockpitView({ id }: { id?: string }) {
           </>
         }
       />
-      <PageBody className="space-y-4">
+      <PageBody followWidth className="space-y-4">
         {noConnection && (
           <div className="card flex flex-wrap items-center gap-3 p-4" data-cockpit-connect-hint>
             <KeyRound size={20} className="text-acc" />
@@ -466,13 +532,15 @@ export function CockpitView({ id }: { id?: string }) {
       )}
       {dialog?.kind === 'paste' && (
         <PasteSheet
+          hasEditableCurrent={!!d && canEdit}
+          currentGroup={current?.group}
           onClose={() => setDialog(null)}
-          onDashboard={(next) => void create(next)}
-          onWidgets={(widgets) => {
-            if (d && canEdit) {
+          onDashboard={(next, group) => void create(next, group)}
+          onWidgets={(widgets, targetGroup) => {
+            if (targetGroup === null && d && canEdit) {
               save({ ...d, widgets: [...d.widgets, ...widgets] });
               setDialog(null);
-            } else void create(normalizeDashboard({ title: 'Dashboard', widgets }));
+            } else void create(normalizeDashboard({ title: 'Dashboard', widgets }), targetGroup ?? undefined);
           }}
         />
       )}

@@ -78,6 +78,9 @@ describe('branches', () => {
     expect(suggestBranch({ branchPrefix: 'feature', branchPattern: '{{prefix}}/{{ticket}}-{{slug}}' }, { ticket: 'SHOP-412', title: 'Gutschein im Checkout einlösen' })).toBe('feature/SHOP-412-gutschein-im-checkout-einlosen');
     expect(suggestBranch({ branchPrefix: 'bugfix', branchPattern: '{{prefix}}/{{ticket}}-{{slug}}' }, { ticket: '', title: 'Größe..falsch' })).toBe('bugfix/grosse-falsch');
     expect(suggestBranch({ branchPrefix: 'x', branchPattern: '{{prefix}}//{{ticket}}..lock' }, { ticket: 'A-1', title: '' })).toBe('x/A-1');
+    expect(suggestBranch({ branchPrefix: 'feature', branchPattern: '{{prefix}}/{{target}}/{{ticket}}-{{slug}}' }, { ticket: 'PAY-10', title: 'Steuern', target: 'release/10.100' })).toBe('feature/release/10.100/PAY-10-steuern');
+    expect(suggestBranch({ branchPrefix: 'fix', branchPattern: '{{targetBranch}}-{{ticket}}' }, { ticket: 'PAY-10', title: 'X', target: 'main' })).toBe('main-PAY-10');
+    expect(suggestBranch({ branchPrefix: 'fix', branchPattern: '{{prefix}}/{{target}}-{{ticket}}' }, { ticket: 'PAY-10', title: 'X', target: '' })).toBe('fix/PAY-10');
   });
 
   it('stays fast on long runs of separators', () => {

@@ -1,21 +1,26 @@
 import { describe, expect, it } from 'vitest';
 import {
   applyWidget,
+  blankLayoutWidget,
   blankWidget,
+  builtInWidgetActions,
   cockpitBlockMarkdown,
   defaultDashboard,
   highlightOf,
   isDashboardPath,
   isHiddenPath,
+  isLayoutWidget,
   matchFilter,
   normalizeFeatures,
   normalizeDashboard,
+  normalizeLayoutWidget,
   normalizeWidget,
   parseCockpitBlock,
   parseDashboardNote,
   parseSpan,
   readShared,
   resolveParams,
+  resolveWidgetActionUrl,
   serializeDashboard,
   shareDashboard,
   shareWidget,
@@ -64,7 +69,7 @@ describe('cockpit model', () => {
   it('round-trips a dashboard through its note', () => {
     const d = defaultDashboard('de');
     expect(d.widgets.length).toBeGreaterThanOrEqual(5);
-    expect(d.widgets.some((w) => w.source.kind === 'gitlab.jobs' && w.notify)).toBe(true);
+    expect(d.widgets.some((w) => !isLayoutWidget(w) && w.source.kind === 'gitlab.jobs' && w.notify)).toBe(true);
     const note = serializeDashboard(d);
     expect(note.startsWith('---\ntype: dashboard\n---')).toBe(true);
     expect(parseDashboardNote(note)).toEqual(d);
@@ -85,7 +90,7 @@ describe('cockpit model', () => {
     const json = shareWidget(w);
     expect(json).not.toContain(w.id);
     const back = readShared(json);
-    expect(back?.kind === 'widgets' && back.widgets[0].source).toEqual(w.source);
+    expect(back?.kind === 'widgets' && !isLayoutWidget(back.widgets[0]) && !isLayoutWidget(w) && back.widgets[0].source).toEqual(!isLayoutWidget(w) && w.source);
     // A fenced paste and a list work too
     expect(readShared('```json\n' + json + '\n```')?.kind).toBe('widgets');
     const two = readShared(JSON.stringify([JSON.parse(json), JSON.parse(json)]));
@@ -183,5 +188,45 @@ describe('cockpit model', () => {
     expect(parseSpan('2w')).toBe(14 * 86_400_000);
     expect(parseSpan('90m')).toBe(90 * 60_000);
     expect(parseSpan('soon')).toBeNull();
+  });
+
+  it('supports layout widgets for headings and dividers', () => {
+    expect(normalizeLayoutWidget({ kind: 'heading', title: '' })).toBeNull();
+    const h = { ...blankLayoutWidget('heading', 4, 'de'), title: 'Release 10.101', subtitle: 'Offene Punkte' };
+    const div = blankLayoutWidget('divider', 4, 'de');
+    const dash = normalizeDashboard({ title: 'Team', columns: 4, widgets: [h, div, blankWidget('gitlab.mrs')] });
+    expect(dash.widgets).toHaveLength(3);
+    expect(isLayoutWidget(dash.widgets[0])).toBe(true);
+    expect(isLayoutWidget(dash.widgets[1])).toBe(true);
+    expect(isLayoutWidget(dash.widgets[2])).toBe(false);
+    expect(parseDashboardNote(serializeDashboard(dash))).toEqual(dash);
+    const sharedHeading = readShared(shareWidget(h));
+    expect(sharedHeading?.kind === 'widgets' && isLayoutWidget(sharedHeading.widgets[0]) && sharedHeading.widgets[0].title).toBe('Release 10.101');
+  });
+
+  it('builds source actions and custom action links with placeholders', () => {
+    const cmp = normalizeWidget({
+      source: { kind: 'gitlab.compare', params: { project: '{{var:repo}}', from: '10.100', to: '10.101' } },
+      actions: [{ label: 'Pipeline', url: 'https://git.example.com/{{var:repo}}/-/pipelines?ref={{me}}' }],
+    })!;
+    expect(widgetVariables(cmp)).toEqual(['repo']);
+    expect(builtInWidgetActions(cmp, {}, { gitlabUrl: 'https://git.example.com' })).toEqual([]);
+    const actions = builtInWidgetActions(cmp, { repo: 'team/api' }, { gitlabUrl: 'https://git.example.com/' });
+    expect(actions.map((a) => [a.id, a.url])).toEqual([
+      ['compare', 'https://git.example.com/team/api/-/compare/10.101...10.100'],
+      ['create-mr', 'https://git.example.com/team/api/-/merge_requests/new?merge_request%5Bsource_branch%5D=10.100&merge_request%5Btarget_branch%5D=10.101'],
+    ]);
+    expect(resolveWidgetActionUrl(cmp.actions![0].url, { repo: 'team/api' }, 'anna')).toBe('https://git.example.com/team/api/-/pipelines?ref=anna');
+    expect(resolveWidgetActionUrl(cmp.actions![0].url, {}, 'anna')).toBeNull();
+
+    const mrs = normalizeWidget({ source: { kind: 'gitlab.mrs', params: { scope: 'review_requested', state: 'opened' } } })!;
+    expect(builtInWidgetActions(mrs, {}, { gitlabUrl: 'https://git.example.com', gitlabUser: 'anna' })[0].url).toBe(
+      'https://git.example.com/dashboard/merge_requests?state=opened&reviewer_username=anna'
+    );
+    const hidden = normalizeWidget({ ...mrs, hideBuiltInActions: true })!;
+    expect(builtInWidgetActions(hidden, {}, { gitlabUrl: 'https://git.example.com', gitlabUser: 'anna' })).toEqual([]);
+
+    const jira = normalizeWidget({ source: { kind: 'jira.issues', params: { jql: 'project = PAY' } } })!;
+    expect(builtInWidgetActions(jira, {}, { jiraUrl: 'https://jira.example.com/' })[0].url).toBe('https://jira.example.com/issues/?jql=project%20%3D%20PAY');
   });
 });

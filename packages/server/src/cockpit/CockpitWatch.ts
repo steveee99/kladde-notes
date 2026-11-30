@@ -1,4 +1,4 @@
-import { applyWidget, isDashboardPath, parseDashboardNote, type CockpitRow, type CockpitWidget, type FeatureSettings } from '@kladde/shared';
+import { applyWidget, isDashboardPath, isLayoutWidget, parseDashboardNote, type CockpitRow, type CockpitWidget, type FeatureSettings } from '@kladde/shared';
 import type { NoteChangeEvent } from '../NoteStore.js';
 import type { NotificationStore } from '../NotificationStore.js';
 import type { CockpitService } from './CockpitService.js';
@@ -47,7 +47,7 @@ export class CockpitWatch {
       const store = this.opts.service.store;
       if (!isDashboardPath(e.path) && !(e.previousPath && isDashboardPath(e.previousPath))) return;
       const dashboard = e.deleted || !isDashboardPath(e.path) ? null : parseDashboardNote(e.content);
-      const notifying = dashboard?.widgets.filter((w) => w.notify) ?? [];
+      const notifying = dashboard?.widgets.filter((w): w is CockpitWidget => !isLayoutWidget(w) && w.notify) ?? [];
       if (!dashboard || !notifying.length || !this.opts.isPerson(e.ownerId)) store.dropWatch(e.noteId);
       else store.setWatch(e.noteId, e.ownerId, dashboard.vars, notifying);
     } catch (err) {

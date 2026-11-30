@@ -59,6 +59,7 @@ import { confluenceRouter } from './confluence/router.js';
 import { CockpitStore } from './cockpit/CockpitStore.js';
 import { CockpitService, cockpitHosts } from './cockpit/CockpitService.js';
 import { CockpitWatch } from './cockpit/CockpitWatch.js';
+import type { CockpitSimulator } from './cockpit/simulator.js';
 import { ProcessActions } from './process/ProcessActions.js';
 import { processActionsRouter } from './process/router.js';
 import { cockpitRouter } from './cockpit/router.js';
@@ -91,6 +92,8 @@ export interface KladdeAppOptions {
   confluenceTransport?: HttpTransport;
   /** Requests to Jira (development cockpit); tests answer them without a network */
   jiraTransport?: HttpTransport;
+  /** Local dev-only GitLab/Jira simulator */
+  cockpitSimulator?: CockpitSimulator;
   onRegistered?: (user: UserRecord, inviteNote: string) => void;
   /** Backups in the admin area (#65): where they go and how many daily ones `BACKUP_KEEP` keeps; missing = no backups */
   backup?: { dir: string; defaultKeep: number };
@@ -479,6 +482,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     fetcher: remoteFetcher,
     jiraTransport: opts.jiraTransport ?? httpsTransport({ allowPrivate: ['1', 'true'].includes(env.JIRA_ALLOW_PRIVATE?.trim().toLowerCase() ?? '') }),
     jiraAllowPrivate: ['1', 'true'].includes(env.JIRA_ALLOW_PRIVATE?.trim().toLowerCase() ?? ''),
+    simulator: opts.cockpitSimulator,
   });
   cockpitWatch = new CockpitWatch({ service: cockpit, notifications, isPerson: (id) => !!users.getUser(id), features: (id) => featuresOf(notes, id) });
   app.use('/api/cockpit', cockpitRouter({ users, service: cockpit, audit, standaloneUser }));

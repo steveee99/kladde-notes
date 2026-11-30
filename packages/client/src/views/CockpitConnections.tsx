@@ -5,7 +5,7 @@
 import { useEffect, useState } from 'react';
 import { safeUrl } from '@kladde/shared';
 import { ConnectionProblem, refreshConnections, removeConnection, saveConnection, useConnections } from '../data/cockpit';
-import { Check, ExternalLink, Merge, Ticket, Trash2 } from '../lib/icons';
+import { Check, ExternalLink, Merge, Ticket, Trash2, Zap } from '../lib/icons';
 import { tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 import { Dropdown } from './Dropdown';
 
@@ -219,6 +219,52 @@ function JiraCard() {
   );
 }
 
+function SimulatorCard() {
+  const lang = useLang();
+  const { connections } = useConnections();
+  const sim = connections?.simulator;
+  const { busy, error, message, act } = useAct();
+  if (!sim) return null;
+
+  const connectGitlab = () => saveConnection('gitlab', { instanceId: sim.gitlabInstanceId, token: sim.gitlabToken });
+  const connectJira = () => saveConnection('jira', { kind: sim.jiraKind, url: sim.jiraUrl, email: sim.jiraEmail, token: sim.jiraToken });
+
+  return (
+    <section className="card space-y-2.5 border-acc-line bg-acc-bg/40 p-4" aria-labelledby="cockpit-simulator" data-cockpit-simulator>
+      <div className="flex items-center gap-2">
+        <Zap size={17} className="text-acc" />
+        <h3 id="cockpit-simulator" className="text-title-s text-strong">
+          {tl(lang, 'cockpit.sim.title')}
+        </h3>
+      </div>
+      <p className="text-body-s text-muted">{tl(lang, 'cockpit.sim.desc')}</p>
+      <p className="font-mono text-caption text-soft">{tl(lang, 'cockpit.sim.creds')}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="btn-tonal"
+          disabled={!!busy}
+          onClick={() => void act('both', async () => {
+            await connectGitlab();
+            await connectJira();
+          }, tl(lang, 'cockpit.conn.saved'))}
+          data-cockpit-sim-both
+        >
+          <Zap size={15} /> {tl(lang, 'cockpit.sim.connectBoth')}
+        </button>
+        <button type="button" className="btn-outlined" disabled={!!busy} onClick={() => void act('gitlab', connectGitlab, tl(lang, 'cockpit.conn.saved'))}>
+          {tl(lang, 'cockpit.sim.connectGitlab')}
+        </button>
+        <button type="button" className="btn-outlined" disabled={!!busy} onClick={() => void act('jira', connectJira, tl(lang, 'cockpit.conn.saved'))}>
+          {tl(lang, 'cockpit.sim.connectJira')}
+        </button>
+        {message && <span className="text-body-s text-green">{message}</span>}
+        {error && <span className="text-body-s text-red" role="alert">{error}</span>}
+      </div>
+    </section>
+  );
+}
+
 /** Both connections; in the features dialog's settings tab and in the cockpit's connections sheet */
 export function CockpitConnectionsView() {
   const lang = useLang();
@@ -228,6 +274,7 @@ export function CockpitConnectionsView() {
     <div className="space-y-4" data-cockpit-connections>
       <p className="text-body-s text-muted">{tl(lang, 'cockpit.conn.intro')}</p>
       {error && <p className="text-body-s text-red">{error}</p>}
+      <SimulatorCard />
       <GitlabCard />
       <JiraCard />
     </div>

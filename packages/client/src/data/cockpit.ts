@@ -100,6 +100,7 @@ export async function deleteDashboard(noteId: string): Promise<void> {
 
 let connections: CockpitConnections | null = null;
 let connectionsError = '';
+let connectionsJob: Promise<CockpitConnections | null> | null = null;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 const subscribe = (l: () => void) => {
@@ -108,14 +109,27 @@ const subscribe = (l: () => void) => {
 };
 
 export async function refreshConnections(): Promise<CockpitConnections | null> {
-  try {
-    connections = await api<CockpitConnections>('/cockpit/connections');
-    connectionsError = '';
-  } catch (err) {
-    connectionsError = (err as Error).message;
-  }
-  emit();
-  return connections;
+  if (connectionsJob) return connectionsJob;
+  connectionsJob = api<CockpitConnections>('/cockpit/connections')
+    .then((c) => {
+      connections = c;
+      connectionsError = '';
+      return c;
+    })
+    .catch((err) => {
+      connectionsError = (err as Error).message;
+      return connections;
+    })
+    .finally(() => {
+      connectionsJob = null;
+      emit();
+    });
+  return connectionsJob;
+}
+
+/** Loads connections once if not yet fetched (e.g. for ```cockpit blocks inside notes) */
+export function ensureConnections(): Promise<CockpitConnections | null> {
+  return connections ? Promise.resolve(connections) : refreshConnections();
 }
 
 export function setConnections(next: CockpitConnections): void {

@@ -6,6 +6,7 @@ import { createKladdeApp } from './app.js';
 import { metricsApp, metricsListenFromEnv } from './metrics.js';
 import { openDatabase } from './db.js';
 import { applyPendingRestore, type RestoreRequest } from './backup/BackupService.js';
+import { startCockpitSimulator, type CockpitSimulator } from './cockpit/simulator.js';
 import { purgeExpiredTrash, trashRetentionDays } from './trash.js';
 import { launchDesktopWindow, probeRunningKladde, startDesktopLifecycle } from './desktop.js';
 import {
@@ -128,6 +129,18 @@ async function main(): Promise<void> {
   const TRUST_PROXY = !standalone && (env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true');
   const clientDist = path.resolve(baseDir, '..', '..', 'client', 'dist');
 
+  // Local GitLab + Jira simulator in dev mode (or COCKPIT_SIMULATOR=1), never in production or E2E tests
+  const useSimulator = env.COCKPIT_SIMULATOR === '1' || (!isProduction && env.NODE_ENV !== 'test' && env.COCKPIT_SIMULATOR !== '0');
+  const simPort = Number(env.COCKPIT_SIMULATOR_PORT ?? 3099);
+  let cockpitSimulator: CockpitSimulator | undefined;
+  if (useSimulator) {
+    try {
+      cockpitSimulator = await startCockpitSimulator({ port: Number.isInteger(simPort) && simPort >= 0 ? simPort : 3099 });
+    } catch (err) {
+      console.error('Cockpit-Simulator konnte nicht gestartet werden:', err);
+    }
+  }
+
   // Set below: ends the process so the container's restart policy starts it again (a restore applies at start)
   let restart = () => {};
   const { app, users, audit, live, notes, files, attachmentIndexer, confluence, remoteSync, cockpitWatch, sendReminders, backups, metrics, jobs, plugins } = createKladdeApp({
@@ -143,6 +156,7 @@ async function main(): Promise<void> {
     backup: DB_PATH !== ':memory:' ? { dir: BACKUP_DIR, defaultKeep: BACKUP_KEEP } : undefined,
     onRestart: () => restart(),
     dbPath: DB_PATH,
+    cockpitSimulator,
   });
   handler = app;
 
@@ -166,6 +180,9 @@ async function main(): Promise<void> {
 
   const localUrl = `http://${host ?? 'localhost'}:${port}`;
   console.log(`📝 Kladde ${APP_VERSION} läuft auf ${localUrl}${standalone ? ` (Standalone · Daten: ${DATA_DIR})` : ''}`);
+  if (cockpitSimulator) {
+    console.log(`🧪 Cockpit-Simulator (Dev): GitLab ${cockpitSimulator.gitlabUrl} (${cockpitSimulator.credentials.gitlabToken}) · Jira ${cockpitSimulator.jiraUrl} (${cockpitSimulator.credentials.jiraToken})`);
+  }
 
   // Daily full backup (#65) as set in the admin area (default from BACKUP_KEEP): checked hourly, taken when the last one is a day old
   if (backups) {
@@ -259,6 +276,7 @@ async function main(): Promise<void> {
   const shutdown = () => {
     if (closing) return;
     closing = true;
+    void cockpitSimulator?.close();
     server.closeAllConnections?.();
     server.close(() => {
       try {

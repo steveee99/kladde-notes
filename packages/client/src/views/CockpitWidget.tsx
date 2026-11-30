@@ -5,13 +5,17 @@
  */
 import { useEffect, useMemo, type ReactNode } from 'react';
 import {
+  builtInWidgetActions,
   COCKPIT_SOURCES,
   fieldDef,
   highlightOf,
+  resolveWidgetActionUrl,
   safeUrl,
   stateLabel,
   stateOf,
+  type CockpitActionIcon,
   type CockpitFieldType,
+  type CockpitLayoutWidget,
   type CockpitResult,
   type CockpitRow,
   type CockpitStateIcon,
@@ -20,7 +24,7 @@ import {
   type CockpitValue,
   type CockpitWidget,
 } from '@kladde/shared';
-import { runWidget, useResults, widgetState } from '../data/cockpit';
+import { ensureConnections, runWidget, useConnections, useResults, widgetState } from '../data/cockpit';
 import { AlertTriangle, Ban, BugReport, CheckCircle2, Clock, CloudOff, ExternalLink, GitBranch, Info, Merge, RefreshCw, SwapHoriz, Ticket, Users } from '../lib/icons';
 import { compareText, locale, tl, useLang, type Lang } from '../lib/i18n';
 
@@ -277,10 +281,57 @@ export interface WidgetCardProps {
   className?: string;
 }
 
+const ACTION_ICONS: Record<CockpitActionIcon, typeof ExternalLink> = {
+  compare: SwapHoriz,
+  mr: Merge,
+  branch: GitBranch,
+  jobs: BugReport,
+  project: GitBranch,
+  group: Users,
+  jira: Ticket,
+  link: ExternalLink,
+};
+
+/** A visual grouping or separator card in a cockpit dashboard */
+export function LayoutCard({ widget: w, actions, className = '' }: { widget: CockpitLayoutWidget; actions?: ReactNode; className?: string }) {
+  if (w.kind === 'divider') {
+    return (
+      <div
+        role="separator"
+        aria-label={w.title || undefined}
+        className={`flex min-w-0 items-center gap-3 py-1.5 ${className}`}
+        data-cockpit-layout="divider"
+      >
+        <hr className="flex-1 border-0 border-t border-line" />
+        {w.title && <span className="section-label shrink-0">{w.title}</span>}
+        <hr className="flex-1 border-0 border-t border-line" />
+        {actions && <div className="flex shrink-0 items-center opacity-70 hover:opacity-100 focus-within:opacity-100">{actions}</div>}
+      </div>
+    );
+  }
+  return (
+    <section
+      aria-label={w.title}
+      className={`flex min-w-0 items-end justify-between gap-2 border-b border-line pb-2 pt-2 ${className}`}
+      data-cockpit-layout="heading"
+    >
+      <div className="min-w-0 flex-1">
+        <h2 className="panel-title truncate">{w.title}</h2>
+        {w.subtitle && <p className="mt-0.5 text-body-s text-muted">{w.subtitle}</p>}
+      </div>
+      {actions && <div className="flex shrink-0 items-center opacity-70 hover:opacity-100 focus-within:opacity-100">{actions}</div>}
+    </section>
+  );
+}
+
 /** A widget with its header, its rows and its state */
 export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onConnect, onSetVar, embedded, className = '' }: WidgetCardProps) {
   const lang = useLang();
   useResults();
+  const { connections } = useConnections();
+  useEffect(() => {
+    void ensureConnections();
+  }, []);
   const state = widgetState(w, vars);
   const key = JSON.stringify([w.source, w.filters, w.sort, w.limit, vars]);
 
@@ -302,13 +353,38 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
   const problem = result && 'problem' in result ? result : null;
   const count = shown ? shown.total : null;
 
+  const footerActions = useMemo(() => {
+    const builtIn = builtInWidgetActions(w, vars, {
+      gitlabUrl: connections?.gitlab?.url,
+      gitlabUser: connections?.gitlab?.username,
+      jiraUrl: connections?.jira?.url,
+    }).map((a) => ({
+      id: a.id,
+      label: typeof a.label === 'string' ? a.label : a.label[lang],
+      href: safeUrl(a.url),
+      icon: a.icon,
+    }));
+    const custom = (w.actions ?? []).map((a) => {
+      const resolved = resolveWidgetActionUrl(a.url, vars, connections?.gitlab?.username);
+      return {
+        id: a.id,
+        label: a.label,
+        href: resolved ? safeUrl(resolved) : '',
+        icon: 'link' as CockpitActionIcon,
+      };
+    });
+    return [...builtIn, ...custom].filter((a): a is { id: string; label: string; href: string; icon: CockpitActionIcon } => typeof a.href === 'string' && a.href.length > 0);
+  }, [w, vars, connections?.gitlab?.url, connections?.gitlab?.username, connections?.jira?.url, lang]);
+
+  const hasFooter = footerActions.length > 0 || !!embedded;
+
   let body: ReactNode;
   if (shown && w.view === 'count') {
     const st = stateOf(shown.total, w.states);
     const label = st ? stateLabel(st, shown.total) : '';
     const Icon = st && st.icon !== 'none' ? STATE_ICONS[st.icon] : null;
     body = st ? (
-      <div className={`flex flex-1 items-center gap-2.5 rounded-b-lg px-3.5 py-3 ${STATE_TILE[st.tone]}`} data-cockpit-state={st.tone} data-cockpit-count={shown.total}>
+      <div className={`flex flex-1 items-center gap-2.5 ${hasFooter ? '' : 'rounded-b-lg'} px-3.5 py-3 ${STATE_TILE[st.tone]}`} data-cockpit-state={st.tone} data-cockpit-count={shown.total}>
         {Icon && <Icon size={26} className="shrink-0" />}
         <span className="min-w-0 flex-1 text-title-m">{label || <span className="font-mono text-[30px] leading-10">{shown.total}</span>}</span>
         {label && !st.label.includes('{{') && <span className="font-mono text-body-m opacity-80">{shown.total}</span>}
@@ -396,10 +472,30 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
       </div>
       {problemBox}
       {body}
-      {embedded && (
-        <div className="flex items-center gap-1.5 border-t border-line px-3.5 py-1.5 text-caption text-faint">
-          <ExternalLink size={12} />
-          <span className="truncate">{COCKPIT_SOURCES[w.source.kind].label[lang]}</span>
+      {hasFooter && (
+        <div className="flex flex-wrap items-center gap-1.5 border-t border-line px-3.5 py-1.5" data-cockpit-actions>
+          {footerActions.map((a) => {
+            const Icon = ACTION_ICONS[a.icon];
+            return (
+              <a
+                key={a.id}
+                href={a.href}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn-text !h-7 !px-2 text-caption text-acc-hi"
+                data-cockpit-action={a.id}
+              >
+                <Icon size={13} />
+                <span>{a.label}</span>
+              </a>
+            );
+          })}
+          {embedded && (
+            <span className="ml-auto flex items-center gap-1.5 text-caption text-faint">
+              <ExternalLink size={12} />
+              <span className="truncate">{COCKPIT_SOURCES[w.source.kind].label[lang]}</span>
+            </span>
+          )}
         </div>
       )}
     </section>

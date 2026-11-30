@@ -126,6 +126,25 @@ export interface CockpitState {
 export type CockpitView = 'list' | 'table' | 'count' | 'board';
 export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board'];
 
+export interface CockpitWidgetAction {
+  id: string;
+  label: string;
+  url: string;
+}
+
+export type CockpitLayoutKind = 'heading' | 'divider';
+export const COCKPIT_LAYOUT_KINDS: CockpitLayoutKind[] = ['heading', 'divider'];
+
+/** Visual grouping or separator tile inside a cockpit dashboard */
+export interface CockpitLayoutWidget {
+  id: string;
+  kind: CockpitLayoutKind;
+  title: string;
+  subtitle?: string;
+  /** Columns of the dashboard grid it takes (default: full width) */
+  width: number;
+}
+
 export interface CockpitWidget {
   id: string;
   title: string;
@@ -144,7 +163,16 @@ export interface CockpitWidget {
   notify: boolean;
   /** Columns of the dashboard grid it takes (at most the dashboard's columns) */
   width: number;
+  /** Custom action links shown on the widget (URLs support `{{var:name}}`, `{{this.key}}` and `{{me}}`) */
+  actions?: CockpitWidgetAction[];
+  /** Suppresses the automatic source actions (Compare, Create MR, Open in GitLab/Jira, …) */
+  hideBuiltInActions?: boolean;
 }
+
+export type CockpitDashboardItem = CockpitWidget | CockpitLayoutWidget;
+
+export const isLayoutWidget = (w: CockpitDashboardItem): w is CockpitLayoutWidget =>
+  'kind' in w && (w.kind === 'heading' || w.kind === 'divider');
 
 export interface CockpitDashboard {
   title: string;
@@ -154,7 +182,7 @@ export interface CockpitDashboard {
   vars: Record<string, string>;
   /** Columns of the grid on wide screens (phones show one, tablets at most two) */
   columns: number;
-  widgets: CockpitWidget[];
+  widgets: CockpitDashboardItem[];
 }
 
 export const COCKPIT_LIMIT = { default: 20, max: 100 };
@@ -162,6 +190,7 @@ export const COCKPIT_MAX_WIDGETS = 30;
 export const COCKPIT_MAX_COLUMNS = 6;
 const MAX_STATES = 8;
 const MAX_FILTERS = 12;
+const MAX_ACTIONS = 6;
 const MAX_TEXT = 500;
 
 // ------------------------------------------------------------------ sources
@@ -548,6 +577,41 @@ function normalizeState(raw: unknown): CockpitState | null {
   };
 }
 
+function normalizeWidgetActions(raw: unknown): CockpitWidgetAction[] {
+  if (!Array.isArray(raw)) return [];
+  const out: CockpitWidgetAction[] = [];
+  for (const item of raw.slice(0, MAX_ACTIONS)) {
+    const o = obj(item);
+    if (!o) continue;
+    const label = clean(o.label, 80);
+    const url = clean(o.url, 1000);
+    if (!label || !url) continue;
+    out.push({
+      id: /^[A-Za-z0-9_-]{1,40}$/.test(str(o.id)) ? str(o.id) : newWidgetId(),
+      label,
+      url,
+    });
+  }
+  return out;
+}
+
+/** A visual grouping/separator widget from untrusted JSON; null when it is not one */
+export function normalizeLayoutWidget(raw: unknown): CockpitLayoutWidget | null {
+  const w = obj(raw);
+  if (!w || (w.kind !== 'heading' && w.kind !== 'divider')) return null;
+  const kind = w.kind;
+  const title = clean(w.title, 120);
+  if (kind === 'heading' && !title) return null;
+  const subtitle = kind === 'heading' ? clean(w.subtitle, 240) : '';
+  return {
+    id: /^[A-Za-z0-9_-]{1,40}$/.test(str(w.id)) ? str(w.id) : newWidgetId(),
+    kind,
+    title,
+    ...(subtitle ? { subtitle } : {}),
+    width: columnsOf(w.width, COCKPIT_MAX_COLUMNS),
+  };
+}
+
 /** A widget from untrusted JSON (a paste, a note, a request); null when it is not one */
 export function normalizeWidget(raw: unknown): CockpitWidget | null {
   const w = obj(raw);
@@ -569,6 +633,7 @@ export function normalizeWidget(raw: unknown): CockpitWidget | null {
     .filter((h): h is CockpitHighlight => !!h)
     .slice(0, MAX_FILTERS);
   const states = (Array.isArray(w.states) ? w.states : []).map(normalizeState).filter((x): x is CockpitState => !!x).slice(0, MAX_STATES);
+  const actions = normalizeWidgetActions(w.actions);
   return {
     id: /^[A-Za-z0-9_-]{1,40}$/.test(str(w.id)) ? str(w.id) : newWidgetId(),
     title: clean(w.title, 120) || def.label.de,
@@ -586,7 +651,13 @@ export function normalizeWidget(raw: unknown): CockpitWidget | null {
     states,
     notify: w.notify === true,
     width: columnsOf(w.width, 1),
+    ...(actions.length ? { actions } : {}),
+    ...(w.hideBuiltInActions === true ? { hideBuiltInActions: true } : {}),
   };
+}
+
+export function normalizeDashboardItem(raw: unknown): CockpitDashboardItem | null {
+  return normalizeLayoutWidget(raw) ?? normalizeWidget(raw);
 }
 
 export function normalizeDashboard(raw: unknown): CockpitDashboard {
@@ -598,8 +669,8 @@ export function normalizeDashboard(raw: unknown): CockpitDashboard {
   const refresh = Math.round(Number(d.refreshMinutes));
   const seen = new Set<string>();
   const widgets = (Array.isArray(d.widgets) ? d.widgets : [])
-    .map(normalizeWidget)
-    .filter((w): w is CockpitWidget => !!w)
+    .map(normalizeDashboardItem)
+    .filter((w): w is CockpitDashboardItem => !!w)
     .map((w) => (seen.has(w.id) ? { ...w, id: newWidgetId() } : (seen.add(w.id), w)))
     .slice(0, COCKPIT_MAX_WIDGETS);
   return {
@@ -615,6 +686,16 @@ export function normalizeDashboard(raw: unknown): CockpitDashboard {
 export function blankWidget(kind: CockpitSourceKind, lang: 'de' | 'en' = 'de'): CockpitWidget {
   const def = COCKPIT_SOURCES[kind];
   return normalizeWidget({ title: def.label[lang], source: { kind, params: {} }, fields: def.defaultFields })!;
+}
+
+/** A new grouping or separator widget with its defaults */
+export function blankLayoutWidget(kind: CockpitLayoutKind, width = COCKPIT_MAX_COLUMNS, lang: 'de' | 'en' = 'de'): CockpitLayoutWidget {
+  return {
+    id: newWidgetId(),
+    kind,
+    title: kind === 'heading' ? (lang === 'de' ? 'Abschnitt' : 'Section') : '',
+    width: Math.max(1, Math.min(COCKPIT_MAX_COLUMNS, width)),
+  };
 }
 
 // ------------------------------------------------------------------ dashboard note
@@ -650,7 +731,7 @@ const stripId = <T extends { id: string }>(w: T): Omit<T, 'id'> => {
 };
 
 /** A widget as JSON for a colleague (no id, no tokens: a widget never holds one) */
-export function shareWidget(w: CockpitWidget): string {
+export function shareWidget(w: CockpitDashboardItem): string {
   return JSON.stringify({ kladde: SHARE_WIDGET, v: 1, ...stripId(w) }, null, 2);
 }
 
@@ -665,7 +746,7 @@ export function shareDashboard(d: CockpitDashboard): string {
   return JSON.stringify({ kladde: SHARE_DASHBOARD, v: 1, title: d.title, refreshMinutes: d.refreshMinutes, columns: d.columns, vars, widgets: d.widgets.map(stripId) }, null, 2);
 }
 
-export type SharedCockpit = { kind: 'widgets'; widgets: CockpitWidget[] } | { kind: 'dashboard'; dashboard: CockpitDashboard };
+export type SharedCockpit = { kind: 'widgets'; widgets: CockpitDashboardItem[] } | { kind: 'dashboard'; dashboard: CockpitDashboard };
 
 /**
  * What a paste holds: a shared widget, a list of them, a dashboard, or a ```cockpit block. Every widget gets a new id.
@@ -686,15 +767,15 @@ export function readShared(text: string): SharedCockpit | null {
     return { kind: 'dashboard', dashboard: { ...dashboard, widgets: dashboard.widgets.map((w) => ({ ...w, id: newWidgetId() })) } };
   }
   const list = (Array.isArray(data) ? data : [data])
-    .map(normalizeWidget)
-    .filter((w): w is CockpitWidget => !!w)
+    .map(normalizeDashboardItem)
+    .filter((w): w is CockpitDashboardItem => !!w)
     .map((w) => ({ ...w, id: newWidgetId() }));
   return list.length ? { kind: 'widgets', widgets: list.slice(0, COCKPIT_MAX_WIDGETS) } : null;
 }
 
 // ------------------------------------------------------------------ blocks in notes
 
-const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'filters', 'highlight', 'states', 'width', 'notify', 'params']);
+const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions']);
 
 const yamlText = (v: YamlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
 
@@ -741,6 +822,8 @@ export function parseCockpitBlock(src: string): CockpitWidget | null {
     groupBy: yamlText(y.groupBy),
     width: yamlText(y.width),
     states: Array.isArray(y.states) ? y.states : [],
+    ...(Array.isArray(y.actions) ? { actions: y.actions } : {}),
+    ...(y.hideBuiltInActions === 'true' ? { hideBuiltInActions: true } : {}),
     ...(sortText ? { sort: { field: sortText.replace(/^[-+]/, ''), dir: sortText.startsWith('-') ? 'desc' : 'asc' } } : {}),
   });
 }
@@ -750,11 +833,14 @@ export function parseCockpitBlock(src: string): CockpitWidget | null {
 const VAR_RE = /\{\{\s*(?:var:\s*([\p{L}\p{N}_.-]{1,60})|this\.([\p{L}\p{N}_.-]{1,60}))\s*(?:\|([^}]*))?\}\}/gu;
 export const ME_TOKEN = '{{me}}';
 
-/** Names a widget's parameters use (`{{var:x}}` as `x`, `{{this.x}}` as `this.x`) */
+/** Names a widget's parameters and custom actions use (`{{var:x}}` as `x`, `{{this.x}}` as `this.x`) */
 export function widgetVariables(w: CockpitWidget): string[] {
   const out = new Set<string>();
   for (const v of Object.values(w.source.params)) {
     for (const s of Array.isArray(v) ? v : [String(v)]) for (const m of s.matchAll(VAR_RE)) out.add(m[1] ?? `this.${m[2]}`);
+  }
+  for (const a of w.actions ?? []) {
+    for (const m of a.url.matchAll(VAR_RE)) out.add(m[1] ?? `this.${m[2]}`);
   }
   return [...out];
 }
@@ -781,6 +867,152 @@ export function resolveParams(params: Record<string, CockpitParamValue>, vars: R
     else out[k] = v;
   }
   return { params: out, missing: [...missing] };
+}
+
+// ------------------------------------------------------------------ widget actions
+
+export type CockpitActionIcon = 'compare' | 'mr' | 'branch' | 'jobs' | 'project' | 'group' | 'jira' | 'link';
+
+export interface ResolvedWidgetAction {
+  id: string;
+  label: Localized | string;
+  url: string;
+  icon: CockpitActionIcon;
+}
+
+const trimSlash = (url: string): string => {
+  let b = url.length;
+  while (b > 0 && url[b - 1] === '/') b--;
+  return url.slice(0, b);
+};
+
+const encPath = (p: string): string => p.split('/').filter(Boolean).map(encodeURIComponent).join('/');
+const isSafePath = (s: string) => /^[A-Za-z0-9_.][A-Za-z0-9_./-]{0,250}$/.test(s) && !s.includes('..') && !s.includes('//');
+const isSafeRef = (s: string) => /^[A-Za-z0-9_][A-Za-z0-9_./+-]{0,199}$/.test(s) && !s.includes('..') && !s.includes('//') && !s.endsWith('.lock') && !s.endsWith('/');
+
+function resolveActionString(raw: string, vars: Record<string, string>, me?: string): string | null {
+  let missing = false;
+  let out = raw.replace(VAR_RE, (_all, name: string | undefined, prop: string | undefined, fallback: string | undefined) => {
+    const key = name ?? `this.${prop}`;
+    const value = vars[key]?.trim();
+    if (value) return value;
+    if (fallback !== undefined) return fallback.trim();
+    missing = true;
+    return '';
+  });
+  if (missing) return null;
+  if (/\{\{\s*me\s*\}\}/.test(out)) {
+    if (!me?.trim()) return null;
+    out = out.replace(/\{\{\s*me\s*\}\}/g, me.trim());
+  }
+  return out;
+}
+
+/** Fills `{{var:...}}`, `{{this....}}` and `{{me}}` in a custom action URL; null when any placeholder is missing */
+export function resolveWidgetActionUrl(rawUrl: string, vars: Record<string, string>, me?: string): string | null {
+  return resolveActionString(rawUrl, vars, me);
+}
+
+/** GitLab compare URL for `project` showing commits in `from` that `to` lacks */
+export function gitlabCompareUrl(gitlabUrl: string, project: string, to: string, from: string): string {
+  return `${trimSlash(gitlabUrl)}/${encPath(project)}/-/compare/${encodeURIComponent(to)}...${encodeURIComponent(from)}`;
+}
+
+/** Built-in quick actions for a widget's source (Compare / Create MR / GitLab MR list / Jira JQL / ...) */
+export function builtInWidgetActions(
+  w: CockpitWidget,
+  vars: Record<string, string>,
+  ctx: { gitlabUrl?: string; gitlabUser?: string; jiraUrl?: string }
+): ResolvedWidgetAction[] {
+  if (w.hideBuiltInActions) return [];
+  const { params, missing } = resolveParams(w.source.params, vars);
+  if (missing.length) return [];
+  const resolveMe = (s: unknown): string => {
+    const t = typeof s === 'string' ? s.trim() : '';
+    if (!t) return '';
+    return resolveActionString(t, vars, ctx.gitlabUser) ?? '';
+  };
+  const gl = ctx.gitlabUrl ? trimSlash(ctx.gitlabUrl) : '';
+  const jira = ctx.jiraUrl ? trimSlash(ctx.jiraUrl) : '';
+  const kind = w.source.kind;
+
+  if (kind === 'gitlab.compare' && gl) {
+    const project = resolveMe(params.project);
+    const from = typeof params.from === 'string' ? params.from.trim() : '';
+    const to = typeof params.to === 'string' ? params.to.trim() : '';
+    if (!project || !from || !to || !isSafePath(project) || !isSafeRef(from) || !isSafeRef(to)) return [];
+    const base = `${gl}/${encPath(project)}`;
+    return [
+      { id: 'compare', label: L('Vergleichen', 'Compare'), url: `${base}/-/compare/${encodeURIComponent(to)}...${encodeURIComponent(from)}`, icon: 'compare' },
+      {
+        id: 'create-mr',
+        label: L('Merge Request erstellen', 'Create merge request'),
+        url: `${base}/-/merge_requests/new?merge_request%5Bsource_branch%5D=${encodeURIComponent(from)}&merge_request%5Btarget_branch%5D=${encodeURIComponent(to)}`,
+        icon: 'mr',
+      },
+    ];
+  }
+
+  if (kind === 'gitlab.mrs' && gl) {
+    const project = resolveMe(params.project);
+    const group = resolveMe(params.group);
+    const state = typeof params.state === 'string' ? params.state : 'opened';
+    const scope = typeof params.scope === 'string' ? params.scope : 'authored';
+    const q = new URLSearchParams();
+    if (state !== 'all') q.set('state', state);
+    if (project && isSafePath(project)) {
+      const qs = q.toString();
+      return [{ id: 'open-mrs', label: L('Merge Requests öffnen', 'Open merge requests'), url: `${gl}/${encPath(project)}/-/merge_requests${qs ? `?${qs}` : ''}`, icon: 'mr' }];
+    }
+    if (group && isSafePath(group)) {
+      const qs = q.toString();
+      return [{ id: 'open-mrs', label: L('Merge Requests öffnen', 'Open merge requests'), url: `${gl}/groups/${encPath(group)}/-/merge_requests${qs ? `?${qs}` : ''}`, icon: 'mr' }];
+    }
+    if (ctx.gitlabUser) {
+      if (scope === 'authored') q.set('author_username', ctx.gitlabUser);
+      else if (scope === 'review_requested') q.set('reviewer_username', ctx.gitlabUser);
+      else if (scope === 'assigned') q.set('assignee_username', ctx.gitlabUser);
+    }
+    const qs = q.toString();
+    return [{ id: 'open-mrs', label: L('Merge Requests in GitLab', 'Merge requests in GitLab'), url: `${gl}/dashboard/merge_requests${qs ? `?${qs}` : ''}`, icon: 'mr' }];
+  }
+
+  if (kind === 'gitlab.jobs' && gl) {
+    const projects = (Array.isArray(params.projects) ? params.projects : []).map((x) => resolveMe(x)).filter((x) => x && isSafePath(x));
+    const group = resolveMe(params.group);
+    if (projects.length === 1) {
+      return [{ id: 'open-jobs', label: L('CI-Jobs öffnen', 'Open CI jobs'), url: `${gl}/${encPath(projects[0])}/-/jobs`, icon: 'jobs' }];
+    }
+    if (group && isSafePath(group)) {
+      return [{ id: 'open-group', label: L('Gruppe in GitLab', 'Group in GitLab'), url: `${gl}/${encPath(group)}`, icon: 'group' }];
+    }
+    return [];
+  }
+
+  if (kind === 'gitlab.branches' && gl) {
+    const project = resolveMe(params.project);
+    if (project && isSafePath(project)) {
+      return [{ id: 'open-branches', label: L('Branches öffnen', 'Open branches'), url: `${gl}/${encPath(project)}/-/branches`, icon: 'branch' }];
+    }
+    return [];
+  }
+
+  if (kind === 'gitlab.projects' && gl) {
+    const group = resolveMe(params.group);
+    return [{ id: 'open-projects', label: L('In GitLab öffnen', 'Open in GitLab'), url: group && isSafePath(group) ? `${gl}/${encPath(group)}` : `${gl}/dashboard/projects`, icon: 'project' }];
+  }
+
+  if (kind === 'gitlab.groups' && gl) {
+    const group = resolveMe(params.group);
+    return [{ id: 'open-groups', label: L('In GitLab öffnen', 'Open in GitLab'), url: group && isSafePath(group) ? `${gl}/groups/${encPath(group)}` : `${gl}/dashboard/groups`, icon: 'group' }];
+  }
+
+  if (kind === 'jira.issues' && jira) {
+    const jql = typeof params.jql === 'string' ? params.jql.trim() : '';
+    if (jql) return [{ id: 'open-jira', label: L('In Jira öffnen', 'Open in Jira'), url: `${jira}/issues/?jql=${encodeURIComponent(jql)}`, icon: 'jira' }];
+  }
+
+  return [];
 }
 
 // ------------------------------------------------------------------ filtering
@@ -907,6 +1139,16 @@ export interface CockpitConnections {
   jira: { url: string; kind: 'cloud' | 'datacenter'; email: string; accountName: string; updatedAt: number } | null;
   /** GitLab instances the admin configured; personal tokens only work for them */
   instances: { id: string; url: string }[];
+  /** Present only when the local dev simulator is active */
+  simulator?: {
+    gitlabInstanceId: string;
+    gitlabUrl: string;
+    gitlabToken: string;
+    jiraUrl: string;
+    jiraKind: 'cloud' | 'datacenter';
+    jiraEmail: string;
+    jiraToken: string;
+  };
 }
 
 // ------------------------------------------------------------------ the first dashboard
