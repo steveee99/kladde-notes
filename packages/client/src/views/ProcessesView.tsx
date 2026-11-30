@@ -1335,7 +1335,7 @@ function StartRunSheet({ models, initial, onClose }: { models: ModelRef[]; initi
     const def = branchRows.find((r) => r.values.default === true);
     if (def) setTarget(String(def.values.name));
   }, [branchRows, target]);
-  const suggested = ref ? suggestBranch(ref.model, { ticket, title: title || ref.model.title }) : '';
+  const suggested = ref ? suggestBranch(ref.model, { ticket, title: title || ref.model.title, target }) : '';
   const shownBranch = branchTouched ? branch : suggested;
   const addRepo = (r: string) => {
     const clean = r.trim().replace(/^\/+|\/+$/g, '');

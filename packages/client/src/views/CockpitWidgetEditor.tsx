@@ -7,9 +7,12 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import {
+  blankLayoutWidget,
   blankWidget,
   cockpitBlockMarkdown,
   COCKPIT_FILTER_OPS,
+  COCKPIT_LAYOUT_KINDS,
+  COCKPIT_MAX_COLUMNS,
   COCKPIT_SOURCE_KINDS,
   COCKPIT_SOURCES,
   COCKPIT_STATE_ICONS,
@@ -17,11 +20,17 @@ import {
   COCKPIT_STATE_TONES,
   COCKPIT_TONES,
   COCKPIT_VIEWS,
+  isLayoutWidget,
+  newWidgetId,
+  normalizeLayoutWidget,
   normalizeWidget,
   readShared,
   shareWidget,
+  type CockpitDashboardItem,
   type CockpitFilter,
   type CockpitFilterOp,
+  type CockpitLayoutKind,
+  type CockpitLayoutWidget,
   type CockpitParamDef,
   type CockpitParamValue,
   type CockpitSourceKind,
@@ -31,6 +40,7 @@ import {
   type CockpitStateTone,
   type CockpitTone,
   type CockpitWidget,
+  type CockpitWidgetAction,
 } from '@kladde/shared';
 import { ClipboardPaste, Code, Copy, Plus, Trash2, X } from '../lib/icons';
 import { copyText } from '../lib/clipboard';
@@ -39,7 +49,7 @@ import { useModal } from '../lib/modal';
 import { showToast } from '../lib/toast';
 import { Dropdown } from './Dropdown';
 import { Switch } from './Switch';
-import { WidgetCard } from './CockpitWidget';
+import { LayoutCard, WidgetCard } from './CockpitWidget';
 
 const OP_KEYS: Record<CockpitFilterOp, I18nKey> = {
   eq: 'cockpit.op.eq',
@@ -153,11 +163,11 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 export interface WidgetEditorProps {
   /** null: a new widget */
-  widget: CockpitWidget | null;
+  widget: CockpitDashboardItem | null;
   vars: Record<string, string>;
   /** Columns of the dashboard's grid (the widget's width picks from them); none in a note */
   columns?: number;
-  onSave: (w: CockpitWidget) => void;
+  onSave: (w: CockpitDashboardItem) => void;
   onClose: () => void;
 }
 
@@ -166,32 +176,40 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   const panel = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useModal(panel, onClose);
-  const [w, setW] = useState<CockpitWidget>(() => widget ?? blankWidget('gitlab.mrs', lang));
+  const allowLayout = columns !== undefined;
+  const [item, setItem] = useState<CockpitDashboardItem>(() => widget ?? blankWidget('gitlab.mrs', lang));
   /** The "From JSON" field, null while closed */
   const [paste, setPaste] = useState<string | null>(null);
-  const [preview, setPreview] = useState(w);
-  const def = COCKPIT_SOURCES[w.source.kind];
+  const [preview, setPreview] = useState(item);
+  const layout = isLayoutWidget(item);
+  const w = layout ? null : item;
+  const def = w ? COCKPIT_SOURCES[w.source.kind] : null;
 
   // The preview asks the server only after typing pauses
   useEffect(() => {
-    const t = window.setTimeout(() => setPreview(w), 600);
+    const t = window.setTimeout(() => setPreview(item), isLayoutWidget(item) ? 100 : 600);
     return () => window.clearTimeout(t);
-  }, [w]);
+  }, [item]);
 
-  const update = (next: CockpitWidget) => setW(next);
+  const update = (next: CockpitDashboardItem) => setItem(next);
   const pasted = useMemo(() => {
     const shared = paste?.trim() ? readShared(paste) : null;
-    return shared?.kind === 'widgets' ? shared.widgets[0] : null;
-  }, [paste]);
+    if (shared?.kind !== 'widgets') return null;
+    const first = shared.widgets[0];
+    return !allowLayout && isLayoutWidget(first) ? null : first;
+  }, [paste, allowLayout]);
   const applyPaste = () => {
     if (!pasted) return;
-    update({ ...pasted, id: w.id });
-    setPreview({ ...pasted, id: w.id });
+    const next = { ...pasted, id: item.id };
+    update(next);
+    setPreview(next);
     setPaste(null);
   };
   const copy = (text: string, done: I18nKey) => void copyText(text).then((ok) => showToast(tl(lang, ok ? done : 'cockpit.copyFailed'), ok ? 'ok' : 'warn'));
-  const patch = (p: Partial<CockpitWidget>) => update({ ...w, ...p });
+  const patch = (p: Partial<CockpitWidget>) => w && update({ ...w, ...p });
+  const patchLayout = (p: Partial<CockpitLayoutWidget>) => layout && update({ ...item, ...p });
   const setParam = (key: string, v: CockpitParamValue | undefined) => {
+    if (!w) return;
     const params = { ...w.source.params };
     if (v === undefined || v === '' || (Array.isArray(v) && !v.length)) delete params[key];
     else params[key] = v;
@@ -199,15 +217,48 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   };
   const changeKind = (kind: CockpitSourceKind) => {
     const fresh = blankWidget(kind, lang);
+    if (!w) {
+      update({ ...fresh, id: item.id });
+      return;
+    }
     const oldDefault = COCKPIT_SOURCES[w.source.kind].label[lang];
-    update({ ...fresh, id: w.id, title: w.title && w.title !== oldDefault ? w.title : fresh.title, notify: w.notify, width: w.width, limit: w.limit, view: w.view === 'count' ? 'count' : fresh.view, states: w.states });
+    update({
+      ...fresh,
+      id: w.id,
+      title: w.title && w.title !== oldDefault ? w.title : fresh.title,
+      notify: w.notify,
+      width: w.width,
+      limit: w.limit,
+      view: w.view === 'count' ? 'count' : fresh.view,
+      states: w.states,
+      ...(w.actions ? { actions: w.actions } : {}),
+      ...(w.hideBuiltInActions ? { hideBuiltInActions: true } : {}),
+    });
   };
-  const fieldOptions = useMemo(() => def.fields.map((f) => ({ value: f.key, label: f.label[lang] })), [def, lang]);
+  const changeLayout = (kind: CockpitLayoutKind) => {
+    const fresh = blankLayoutWidget(kind, COCKPIT_MAX_COLUMNS, lang);
+    update({
+      ...fresh,
+      id: item.id,
+      ...(layout ? { title: item.title || fresh.title, width: item.width, ...(kind === 'heading' && item.subtitle ? { subtitle: item.subtitle } : {}) } : {}),
+    });
+  };
+  const fieldOptions = useMemo(() => (def ? def.fields.map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
 
-  const firstField = def.fields[0].key;
+  const firstField = def?.fields[0]?.key ?? 'title';
+  const canSave = layout ? item.kind === 'divider' || !!item.title.trim() : !!item.title.trim();
   const save = () => {
-    const clean = normalizeWidget(w);
-    if (clean) onSave({ ...clean, id: w.id });
+    const clean = layout ? normalizeLayoutWidget(item) : normalizeWidget(item);
+    if (clean) onSave({ ...clean, id: item.id });
+  };
+
+  const setActions = (actions: CockpitWidgetAction[]) => {
+    if (!w) return;
+    if (actions.length) patch({ actions });
+    else {
+      const { actions: _a, ...rest } = w;
+      update(rest);
+    }
   };
 
   return createPortal(
@@ -239,15 +290,22 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
             }}
           >
             <label className="block">
-              <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.title')}</span>
-              <input className="input" value={w.title} maxLength={120} required onChange={(e) => patch({ title: e.target.value })} data-cockpit-title />
+              <span className="mb-1 block text-label-m text-muted">{layout && item.kind === 'divider' ? tl(lang, 'cockpit.dividerLabel') : tl(lang, 'cockpit.title')}</span>
+              <input
+                className="input"
+                value={item.title}
+                maxLength={120}
+                required={!layout || item.kind === 'heading'}
+                onChange={(e) => (layout ? patchLayout({ title: e.target.value }) : patch({ title: e.target.value }))}
+                data-cockpit-title
+              />
             </label>
             <div>
               <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.source')}</span>
               <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label={tl(lang, 'cockpit.source')}>
                 {COCKPIT_SOURCE_KINDS.map((kind) => {
                   const s = COCKPIT_SOURCES[kind];
-                  const on = kind === w.source.kind;
+                  const on = !!w && kind === w.source.kind;
                   return (
                     <button
                       key={kind}
@@ -264,133 +322,240 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                   );
                 })}
               </div>
-            </div>
-
-            <Section title={tl(lang, 'cockpit.params')}>
-              {def.params.map((p) => (
-                <ParamField key={p.key} def={p} value={w.source.params[p.key]} lang={lang} onChange={(v) => setParam(p.key, v)} />
-              ))}
-              <p className="text-caption text-faint">{tl(lang, 'cockpit.varsHint')}</p>
-            </Section>
-
-            <Section title={tl(lang, 'cockpit.filters')}>
-              {w.filters.map((f, i) => (
-                <FilterRow key={i} kind={w.source.kind} filter={f} lang={lang} onChange={(nf) => patch({ filters: w.filters.map((x, j) => (j === i ? nf : x)) })} onRemove={() => patch({ filters: w.filters.filter((_, j) => j !== i) })} />
-              ))}
-              <button type="button" className="btn-text" onClick={() => patch({ filters: [...w.filters, { field: firstField, op: 'contains', value: '' }] })} data-cockpit-add-filter>
-                <Plus size={16} /> {tl(lang, 'cockpit.addFilter')}
-              </button>
-            </Section>
-
-            <Section title={tl(lang, 'cockpit.display')}>
-              <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.display')}>
-                {COCKPIT_VIEWS.map((v) => (
-                  <button key={v} type="button" aria-pressed={w.view === v} onClick={() => patch({ view: v, ...(v === 'board' && !w.groupBy ? { groupBy: def.fields.find((f) => f.type === 'state')?.key } : {}) })}>
-                    {tl(lang, VIEW_KEYS[v])}
-                  </button>
-                ))}
-              </div>
-              {w.view === 'board' && (
-                <label className="block">
-                  <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.groupBy')}</span>
-                  <Dropdown aria-label={tl(lang, 'cockpit.groupBy')} value={w.groupBy ?? ''} options={fieldOptions} onChange={(groupBy) => patch({ groupBy })} />
-                </label>
-              )}
-              {w.view !== 'count' && (
-                <div>
-                  <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fields')}</span>
-                  <div className="flex flex-wrap gap-1.5">
-                    {def.fields.map((f) => {
-                      const on = w.fields.includes(f.key);
+              {allowLayout && (
+                <div className="mt-2.5">
+                  <span className="mb-1 block text-caption text-muted">{tl(lang, 'cockpit.grouping')}</span>
+                  <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label={tl(lang, 'cockpit.grouping')}>
+                    {COCKPIT_LAYOUT_KINDS.map((kind) => {
+                      const on = layout && item.kind === kind;
                       return (
-                        <button key={f.key} type="button" className="chip" aria-pressed={on} onClick={() => patch({ fields: on ? w.fields.filter((x) => x !== f.key) : [...w.fields, f.key] })}>
-                          {f.label[lang]}
+                        <button
+                          key={kind}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          onClick={() => changeLayout(kind)}
+                          className={`rounded-md border px-3 py-2 text-left state-layer ${on ? 'border-acc-line bg-acc-bg text-acc-hi' : 'border-line2 text-soft'}`}
+                          data-cockpit-source={`layout.${kind}`}
+                        >
+                          <span className="block text-label-l">{tl(lang, `cockpit.layout.${kind}` as I18nKey)}</span>
+                          <span className="mt-0.5 block text-caption text-muted">{tl(lang, `cockpit.layout.${kind}Desc` as I18nKey)}</span>
                         </button>
                       );
                     })}
                   </div>
                 </div>
               )}
-              <div className="grid gap-2.5 sm:grid-cols-3">
-                <label className="block">
-                  <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortBy')}</span>
-                  <Dropdown aria-label={tl(lang, 'cockpit.sortBy')} value={w.sort?.field ?? ''} options={[{ value: '', label: tl(lang, 'cockpit.sortNone') }, ...fieldOptions]} onChange={(field) => patch({ sort: field ? { field, dir: w.sort?.dir ?? 'desc' } : undefined })} />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortDir')}</span>
-                  <Dropdown
-                    aria-label={tl(lang, 'cockpit.sortDir')}
-                    disabled={!w.sort}
-                    value={w.sort?.dir ?? 'desc'}
-                    options={[
-                      { value: 'desc', label: tl(lang, 'cockpit.desc') },
-                      { value: 'asc', label: tl(lang, 'cockpit.asc') },
-                    ]}
-                    onChange={(dir) => w.sort && patch({ sort: { ...w.sort, dir: dir === 'asc' ? 'asc' : 'desc' } })}
-                  />
-                </label>
-                <label className="block">
-                  <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.limit')}</span>
-                  <input className="input" type="number" min={1} max={100} value={w.limit} onChange={(e) => patch({ limit: Math.max(1, Math.min(100, Number(e.target.value) || 1)) })} />
-                </label>
-              </div>
-              {columns !== undefined && columns > 1 && (
-                <label className="block">
-                  <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.width')}</span>
-                  <Dropdown
-                    aria-label={tl(lang, 'cockpit.width')}
-                    value={String(Math.min(w.width, columns))}
-                    options={Array.from({ length: columns }, (_, i) => ({ value: String(i + 1), label: i + 1 === columns ? tl(lang, 'cockpit.wide') : tl(lang, 'cockpit.columnsN', { n: i + 1 }) }))}
-                    onChange={(v) => patch({ width: Number(v) })}
-                  />
-                </label>
-              )}
-            </Section>
+            </div>
 
-            {w.view === 'count' && (
-              <Section title={tl(lang, 'cockpit.states')}>
-                <p className="text-caption text-faint">{tl(lang, 'cockpit.statesHint')}</p>
-                {w.states.map((st, i) => (
-                  <StateRow key={i} state={st} lang={lang} onChange={(next) => patch({ states: w.states.map((x, j) => (j === i ? next : x)) })} onRemove={() => patch({ states: w.states.filter((_, j) => j !== i) })} />
-                ))}
-                <div className="flex flex-wrap gap-1">
-                  <button type="button" className="btn-text" onClick={() => patch({ states: [...w.states, { op: 'eq', value: 0, label: '', icon: 'check', tone: 'green' }] })} data-cockpit-add-state>
-                    <Plus size={16} /> {tl(lang, 'cockpit.addState')}
-                  </button>
-                  {w.states.length === 0 && (
-                    <button type="button" className="btn-text" onClick={() => patch({ states: TRAFFIC_LIGHT(lang) })} data-cockpit-traffic-light>
-                      {tl(lang, 'cockpit.trafficLight')}
-                    </button>
-                  )}
-                </div>
+            {layout && (
+              <Section title={tl(lang, 'cockpit.display')}>
+                {item.kind === 'heading' && (
+                  <label className="block">
+                    <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.headingSubtitle')}</span>
+                    <input className="input" value={item.subtitle ?? ''} maxLength={240} onChange={(e) => patchLayout({ subtitle: e.target.value || undefined })} />
+                  </label>
+                )}
+                {columns !== undefined && columns > 1 && (
+                  <label className="block">
+                    <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.width')}</span>
+                    <Dropdown
+                      aria-label={tl(lang, 'cockpit.width')}
+                      value={String(Math.min(item.width, columns))}
+                      options={Array.from({ length: columns }, (_, i) => ({ value: String(i + 1), label: i + 1 === columns ? tl(lang, 'cockpit.wide') : tl(lang, 'cockpit.columnsN', { n: i + 1 }) }))}
+                      onChange={(v) => patchLayout({ width: Number(v) === columns ? COCKPIT_MAX_COLUMNS : Number(v) })}
+                    />
+                  </label>
+                )}
               </Section>
             )}
 
-            <Section title={tl(lang, 'cockpit.highlight')}>
-              {w.highlight.map((h, i) => (
-                <FilterRow
-                  key={i}
-                  kind={w.source.kind}
-                  filter={h.when}
-                  lang={lang}
-                  tone={h.tone}
-                  onTone={(tone) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, tone } : x)) })}
-                  onChange={(when) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, when } : x)) })}
-                  onRemove={() => patch({ highlight: w.highlight.filter((_, j) => j !== i) })}
-                />
-              ))}
-              <button type="button" className="btn-text" onClick={() => patch({ highlight: [...w.highlight, { when: { field: firstField, op: 'contains', value: '' }, tone: 'amber' }] })}>
-                <Plus size={16} /> {tl(lang, 'cockpit.addHighlight')}
-              </button>
-            </Section>
+            {w && def && (
+              <>
+                <Section title={tl(lang, 'cockpit.params')}>
+                  {def.params.map((p) => (
+                    <ParamField key={p.key} def={p} value={w.source.params[p.key]} lang={lang} onChange={(v) => setParam(p.key, v)} />
+                  ))}
+                  <p className="text-caption text-faint">{tl(lang, 'cockpit.varsHint')}</p>
+                </Section>
 
-            <Section title={tl(lang, 'cockpit.notifyTitle')}>
-              <div className="flex items-center justify-between gap-3">
-                <span className="text-body-m text-body">{tl(lang, 'cockpit.notify')}</span>
-                <Switch label={tl(lang, 'cockpit.notify')} checked={w.notify} onChange={(notify) => patch({ notify })} />
-              </div>
-              <p className="text-caption text-faint">{tl(lang, 'cockpit.notifyHint')}</p>
-            </Section>
+                <Section title={tl(lang, 'cockpit.filters')}>
+                  {w.filters.map((f, i) => (
+                    <FilterRow key={i} kind={w.source.kind} filter={f} lang={lang} onChange={(nf) => patch({ filters: w.filters.map((x, j) => (j === i ? nf : x)) })} onRemove={() => patch({ filters: w.filters.filter((_, j) => j !== i) })} />
+                  ))}
+                  <button type="button" className="btn-text" onClick={() => patch({ filters: [...w.filters, { field: firstField, op: 'contains', value: '' }] })} data-cockpit-add-filter>
+                    <Plus size={16} /> {tl(lang, 'cockpit.addFilter')}
+                  </button>
+                </Section>
+
+                <Section title={tl(lang, 'cockpit.display')}>
+                  <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.display')}>
+                    {COCKPIT_VIEWS.map((v) => (
+                      <button key={v} type="button" aria-pressed={w.view === v} onClick={() => patch({ view: v, ...(v === 'board' && !w.groupBy ? { groupBy: def.fields.find((f) => f.type === 'state')?.key } : {}) })}>
+                        {tl(lang, VIEW_KEYS[v])}
+                      </button>
+                    ))}
+                  </div>
+                  {w.view === 'board' && (
+                    <label className="block">
+                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.groupBy')}</span>
+                      <Dropdown aria-label={tl(lang, 'cockpit.groupBy')} value={w.groupBy ?? ''} options={fieldOptions} onChange={(groupBy) => patch({ groupBy })} />
+                    </label>
+                  )}
+                  {w.view !== 'count' && (
+                    <div>
+                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fields')}</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {def.fields.map((f) => {
+                          const on = w.fields.includes(f.key);
+                          return (
+                            <button key={f.key} type="button" className="chip" aria-pressed={on} onClick={() => patch({ fields: on ? w.fields.filter((x) => x !== f.key) : [...w.fields, f.key] })}>
+                              {f.label[lang]}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  )}
+                  <div className="grid gap-2.5 sm:grid-cols-3">
+                    <label className="block">
+                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortBy')}</span>
+                      <Dropdown aria-label={tl(lang, 'cockpit.sortBy')} value={w.sort?.field ?? ''} options={[{ value: '', label: tl(lang, 'cockpit.sortNone') }, ...fieldOptions]} onChange={(field) => patch({ sort: field ? { field, dir: w.sort?.dir ?? 'desc' } : undefined })} />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortDir')}</span>
+                      <Dropdown
+                        aria-label={tl(lang, 'cockpit.sortDir')}
+                        disabled={!w.sort}
+                        value={w.sort?.dir ?? 'desc'}
+                        options={[
+                          { value: 'desc', label: tl(lang, 'cockpit.desc') },
+                          { value: 'asc', label: tl(lang, 'cockpit.asc') },
+                        ]}
+                        onChange={(dir) => w.sort && patch({ sort: { ...w.sort, dir: dir === 'asc' ? 'asc' : 'desc' } })}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.limit')}</span>
+                      <input className="input" type="number" min={1} max={100} value={w.limit} onChange={(e) => patch({ limit: Math.max(1, Math.min(100, Number(e.target.value) || 1)) })} />
+                    </label>
+                  </div>
+                  {columns !== undefined && columns > 1 && (
+                    <label className="block">
+                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.width')}</span>
+                      <Dropdown
+                        aria-label={tl(lang, 'cockpit.width')}
+                        value={String(Math.min(w.width, columns))}
+                        options={Array.from({ length: columns }, (_, i) => ({ value: String(i + 1), label: i + 1 === columns ? tl(lang, 'cockpit.wide') : tl(lang, 'cockpit.columnsN', { n: i + 1 }) }))}
+                        onChange={(v) => patch({ width: Number(v) })}
+                      />
+                    </label>
+                  )}
+                </Section>
+
+                {w.view === 'count' && (
+                  <Section title={tl(lang, 'cockpit.states')}>
+                    <p className="text-caption text-faint">{tl(lang, 'cockpit.statesHint')}</p>
+                    {w.states.map((st, i) => (
+                      <StateRow key={i} state={st} lang={lang} onChange={(next) => patch({ states: w.states.map((x, j) => (j === i ? next : x)) })} onRemove={() => patch({ states: w.states.filter((_, j) => j !== i) })} />
+                    ))}
+                    <div className="flex flex-wrap gap-1">
+                      <button type="button" className="btn-text" onClick={() => patch({ states: [...w.states, { op: 'eq', value: 0, label: '', icon: 'check', tone: 'green' }] })} data-cockpit-add-state>
+                        <Plus size={16} /> {tl(lang, 'cockpit.addState')}
+                      </button>
+                      {w.states.length === 0 && (
+                        <button type="button" className="btn-text" onClick={() => patch({ states: TRAFFIC_LIGHT(lang) })} data-cockpit-traffic-light>
+                          {tl(lang, 'cockpit.trafficLight')}
+                        </button>
+                      )}
+                    </div>
+                  </Section>
+                )}
+
+                <Section title={tl(lang, 'cockpit.highlight')}>
+                  {w.highlight.map((h, i) => (
+                    <FilterRow
+                      key={i}
+                      kind={w.source.kind}
+                      filter={h.when}
+                      lang={lang}
+                      tone={h.tone}
+                      onTone={(tone) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, tone } : x)) })}
+                      onChange={(when) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, when } : x)) })}
+                      onRemove={() => patch({ highlight: w.highlight.filter((_, j) => j !== i) })}
+                    />
+                  ))}
+                  <button type="button" className="btn-text" onClick={() => patch({ highlight: [...w.highlight, { when: { field: firstField, op: 'contains', value: '' }, tone: 'amber' }] })}>
+                    <Plus size={16} /> {tl(lang, 'cockpit.addHighlight')}
+                  </button>
+                </Section>
+
+                <Section title={tl(lang, 'cockpit.actions')}>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-body-m text-body">{tl(lang, 'cockpit.showBuiltInActions')}</span>
+                    <Switch
+                      label={tl(lang, 'cockpit.showBuiltInActions')}
+                      checked={!w.hideBuiltInActions}
+                      onChange={(on) => {
+                        if (on) {
+                          const { hideBuiltInActions: _h, ...rest } = w;
+                          update(rest);
+                        } else {
+                          patch({ hideBuiltInActions: true });
+                        }
+                      }}
+                    />
+                  </div>
+                  <p className="text-caption text-faint">{tl(lang, 'cockpit.showBuiltInActionsHint')}</p>
+                  {(w.actions ?? []).map((act, i) => (
+                    <div key={act.id} className="flex flex-wrap items-center gap-1.5" data-cockpit-custom-action>
+                      <input
+                        className="input w-36"
+                        aria-label={tl(lang, 'cockpit.actionLabel')}
+                        placeholder={tl(lang, 'cockpit.actionLabel')}
+                        maxLength={80}
+                        value={act.label}
+                        onChange={(e) => setActions((w.actions ?? []).map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
+                      />
+                      <input
+                        className="input min-w-0 flex-1 basis-40 font-mono text-body-s"
+                        aria-label={tl(lang, 'cockpit.actionUrl')}
+                        placeholder="https://…"
+                        maxLength={1000}
+                        value={act.url}
+                        onChange={(e) => setActions((w.actions ?? []).map((x, j) => (j === i ? { ...x, url: e.target.value } : x)))}
+                      />
+                      <button
+                        type="button"
+                        className="btn-icon h-8 w-8"
+                        onClick={() => setActions((w.actions ?? []).filter((_, j) => j !== i))}
+                        title={tl(lang, 'common.delete')}
+                        aria-label={tl(lang, 'common.delete')}
+                      >
+                        <Trash2 size={15} />
+                      </button>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="btn-text"
+                    onClick={() => setActions([...(w.actions ?? []), { id: newWidgetId(), label: '', url: '' }])}
+                    data-cockpit-add-action
+                  >
+                    <Plus size={16} /> {tl(lang, 'cockpit.addAction')}
+                  </button>
+                  <p className="text-caption text-faint">{tl(lang, 'cockpit.actionUrlHint')}</p>
+                </Section>
+
+                <Section title={tl(lang, 'cockpit.notifyTitle')}>
+                  <div className="flex items-center justify-between gap-3">
+                    <span className="text-body-m text-body">{tl(lang, 'cockpit.notify')}</span>
+                    <Switch label={tl(lang, 'cockpit.notify')} checked={w.notify} onChange={(notify) => patch({ notify })} />
+                  </div>
+                  <p className="text-caption text-faint">{tl(lang, 'cockpit.notifyHint')}</p>
+                </Section>
+              </>
+            )}
             <button type="submit" className="hidden" />
           </form>
 
@@ -420,16 +585,18 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
               </div>
             )}
             <span className="section-label">{tl(lang, 'cockpit.preview')}</span>
-            <WidgetCard widget={preview} vars={vars} />
+            {isLayoutWidget(preview) ? <LayoutCard widget={preview} /> : <WidgetCard widget={preview} vars={vars} />}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3">
-          <button type="button" className="btn-outlined" onClick={() => copy(shareWidget(w), 'cockpit.copied')} data-cockpit-copy-json>
+          <button type="button" className="btn-outlined" onClick={() => copy(shareWidget(item), 'cockpit.copied')} data-cockpit-copy-json>
             <Copy size={16} /> {tl(lang, 'cockpit.copyJson')}
           </button>
-          <button type="button" className="btn-outlined" onClick={() => copy(cockpitBlockMarkdown(w), 'cockpit.copiedMarkdown')} data-cockpit-copy-markdown>
-            <Code size={16} /> {tl(lang, 'cockpit.copyMarkdown')}
-          </button>
+          {w && (
+            <button type="button" className="btn-outlined" onClick={() => copy(cockpitBlockMarkdown(w), 'cockpit.copiedMarkdown')} data-cockpit-copy-markdown>
+              <Code size={16} /> {tl(lang, 'cockpit.copyMarkdown')}
+            </button>
+          )}
           <button type="button" className="btn-outlined" onClick={() => setPaste((p) => (p === null ? '' : null))} aria-expanded={paste !== null} data-cockpit-from-json-toggle>
             <ClipboardPaste size={16} /> {tl(lang, 'cockpit.fromJson')}
           </button>
@@ -438,7 +605,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
           <button type="button" className="btn-text" onClick={onClose}>
             {tl(lang, 'common.cancel')}
           </button>
-          <button type="button" className="btn-primary" onClick={save} disabled={!w.title.trim()} data-cockpit-save>
+          <button type="button" className="btn-primary" onClick={save} disabled={!canSave} data-cockpit-save>
             {tl(lang, 'common.save')}
           </button>
         </div>

@@ -4,7 +4,7 @@
  * also opens `CockpitBlockEditor` for /cockpit and for a block's settings.
  */
 import { useMemo } from 'react';
-import { blankWidget, cockpitBlockMarkdown, parseCockpitBlock, type VariableScope } from '@kladde/shared';
+import { blankWidget, cockpitBlockMarkdown, isLayoutWidget, parseCockpitBlock, type VariableScope } from '@kladde/shared';
 import { noteVars } from '../data/cockpit';
 import { vault } from '../data/vault';
 import { navigate } from '../lib/router';
@@ -40,5 +40,5 @@ export function CockpitBlockEditor({ src, doc, scope, onSave, onClose }: { src: 
   const lang = useLang();
   const vars = useNoteVars(doc, scope);
   const widget = useMemo(() => (src === null ? null : parseCockpitBlock(src) ?? blankWidget('gitlab.mrs', lang)), [src, lang]);
-  return <WidgetEditor widget={widget} vars={vars} onSave={(w) => onSave(cockpitBlockMarkdown(w))} onClose={onClose} />;
+  return <WidgetEditor widget={widget} vars={vars} onSave={(w) => !isLayoutWidget(w) && onSave(cockpitBlockMarkdown(w))} onClose={onClose} />;
 }

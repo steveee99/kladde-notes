@@ -156,7 +156,7 @@ export interface ProcessModel {
   version: number;
   /** First part of suggested branch names (`feature`, `bugfix`) */
   branchPrefix: string;
-  /** Suggested branch name: `{{prefix}}`, `{{ticket}}`, `{{slug}}` (of the run's title) */
+  /** Suggested branch name: `{{prefix}}`, `{{ticket}}`, `{{slug}}` (of the run's title), `{{target}}` / `{{targetBranch}}` */
   branchPattern: string;
   start: string;
   stages: ProcessStage[];
@@ -691,10 +691,11 @@ export function branchSlug(title: string, max = 40): string {
 }
 
 /** The branch name the model suggests for a run */
-export function suggestBranch(model: Pick<ProcessModel, 'branchPrefix' | 'branchPattern'>, run: { ticket: string; title: string }): string {
+export function suggestBranch(model: Pick<ProcessModel, 'branchPrefix' | 'branchPattern'>, run: { ticket: string; title: string; target?: string }): string {
   const name = (model.branchPattern || DEFAULT_BRANCH_PATTERN)
     .replace(/\{\{\s*prefix\s*\}\}/g, model.branchPrefix)
     .replace(/\{\{\s*ticket\s*\}\}/g, run.ticket.trim())
+    .replace(/\{\{\s*(?:target|targetBranch|target_branch)\s*\}\}/g, (run.target ?? '').trim())
     .replace(/\{\{\s*slug\s*\}\}/g, branchSlug(run.title));
   // An empty part leaves "feature/-titel" or "feature/ABC-1-": tidy the joints
   return cleanBranch(

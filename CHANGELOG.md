@@ -4,6 +4,13 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: Cockpit dashboards now follow the device width setting (`narrow`, `normal`, `wide`, `fluid`).
+- New: Cockpit widgets show quick actions (e.g. "Compare" and "Create merge request" on GitLab Compare widgets, "Merge requests in GitLab" on MR lists, and "Open in Jira" on JQL widgets) plus optional custom action links with `{{var:…}}`, `{{this.…}}` and `{{me}}` placeholders.
+- New: Cockpit dashboards support heading and divider widgets for visual grouping and separation.
+- New: Pasting a dashboard or widgets from JSON lets you choose a group space in addition to your own space.
+- New: Process branch patterns now support `{{target}}` / `{{targetBranch}}` for the run's target branch.
+- New: Local dev mode (`npm run dev`) starts an in-memory GitLab and Jira simulator with one-click connection buttons in Cockpit connections for local testing.
+
 ## [2.33.0] – 2026-11-29
 
 - Changed: Design polish on Home. The page actions stand on the line of the date's summary, and "Capture" is the page's one filled button (Ctrl/⌘+Shift+E, also a pencil in the top bar on every page) instead of a floating button over the content on the desktop. A "This week" strip shows the seven days with dots where tasks are due and the next ones below; a day opens its daily note. Projects are cards with a progress bar from their ticked tasks, and with no project yet the page says how to make one.
