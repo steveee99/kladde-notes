@@ -8,6 +8,8 @@ All user-visible changes to Kladde.
 - New: Jenkins build widgets now include build `parameters` (shown as pills in a column/list) and robust links to jobs, folders, builds and triggering users.
 - New: Cockpit widget actions now allow choosing icon, label text and placement (`footer` or compact icon button in the widget `header` title bar) for both built-in and custom actions.
 - New: Cockpit TV view ("Fernseher-Ansicht" / "TV mode") accessible from the dashboard three-dots menu, fitting the entire dashboard to viewport width and height with no scrollbars, app menu or header.
+- Changed: The widget editor uses the whole width on the desktop: the type (source, heading or divider) is a dropdown with descriptions instead of a tall card grid, and the settings sit in two columns (three on wide screens) next to the preview, so most widgets fit without scrolling.
+- Fixed: In the process graph long stage titles wrap onto two lines instead of being cut off, labels of ways have a halo so they stay readable where they cross a line, the columns make room for the labels and the labels of ways back no longer overlap or get cut off at the bottom; the full text shows on hover.
 - Fixed: Jenkins build parameters whose names look secret (e.g. `DB_PASSWORD`, `DEPLOY_TOKEN`, `PRIVATE_KEY`) are now masked even when Jenkins sends them as plain string parameters.
 
 ## [2.35.0] – 2026-12-01
