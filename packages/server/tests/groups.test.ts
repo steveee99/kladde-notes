@@ -10,6 +10,7 @@ import type { GroupDetails, GroupInfo } from '@kladde/shared';
 import { apiRouter, LiveUpdates } from '../src/api';
 import { DataCipher } from '../src/crypto';
 import { openDatabase } from '../src/db';
+import { AvatarStore, isSafeSvg } from '../src/AvatarStore';
 import { FileStore } from '../src/FileStore';
 import { GroupError, GroupStore } from '../src/GroupStore';
 import { NoteChangeEvent, NoteStore } from '../src/NoteStore';
@@ -203,8 +204,11 @@ describe('groups API (#58)', () => {
 
   beforeAll(async () => {
     const app = express();
-    app.use('/api', (req, res, next) => (req.path === '/sync' || req.path === '/files' ? next() : express.json({ limit: '256kb' })(req, res, next)));
-    app.use('/api', apiRouter(users, notes, files, new LiveUpdates(), { groups: ctx.groups }));
+    app.use('/api', (req, res, next) => (req.path === '/sync' || req.path === '/files' || /^\/groups\/[^/]+\/logo$/.test(req.path) ? next() : express.json({ limit: '256kb' })(req, res, next)));
+    const avatarDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kladde-group-logo-'));
+    tmpDirs.push(avatarDir);
+    const avatars = new AvatarStore(ctx.db, new DataCipher(crypto.randomBytes(32)), avatarDir);
+    app.use('/api', apiRouter(users, notes, files, new LiveUpdates(), { groups: ctx.groups, avatars }));
     server = app.listen(0);
     await new Promise((r) => server.once('listening', r));
     base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -246,5 +250,52 @@ describe('groups API (#58)', () => {
     expect(files.exists(kept.id)).toBe(true);
     expect(await (await call(benCookie, '/groups')).json()).toEqual([]);
     expect((await call(benCookie, `/groups/${group.id}`)).status).toBe(404);
+  });
+
+  it('owners give a group a logo (PNG or a checked SVG) that every member sees', async () => {
+    const group = (await (await call(annaCookie, '/groups', 'POST', { name: 'Logo' })).json()) as GroupInfo;
+    await call(annaCookie, `/groups/${group.id}/members`, 'PUT', { username: 'ben', role: 'editor' });
+    const upload = (cookie: string, type: string, body: Buffer | string) => fetch(`${base}/api/groups/${group.id}/logo`, { method: 'POST', headers: { Cookie: cookie, 'Content-Type': type }, body });
+    const svg = '<?xml version="1.0"?>\n<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10" fill="#36c"/></svg>';
+
+    expect((await upload(benCookie, 'image/svg+xml', svg)).status).toBe(403);
+    expect((await upload(annaCookie, 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')).status).toBe(400);
+    expect((await upload(annaCookie, 'image/svg+xml', '<svg xmlns="http://www.w3.org/2000/svg"><image href="https://evil.example/x.png"/></svg>')).status).toBe(400);
+    expect((await upload(annaCookie, 'text/html', '<html></html>')).status).toBe(400);
+
+    const ok = await upload(annaCookie, 'image/svg+xml', svg);
+    expect(ok.status).toBe(200);
+    const details = (await ok.json()) as GroupDetails;
+    expect(details.logoUrl).toMatch(/^\/api\/avatars\/[A-Za-z0-9_-]{22}$/);
+    const listed = (await (await call(benCookie, '/groups')).json()) as GroupInfo[];
+    expect(listed.find((g) => g.id === group.id)?.logoUrl).toBe(details.logoUrl);
+    expect(notes.pull(ben.id, 0).groups.find((g) => g.id === group.id)?.logoUrl).toBe(details.logoUrl);
+
+    const served = await fetch(`${base}${details.logoUrl}`);
+    expect(served.headers.get('content-type')).toBe('image/svg+xml');
+    expect(served.headers.get('content-security-policy')).toContain('sandbox');
+    expect(await served.text()).toBe(svg);
+
+    const png = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 0x49, 0x48, 0x44, 0x52]);
+    const replaced = (await (await upload(annaCookie, 'image/png', png)).json()) as GroupDetails;
+    expect(replaced.logoUrl).not.toBe(details.logoUrl);
+    expect((await fetch(`${base}${details.logoUrl}`)).status).toBe(404);
+
+    expect((await call(benCookie, `/groups/${group.id}/logo`, 'DELETE')).status).toBe(403);
+    const removed = (await (await call(annaCookie, `/groups/${group.id}/logo`, 'DELETE')).json()) as GroupDetails;
+    expect(removed.logoUrl).toBeUndefined();
+  });
+
+  it('only lets plain SVG drawings through', () => {
+    const ok = (s: string) => isSafeSvg(Buffer.from(s));
+    expect(ok('<svg xmlns="http://www.w3.org/2000/svg"><path d="M0 0h1v1z" fill="url(#g)"/></svg>')).toBe(true);
+    expect(ok('<!-- logo --><svg><use href="#a"/></svg>')).toBe(true);
+    expect(ok('<svg onload="alert(1)"></svg>')).toBe(false);
+    expect(ok('<svg><a href="javascript:alert(1)">x</a></svg>')).toBe(false);
+    expect(ok('<svg><foreignObject><div/></foreignObject></svg>')).toBe(false);
+    expect(ok('<svg><style>@import "https://x";</style></svg>')).toBe(false);
+    expect(ok('<svg><rect style="fill:url(https://x)"/></svg>')).toBe(false);
+    expect(ok('<!DOCTYPE svg [<!ENTITY x "y">]><svg>&x;</svg>')).toBe(false);
+    expect(ok('<html><svg></svg></html>')).toBe(false);
   });
 });

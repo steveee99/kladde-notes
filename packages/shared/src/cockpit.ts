@@ -111,19 +111,26 @@ export interface CockpitFilter {
   value: string;
 }
 
-export type CockpitTone = 'amber' | 'red' | 'green' | 'accent' | 'violet';
-export const COCKPIT_TONES: CockpitTone[] = ['amber', 'red', 'green', 'accent', 'violet'];
+export type CockpitTone = 'amber' | 'orange' | 'red' | 'pink' | 'violet' | 'blue' | 'teal' | 'green' | 'accent';
+export const COCKPIT_TONES: CockpitTone[] = ['amber', 'orange', 'red', 'pink', 'violet', 'blue', 'teal', 'green', 'accent'];
+
+/** A color of the user's own: `#rrggbb` only, so it can go into a style attribute as it is */
+export const isCockpitColor = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v);
 
 export interface CockpitHighlight {
   when: CockpitFilter;
   tone: CockpitTone;
+  /** An own color (`#rrggbb`) instead of the tone */
+  color?: string;
+  /** Tints the whole row (a soft background in the color) instead of only marking its edge */
+  fill?: boolean;
 }
 
 /** Text and color of a count tile: the first state whose condition the count meets */
 export type CockpitStateOp = 'eq' | 'ne' | 'gt' | 'ge' | 'lt' | 'le';
 export const COCKPIT_STATE_OPS: CockpitStateOp[] = ['eq', 'ne', 'gt', 'ge', 'lt', 'le'];
 export type CockpitStateTone = CockpitTone | 'neutral';
-export const COCKPIT_STATE_TONES: CockpitStateTone[] = ['green', 'amber', 'red', 'accent', 'violet', 'neutral'];
+export const COCKPIT_STATE_TONES: CockpitStateTone[] = ['green', 'amber', 'orange', 'red', 'pink', 'violet', 'blue', 'teal', 'accent', 'neutral'];
 export type CockpitStateIcon = 'check' | 'warning' | 'error' | 'clock' | 'info' | 'none';
 export const COCKPIT_STATE_ICONS: CockpitStateIcon[] = ['check', 'warning', 'error', 'clock', 'info', 'none'];
 
@@ -187,7 +194,7 @@ export interface CockpitWidget {
   actions?: CockpitWidgetAction[];
   /** Suppresses the automatic source actions (Compare, Create MR, Open in GitLab/Jira, …) */
   hideBuiltInActions?: boolean;
-  /** Where automatic source actions appear on the widget (`footer` by default, or compact `header` icon buttons) */
+  /** Where automatic source actions appear on the widget (compact `header` icon buttons by default, or the `footer`) */
   builtInActionsPosition?: CockpitActionPosition;
   /** Internal widget schema version (e.g. 2 after migrating `gitlab.jobs` to explicit failed filter) */
   v?: number;
@@ -737,7 +744,13 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     .map((h): CockpitHighlight | null => {
       const o = obj(h);
       const when = normalizeFilter(kind, o?.when, extra);
-      return when ? { when, tone: COCKPIT_TONES.includes(o!.tone as CockpitTone) ? (o!.tone as CockpitTone) : 'amber' } : null;
+      if (!when) return null;
+      return {
+        when,
+        tone: COCKPIT_TONES.includes(o!.tone as CockpitTone) ? (o!.tone as CockpitTone) : 'amber',
+        ...(isCockpitColor(o!.color) ? { color: o!.color.toLowerCase() } : {}),
+        ...(o!.fill === true ? { fill: true } : {}),
+      };
     })
     .filter((h): h is CockpitHighlight => !!h)
     .slice(0, MAX_FILTERS);
@@ -772,7 +785,8 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     width: columnsOf(w.width, 1),
     ...(actions.length ? { actions } : {}),
     ...(w.hideBuiltInActions === true ? { hideBuiltInActions: true } : {}),
-    ...(w.builtInActionsPosition === 'header' ? { builtInActionsPosition: 'header' as const } : {}),
+    // The header is the default since 1.x; only the footer is written out
+    ...(w.builtInActionsPosition === 'footer' ? { builtInActionsPosition: 'footer' as const } : {}),
     ...(kind === 'gitlab.jobs' ? { v: 2 } : Number.isFinite(rawV) && rawV >= 2 ? { v: rawV } : {}),
   };
 }
@@ -947,7 +961,7 @@ export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef
     ...(Array.isArray(y.filters) ? { filters: y.filters } : {}),
     ...(Array.isArray(y.actions) ? { actions: y.actions } : {}),
     ...(y.hideBuiltInActions === 'true' ? { hideBuiltInActions: true } : {}),
-    ...(yamlText(y.builtInActionsPosition) === 'header' ? { builtInActionsPosition: 'header' } : {}),
+    ...(yamlText(y.builtInActionsPosition) === 'footer' ? { builtInActionsPosition: 'footer' } : {}),
     ...(y.v !== undefined ? { v: Number(yamlText(y.v)) } : {}),
     ...(sortText ? { sort: { field: sortText.replace(/^[-+]/, ''), dir: sortText.startsWith('-') ? 'desc' : 'asc' } } : {}),
   }, extra);
@@ -1383,6 +1397,12 @@ export function stateOf(count: number, states: readonly CockpitState[]): Cockpit
 
 /** A state's label with `{{count}}` filled in; empty when the tile should show the number */
 export const stateLabel = (st: CockpitState, count: number): string => st.label.replace(/\{\{\s*count\s*\}\}/g, String(count));
+
+/** The first highlight rule a row meets */
+export function highlightRuleOf(row: CockpitRow, w: Pick<CockpitWidget, 'highlight'>, now = Date.now()): CockpitHighlight | null {
+  for (const h of w.highlight) if (matchFilter(row, h.when, now)) return h;
+  return null;
+}
 
 /** The tone of the first highlight rule a row meets */
 export function highlightOf(row: CockpitRow, w: Pick<CockpitWidget, 'highlight'>, now = Date.now()): CockpitTone | null {

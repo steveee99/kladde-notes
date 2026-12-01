@@ -129,7 +129,7 @@ async function main(): Promise<void> {
   const TRUST_PROXY = !standalone && (env.TRUST_PROXY === '1' || env.TRUST_PROXY === 'true');
   const clientDist = path.resolve(baseDir, '..', '..', 'client', 'dist');
 
-  // Local GitLab + Jira simulator in dev mode (or COCKPIT_SIMULATOR=1), never in production or E2E tests
+  // Local GitLab + Jira + Jenkins simulator in dev mode (or COCKPIT_SIMULATOR=1), never in production or E2E tests
   const useSimulator = env.COCKPIT_SIMULATOR === '1' || (!isProduction && env.NODE_ENV !== 'test' && env.COCKPIT_SIMULATOR !== '0');
   const simPort = Number(env.COCKPIT_SIMULATOR_PORT ?? 3099);
   let cockpitSimulator: CockpitSimulator | undefined;
@@ -181,7 +181,7 @@ async function main(): Promise<void> {
   const localUrl = `http://${host ?? 'localhost'}:${port}`;
   console.log(`📝 Kladde ${APP_VERSION} läuft auf ${localUrl}${standalone ? ` (Standalone · Daten: ${DATA_DIR})` : ''}`);
   if (cockpitSimulator) {
-    console.log(`🧪 Cockpit-Simulator (Dev): GitLab ${cockpitSimulator.gitlabUrl} (${cockpitSimulator.credentials.gitlabToken}) · Jira ${cockpitSimulator.jiraUrl} (${cockpitSimulator.credentials.jiraToken})`);
+    console.log(`🧪 Cockpit-Simulator (Dev): GitLab ${cockpitSimulator.gitlabUrl} (${cockpitSimulator.credentials.gitlabToken}) · Jira ${cockpitSimulator.jiraUrl} (${cockpitSimulator.credentials.jiraToken}) · Jenkins ${cockpitSimulator.jenkinsUrl} (${cockpitSimulator.credentials.jenkinsUser} / ${cockpitSimulator.credentials.jenkinsToken})`);
   }
 
   // Daily full backup (#65) as set in the admin area (default from BACKUP_KEEP): checked hourly, taken when the last one is a day old

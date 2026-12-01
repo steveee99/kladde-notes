@@ -134,7 +134,7 @@ describe('cockpit model', () => {
     expect(stateLabel(stateOf(4, w.states)!, 4)).toBe('4 fehlen');
     expect(stateOf(-1, w.states)).toBeNull();
     expect(stateOf(5, [{ op: 'ge', value: 5, label: '', icon: 'none', tone: 'neutral' }])?.op).toBe('ge');
-    expect(normalizeWidget({ source: { kind: 'gitlab.mrs' }, states: [{ op: 'le', value: '2', tone: 'pink', icon: 'skull' }] })!.states).toEqual([{ op: 'le', value: 2, label: '', icon: 'none', tone: 'neutral' }]);
+    expect(normalizeWidget({ source: { kind: 'gitlab.mrs' }, states: [{ op: 'le', value: '2', tone: 'chartreuse', icon: 'skull' }] })!.states).toEqual([{ op: 'le', value: 2, label: '', icon: 'none', tone: 'neutral' }]);
   });
 
   it('keeps the columns of a dashboard and the widths of its widgets in bounds', () => {
@@ -181,6 +181,16 @@ describe('cockpit model', () => {
     expect(matchFilter(rows[0], { field: 'ref', op: 'matches', value: nested }, NOW)).toBe(false);
     expect(highlightOf(rows[0], { highlight: [{ when: { field: 'ref', op: 'eq', value: 'main' }, tone: 'red' }] }, NOW)).toBe('red');
     expect(highlightOf(rows[1], { highlight: [{ when: { field: 'ref', op: 'eq', value: 'main' }, tone: 'red' }] }, NOW)).toBeNull();
+    // Own colors and whole-row tints survive normalizing; anything but #rrggbb is dropped
+    const tinted = normalizeWidget({
+      source: { kind: 'gitlab.jobs', params: {} },
+      highlight: [
+        { when: { field: 'ref', op: 'eq', value: 'main' }, tone: 'blue', color: '#FF8800', fill: true },
+        { when: { field: 'ref', op: 'eq', value: 'dev' }, tone: 'orange', color: 'red;background:url(x)' },
+      ],
+    })!;
+    expect(tinted.highlight[0]).toMatchObject({ tone: 'blue', color: '#ff8800', fill: true });
+    expect(tinted.highlight[1]).toEqual({ when: { field: 'ref', op: 'eq', value: 'dev' }, tone: 'orange' });
   });
 
   it('reads time spans', () => {
@@ -287,14 +297,16 @@ describe('cockpit model', () => {
         { id: 'docs', label: 'Docs', url: 'https://docs.example.com', icon: 'invalid-icon', position: 'footer' },
       ],
     })!;
-    expect(w.builtInActionsPosition).toBe('header');
+    // The header is the default and stays implicit; only the footer is written out
+    expect(w.builtInActionsPosition).toBeUndefined();
+    expect(normalizeWidget({ source: { kind: 'jenkins.builds', params: {} }, builtInActionsPosition: 'footer' })!.builtInActionsPosition).toBe('footer');
     expect(w.fields).toContain('parameters');
     expect(w.actions).toEqual([
       { id: 'logs', label: 'Logs', url: 'https://logs.example.com', icon: 'code', position: 'header' },
       { id: 'docs', label: 'Docs', url: 'https://docs.example.com' },
     ]);
     const round = parseCockpitBlock(cockpitBlockMarkdown(w).slice('```cockpit\n'.length, -'\n```'.length))!;
-    expect(round.builtInActionsPosition).toBe('header');
+    expect(round.builtInActionsPosition).toBeUndefined();
     expect(round.actions).toEqual(w.actions);
 
     const jobActions = builtInWidgetActions(w, {}, { jenkinsUrl: 'https://jenkins.example.com/' });

@@ -61,7 +61,7 @@ export interface CockpitServiceOptions {
   jenkinsAllowPrivate?: boolean;
   /** Active plugin data sources (`PluginHost`) */
   pluginSources?: PluginCockpitHost;
-  /** Local dev-only GitLab/Jira simulator */
+  /** Local dev-only GitLab/Jira/Jenkins simulator */
   simulator?: CockpitSimulator;
 }
 
@@ -181,8 +181,13 @@ export class CockpitService {
     }
   }
 
+  private isSimulatorJenkins(url: string): boolean {
+    const sim = this.opts.simulator?.jenkinsUrl;
+    return !!sim && (url === sim || url.startsWith(`${sim}/`));
+  }
+
   jenkinsTransportFor(url: string): HttpTransport {
-    return this.isDefaultJenkinsUrl(url) ? this.jenkinsPrivateTransport : this.jenkinsPublicTransport;
+    return this.isDefaultJenkinsUrl(url) || this.isSimulatorJenkins(url) ? this.jenkinsPrivateTransport : this.jenkinsPublicTransport;
   }
 
   sourceDefsFor(userId: string): CockpitSourceDef[] {
@@ -285,7 +290,7 @@ export class CockpitService {
     const rawName = hasName ? String(input.name ?? '').trim().slice(0, 80) : undefined;
     const rawUrl = String(input.url ?? '').trim() || this.jenkinsDefaultUrl;
     if (!rawUrl) throw new CockpitError('invalid', 'url');
-    const allowPrivate = !!this.opts.jenkinsAllowPrivate || this.isDefaultJenkinsUrl(rawUrl);
+    const allowPrivate = !!this.opts.jenkinsAllowPrivate || this.isDefaultJenkinsUrl(rawUrl) || this.isSimulatorJenkins(rawUrl);
     const url = normalizeJenkinsUrl(rawUrl, allowPrivate);
     const username = String(input.username ?? '').trim().slice(0, 120);
     if (!username || /[\r\n:]/.test(username)) throw new CockpitError('invalid', 'username');

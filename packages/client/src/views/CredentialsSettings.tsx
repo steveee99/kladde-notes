@@ -602,6 +602,7 @@ export function SimulatorCredentialCard() {
 
   const connectGitlab = () => saveGitlabCredential(sim.gitlabInstanceId, sim.gitlabToken);
   const connectAtlassian = () => saveAtlassianCredential({ kind: sim.jiraKind, url: sim.jiraUrl, email: sim.jiraEmail, token: sim.jiraToken, useConfluence: false });
+  const connectJenkins = () => saveJenkinsCredential({ name: 'Simulator', url: sim.jenkinsUrl, username: sim.jenkinsUser, token: sim.jenkinsToken });
 
   return (
     <section className="card space-y-2.5 border-acc-line bg-acc-bg/40 p-4" aria-labelledby="credentials-simulator" data-cockpit-simulator>
@@ -619,9 +620,10 @@ export function SimulatorCredentialCard() {
           className="btn-tonal"
           disabled={!!busy}
           onClick={() =>
-            void act('both', async () => {
+            void act('all', async () => {
               await connectGitlab();
               await connectAtlassian();
+              await connectJenkins();
             }, tl(lang, 'cockpit.conn.saved'))
           }
           data-cockpit-sim-both
@@ -633,6 +635,9 @@ export function SimulatorCredentialCard() {
         </button>
         <button type="button" className="btn-outlined" disabled={!!busy} onClick={() => void act('jira', connectAtlassian, tl(lang, 'cockpit.conn.saved'))}>
           {tl(lang, 'cockpit.sim.connectJira')}
+        </button>
+        <button type="button" className="btn-outlined" disabled={!!busy} onClick={() => void act('jenkins', connectJenkins, tl(lang, 'cockpit.conn.saved'))} data-cockpit-sim-jenkins>
+          {tl(lang, 'cockpit.sim.connectJenkins')}
         </button>
         {message && <span className="text-body-s text-green">{message}</span>}
         {error && (

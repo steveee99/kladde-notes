@@ -52,6 +52,10 @@ describe('cockpit dev simulator', () => {
     });
     expect(jira.accountName).toBe('Anna Berg');
 
+    await expect(service.connectJenkins(userId, { url: sim.credentials.jenkinsUrl, username: 'anna', token: 'wrong-token' })).rejects.toMatchObject({ problem: 'no_access' });
+    const jenkins = await service.connectJenkins(userId, { url: sim.credentials.jenkinsUrl, username: sim.credentials.jenkinsUser, token: sim.credentials.jenkinsToken });
+    expect(jenkins.displayName).toBe('Anna Berg');
+
     const sources = [
       blankWidget('gitlab.mrs'),
       blankWidget('gitlab.jobs'),
@@ -60,11 +64,28 @@ describe('cockpit dev simulator', () => {
       blankWidget('gitlab.groups'),
       { ...blankWidget('gitlab.branches'), source: { kind: 'gitlab.branches' as const, params: { project: 'team/api' } } },
       blankWidget('jira.issues'),
+      blankWidget('jenkins.builds'),
+      { ...blankWidget('jenkins.builds'), source: { kind: 'jenkins.builds' as const, params: { view: 'Release', latestOnly: true } } },
+      { ...blankWidget('jenkins.builds'), source: { kind: 'jenkins.builds' as const, params: { folder: 'team/api' } } },
+      { ...blankWidget('jenkins.builds'), source: { kind: 'jenkins.builds' as const, params: { job: 'infra/deploy-staging' } } },
     ];
     for (const w of sources) {
       const res: CockpitResult = await service.run(userId, w, {}, true);
       expect('rows' in res && res.rows.length).toBeGreaterThan(0);
     }
+  });
+
+  it('serves Jenkins builds with masked secrets, running builds and views', async () => {
+    await service.connectJenkins(userId, { url: sim.credentials.jenkinsUrl, username: sim.credentials.jenkinsUser, token: sim.credentials.jenkinsToken });
+    const all = await service.run(userId, blankWidget('jenkins.builds'), {}, true);
+    if (!('rows' in all)) throw new Error('no rows');
+    const statuses = new Set(all.rows.map((r) => r.values.status));
+    expect(statuses).toEqual(new Set(['running', 'success', 'failed', 'unstable', 'aborted']));
+    expect(JSON.stringify(all.rows)).not.toContain('sim-secret');
+    const view = await service.run(userId, { ...blankWidget('jenkins.builds'), source: { kind: 'jenkins.builds' as const, params: { view: 'Nightly', latestOnly: true } } }, {}, true);
+    expect('rows' in view && view.rows.map((r) => r.values.job).sort()).toEqual(['infra/nightly-backup', 'team/web/e2e-nightly']);
+    const page = await fetch(`${sim.jenkinsUrl}/job/team/job/api/job/main/481/`);
+    expect(page.status).toBe(200);
   });
 
   it('allows creating a simulated merge request via the HTML form', async () => {

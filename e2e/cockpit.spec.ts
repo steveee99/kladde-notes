@@ -224,7 +224,9 @@ test('vertical heatmap renders last runs as status bars and table cells link pro
   await page.getByRole('button', { name: 'Dashboard actions' }).click();
   await page.locator('[data-cockpit-tv-toggle]').click();
   await expect(page.locator('[data-cockpit-tv]')).toBeVisible();
-  await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toHaveCount(0);
+  // Only a slim title bar with the dashboard's name and the exit button remains
+  await expect(page.locator('[data-cockpit-tv-bar]').getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
+  await expect(page.locator('[data-cockpit-add]')).toHaveCount(0);
   const fits = await page.evaluate(() => ({
     noScrollX: document.documentElement.scrollWidth <= window.innerWidth,
     noScrollY: document.documentElement.scrollHeight <= window.innerHeight,

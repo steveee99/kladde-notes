@@ -128,6 +128,7 @@ import { MilestoneTickets, TicketBacklinks, TicketPanel } from './TicketPanel';
 import { milestoneOfNote, ticketOfNote, ticketsDocumentedIn, type TicketInfo } from '../data/tickets';
 import { Graph, GraphLegend } from './Graph';
 import { Avatar } from './Avatar';
+import { GroupIcon } from './GroupIcon';
 import { MoveToGroupSheet, groupPath, groupRoleLabel } from './Groups';
 import { PresenceBar, useAnnouncePresence } from './PresenceBar';
 import { folderDisplayName, t, useLang, type I18nKey, type Lang } from '../lib/i18n';
@@ -1635,7 +1636,7 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
               <span className="truncate px-1 text-acc-hi">{isProjectHome ? name : title || displayName}</span>
               {note.access !== 'owner' && (
                 <span className="chip ml-1 shrink-0" data-note-owner-chip>
-                  {noteGroup ? <Users size={14} /> : <Avatar name={note.owner ?? ''} avatarUrl={note.ownerAvatar} size="xs" />} {note.owner} · {accessLabel}
+                  {noteGroup ? <GroupIcon group={noteGroup} size={14} /> : <Avatar name={note.owner ?? ''} avatarUrl={note.ownerAvatar} size="xs" />} {note.owner} · {accessLabel}
                 </span>
               )}
             </nav>
@@ -1744,7 +1745,7 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
 
           {note.access !== 'owner' && (
             <div className="no-print mb-2 inline-flex max-w-full items-center gap-1.5 chip md:hidden anim-fade-in">
-              {noteGroup ? <Users size={14} /> : <Avatar name={note.owner ?? ''} avatarUrl={note.ownerAvatar} size="xs" />}{' '}
+              {noteGroup ? <GroupIcon group={noteGroup} size={14} /> : <Avatar name={note.owner ?? ''} avatarUrl={note.ownerAvatar} size="xs" />}{' '}
               <span className="truncate">
                 {note.owner} · {accessLabel}
               </span>

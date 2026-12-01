@@ -5,7 +5,42 @@ import path from 'path';
 import { DataCipher } from './crypto.js';
 
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
+/** SVG logos stay small: they are text and are checked as a whole */
+export const MAX_SVG_BYTES = 512 * 1024;
 const ALLOWED_AVATAR_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
+const SVG_MIME = 'image/svg+xml';
+
+/** An SVG document: after an optional BOM, XML declaration, doctype and comments the root is `<svg` */
+function looksLikeSvg(data: Buffer): boolean {
+  const head = data.subarray(0, 4096).toString('utf8').replace(/^\uFEFF/, '');
+  let rest = head.trimStart();
+  for (let i = 0; i < 20; i++) {
+    if (rest.startsWith('<?xml')) rest = rest.slice(rest.indexOf('?>') + 2).trimStart();
+    else if (rest.startsWith('<!--')) rest = rest.slice(rest.indexOf('-->') + 3).trimStart();
+    else if (/^<!doctype/i.test(rest)) rest = rest.slice(rest.indexOf('>') + 1).trimStart();
+    else break;
+  }
+  return /^<svg[\s>]/i.test(rest);
+}
+
+/**
+ * SVG logos must be plain drawings: no scripts, event handlers, foreign HTML, entities or references to anything outside
+ * the file (only `#fragment` links and `data:image/…` pictures). The file is also served with a sandboxing CSP.
+ */
+export function isSafeSvg(data: Buffer): boolean {
+  // A request body may be a string or an array instead of the raw bytes
+  if (typeof data === 'string' || Array.isArray(data) || !Buffer.isBuffer(data)) return false;
+  if (data.length > MAX_SVG_BYTES || !looksLikeSvg(data)) return false;
+  const text = data.toString('utf8');
+  if (/<\s*(script|foreignObject|iframe|embed|object|audio|video|animate|set|handler|listener)\b/i.test(text)) return false;
+  if (/\son[a-z]+\s*=/i.test(text)) return false;
+  if (/<!ENTITY/i.test(text)) return false;
+  if (/javascript:|vbscript:|data:(?!image\/(png|jpe?g|gif|webp))/i.test(text)) return false;
+  // Links and styles may only point into the file itself
+  for (const m of text.matchAll(/(?:href|src)\s*=\s*["']([^"']*)["']/gi)) if (!m[1].startsWith('#') && !/^data:image\/(png|jpe?g|gif|webp);/i.test(m[1])) return false;
+  if (/url\(\s*["']?(?!#)/i.test(text) || /@import/i.test(text)) return false;
+  return true;
+}
 
 /** Detects one of the allowed avatar image formats by its magic bytes, or null */
 export function sniffAvatarMime(data: Buffer): string | null {
@@ -42,19 +77,21 @@ export class AvatarStore {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
   }
 
-  save(userId: string, rawMime: string, data: Buffer): { id: string; url: string; mime: string } {
+  /** Saves a picture for a user or a group; `allowSvg` lets group logos be checked SVG drawings */
+  save(userId: string, rawMime: string, data: Buffer, opts: { allowSvg?: boolean } = {}): { id: string; url: string; mime: string } {
     const mime = rawMime.split(';')[0].trim().toLowerCase();
-    if (!ALLOWED_AVATAR_MIMES.has(mime)) {
-      throw new Error('Nur PNG-, JPEG-, WebP-, GIF- oder AVIF-Bilder sind erlaubt.');
+    const svg = !!opts.allowSvg && mime === SVG_MIME;
+    if (!ALLOWED_AVATAR_MIMES.has(mime) && !svg) {
+      throw new Error(opts.allowSvg ? 'Nur PNG-, JPEG-, SVG-, WebP-, GIF- oder AVIF-Bilder sind erlaubt.' : 'Nur PNG-, JPEG-, WebP-, GIF- oder AVIF-Bilder sind erlaubt.');
     }
-    if (!Buffer.isBuffer(data) || data.length === 0) {
+    if (typeof data === 'string' || Array.isArray(data) || !Buffer.isBuffer(data) || data.length === 0) {
       throw new Error('Bilddatei ist leer.');
     }
-    if (data.length > MAX_AVATAR_BYTES) {
-      throw new Error('Das Profilbild ist zu groß (max. 5 MB).');
+    if (data.length > (svg ? MAX_SVG_BYTES : MAX_AVATAR_BYTES)) {
+      throw new Error(svg ? 'Das SVG ist zu groß (max. 512 KB).' : 'Das Bild ist zu groß (max. 5 MB).');
     }
-    if (!matchesImageMagic(mime, data)) {
-      throw new Error('Ungültige oder beschädigte Bilddatei.');
+    if (svg ? !isSafeSvg(data) : !matchesImageMagic(mime, data)) {
+      throw new Error(svg ? 'Dieses SVG enthält Skripte, Verweise nach außen oder ist ungültig.' : 'Ungültige oder beschädigte Bilddatei.');
     }
 
     const prev = this.db.prepare('SELECT avatar_id FROM users WHERE id = ?').get(userId) as { avatar_id: string | null } | undefined;

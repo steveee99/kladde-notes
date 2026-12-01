@@ -3,7 +3,7 @@ import { CalendarDays, CalendarRange, FilePlus2, LayoutTemplate, Maximize2, Mini
 import { Editor } from '../editor/Editor';
 import { editorHost } from '../editor/host';
 import type { TemplateToken } from '../editor/variables';
-import { customTypeOf, findNoteType, setCustomType, INBOX_FOLDER, PERIODIC_PLACEHOLDERS, Template, TEMPLATE_PLACEHOLDERS, variablePlaceholder, type PeriodKind } from '@kladde/shared';
+import { customTypeOf, findNoteType, setCustomType, INBOX_FOLDER, noteLocationValue, parseNoteLocation, PERIODIC_PLACEHOLDERS, Template, TEMPLATE_PLACEHOLDERS, variablePlaceholder, type PeriodKind } from '@kladde/shared';
 import { useVariables } from '../data/variables';
 import { useVault, vault } from '../data/vault';
 import { folderDisplayName, tl, useLang, type I18nKey } from '../lib/i18n';
@@ -99,7 +99,9 @@ export function TemplatesView() {
                 </span>
                 <div className="min-w-0 flex-1">
                   <div className="truncate font-medium">{t.label}</div>
-                  <div className="truncate text-xs text-on-surface-variant">{folderDisplayName(t.folder, lang)}</div>
+                  <div className="truncate text-xs text-on-surface-variant">
+                    {t.group && vault.group(t.group) ? `${vault.group(t.group)!.name}${t.folder ? ` / ${t.folder}` : ''}` : folderDisplayName(t.folder, lang)}
+                  </div>
                 </div>
                 <button className="btn-icon h-8 w-8 shrink-0" disabled={readOnly} title={tl(lang, 'common.edit')} onClick={() => setEditing(t)}>
                   <Pencil size={15} />
@@ -142,6 +144,8 @@ function TemplateEditor({ template, isNew, daily: dailyOnly, period, onDone }: {
   const lang = useLang();
   const [label, setLabel] = useState(template.label);
   const [folder, setFolder] = useState(template.folder);
+  /** The group new notes from this template belong to (none: the own space) */
+  const [group, setGroup] = useState(template.group && vault.group(template.group) ? template.group : undefined);
   const [content, setContentState] = useState(template.content);
   /** The text as typed: the editor reports it with a short delay, saving flushes it first */
   const contentRef = useRef(template.content);
@@ -152,14 +156,21 @@ function TemplateEditor({ template, isNew, daily: dailyOnly, period, onDone }: {
   };
   const [large, setLarge] = useState(false);
   const editorId = useId();
-  const folders = [...new Set([folder, ...vault.folders(), ''])];
-
+  const folders = [...new Set([...(group ? [] : [folder]), ...vault.folders(), ''])];
+  /** Groups the user may write in: their folders are destinations too */
+  const groups = vault.groups.filter((g) => g.role === 'owner' || g.role === 'editor');
+  const locations = [
+    ...folders.map((f) => ({ value: noteLocationValue({ folder: f }), label: folderDisplayName(f, lang) })),
+    ...groups.flatMap((g) =>
+      [...new Set(['', ...(group === g.id ? [folder] : []), ...vault.groupFolders(g.id)])].map((f) => ({ value: noteLocationValue({ group: g.id, folder: f }), label: `${g.name}${f ? ` / ${f}` : ''}` }))
+    ),
+  ];
   // Variables of the folder the notes go to; the placeholder stays in the new note, so it follows the variable
-  const scope = useVariables({ space: 'own', folder: period ? (period === 'week' ? vault.features().weekly.folder : vault.features().monthly.folder) : folder });
+  const scope = useVariables({ space: group ? `group:${group}` : 'own', folder: period ? (period === 'week' ? vault.features().weekly.folder : vault.features().monthly.folder) : folder });
   const variables = scope.list();
 
   // The custom note type of the new notes is part of the template's text (`type: custom:<name>`)
-  const types = vault.noteTypes('own');
+  const types = vault.noteTypes(group ? `group:${group}` : 'own');
   const typeName = customTypeOf(content);
   const typeValue = typeName === null ? '' : (findNoteType(types, typeName)?.name ?? typeName);
 
@@ -192,6 +203,7 @@ function TemplateEditor({ template, isNew, daily: dailyOnly, period, onDone }: {
       id: template.id,
       label: label.trim(),
       folder,
+      ...(group ? { group } : {}),
       content,
     });
     onDone();
@@ -214,14 +226,15 @@ function TemplateEditor({ template, isNew, daily: dailyOnly, period, onDone }: {
           <div className="flex flex-col gap-1.5 text-sm text-on-surface-variant sm:flex-row sm:items-center sm:gap-2">
             <span className="shrink-0">{tl(lang, 'templates.folderLabel')}</span>
             <Dropdown
-              value={folder}
-              onChange={setFolder}
+              value={noteLocationValue({ group, folder })}
+              onChange={(v) => {
+                const loc = parseNoteLocation(v);
+                setGroup(loc.group);
+                setFolder(loc.folder);
+              }}
               aria-label={tl(lang, 'templates.folderLabel')}
               className="sm:w-auto sm:min-w-[14rem]"
-              options={folders.map((f) => ({
-                value: f,
-                label: folderDisplayName(f, lang),
-              }))}
+              options={locations}
             />
           </div>
         </>

@@ -7,6 +7,7 @@ const werkbank = [
   'bg', 'panel', 'bar', 'raised', 'line', 'line2', 'sunken', 'strong', 'text', 'body', 'soft', 'muted', 'faint', 'edge',
   'acc', 'acc-hi', 'acc-bg', 'acc-line', 'on-acc',
   'amber', 'amber-hi', 'amber-bg', 'red', 'red-bg', 'violet', 'violet-bg', 'green', 'green-bg',
+  'blue', 'blue-bg', 'orange', 'orange-bg', 'teal', 'teal-bg', 'pink', 'pink-bg',
 ];
 const roles = [
   'primary', 'on-primary', 'primary-container', 'on-primary-container',
@@ -19,8 +20,12 @@ const roles = [
   'inverse-surface', 'inverse-on-surface', 'inverse-primary', 'scrim',
   'ok', 'on-ok', 'ok-container', 'on-ok-container', 'warn', 'on-warn', 'warn-container', 'on-warn-container',
 ];
-/** Material 3 type scale: [size, { lineHeight, letterSpacing, fontWeight }] */
-const type = (size, lineHeight, letterSpacing, fontWeight) => [`${size}px`, { lineHeight: `${lineHeight}px`, letterSpacing: `${letterSpacing}px`, fontWeight }];
+/**
+ * Material 3 type scale: [size, { lineHeight, letterSpacing, fontWeight }], given in px at the usual 16px root and written
+ * as rem, so the whole scale grows with the root size on large screens (index.css: `html` font-size from 2200px on)
+ */
+const rem = (px) => `${+(px / 16).toFixed(4)}rem`;
+const type = (size, lineHeight, letterSpacing, fontWeight) => [rem(size), { lineHeight: rem(lineHeight), letterSpacing: letterSpacing ? rem(letterSpacing) : '0', fontWeight }];
 // Build-time plugins (docs/PLUGINS.md): `npm run plugins` lists their built files here, so their classes are generated too
 const pluginContent = JSON.parse(fs.readFileSync(new URL('./src/plugins/tailwind-content.json', import.meta.url), 'utf8'));
 export default {
@@ -71,8 +76,8 @@ export default {
         'label-s': type(11, 16, 0, '500'),
         caption: type(11, 16, 0.66, '500'),
         // Tailwind's default sizes in older views follow the Werkbank scale (body-m / body-s)
-        xs: ['12px', { lineHeight: '16px' }],
-        sm: ['13px', { lineHeight: '20px' }],
+        xs: [rem(12), { lineHeight: rem(16) }],
+        sm: [rem(13), { lineHeight: rem(20) }],
       },
       // Tailwind radius names mapped onto the Werkbank shape scale (rounded = 4px pills, md 6px controls, lg 8px cards)
       borderRadius: {

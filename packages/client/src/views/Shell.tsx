@@ -81,6 +81,7 @@ import { isReadOnly, setReadOnly, useReadOnly } from '../lib/readOnly';
 import { ShareDialog } from './ShareDialog';
 import { WerkbankShell } from './WerkbankShell';
 import { Avatar } from './Avatar';
+import { GroupIcon } from './GroupIcon';
 import { AppLogo } from './AppLogo';
 import { NavBadge } from './NavBadge';
 import { openSearch } from './SearchDialog';
@@ -297,16 +298,20 @@ export function SyncBadge({ compact, status }: { compact?: boolean; status?: boo
   if (status) {
     const tone = DEMO ? 'text-violet' : state === 'offline' ? 'text-amber' : state === 'error' ? 'text-red' : state === 'syncing' || pending || files ? 'text-amber' : 'text-green';
     const text = DEMO ? t('demo.badge') : fullLabel;
+    // In sync the green dot says enough: the word only stays for screen readers and the tooltip
+    const quiet = !DEMO && !files && state !== 'syncing' && state !== 'offline' && state !== 'error' && !pending;
     return (
       <button
         type="button"
         onClick={() => (DEMO ? undefined : files && !navigator.onLine ? navigate('/files') : vault.kick())}
         title={DEMO ? t('demo.badgeTitle') : `${fullLabel} — ${hint}`}
+        aria-label={quiet ? fullLabel : undefined}
+        data-sync-status={quiet ? 'idle' : state}
         className={`flex min-w-0 items-center gap-1.5 rounded px-1 outline-none hover:bg-raised focus-visible:ring-2 focus-visible:ring-acc ${tone}`}
       >
         {/* The dot sends out a ring while syncing and once more when the state changes (key) */}
         <span key={state} aria-hidden className="sync-dot h-1.5 w-1.5 shrink-0 rounded-full bg-current" data-state={state} />
-        <span className="truncate">{text}</span>
+        {!quiet && <span className="truncate">{text}</span>}
       </button>
     );
   }
@@ -867,7 +872,7 @@ function GroupTreeItem({ groupId, current, activeNoteId, onNavigate }: { groupId
             onNavigate?.();
           }}
         >
-          <Users size={15} filled={active} className="shrink-0" />
+          <GroupIcon group={group} size={15} filled={active} />
           <span className="truncate">{group.name}</span>
         </button>
         {favorites && (

@@ -92,6 +92,8 @@ export interface GroupInfo {
   role: GroupRole;
   /** Features the group's owners switched on for every member */
   features?: GroupFeatures;
+  /** The group's icon or logo (PNG, JPEG, SVG, …), set by its owners */
+  logoUrl?: string;
 }
 
 /** Features a group turns on for all its members, whatever their own settings say */
