@@ -44,6 +44,8 @@ export interface PluginHostOptions {
   groupMembers?: (groupId: string) => string[];
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
   defaultFeatures?: FeatureDefaults;
+  /** Whether a person may use a plugin at all (Settings → Administration → Permissions); none: everyone may */
+  access?: (userId: string, pluginId: string) => boolean;
 }
 
 /** A plugin's MCP tool as the MCP endpoint offers it: its full name and a call that may return a promise */
@@ -188,10 +190,18 @@ export class PluginHost {
     return this.loaded.length;
   }
 
-  /** Whether the user switched the plugin on (or it is on by default and they never switched it) */
+  /** Whether the person may use the plugin at all (its permissions; admins always) */
+  allowedFor(userId: string, id: string): boolean {
+    return !this.opts.access || this.opts.access(userId, id);
+  }
+
+  /**
+   * Whether the user may use the plugin and switched it on (or it is on by default and they never switched it).
+   * Every way into a plugin (routes, MCP tools, cockpit sources, events, notifications) asks this.
+   */
   enabledFor(userId: string, id: string): boolean {
     const installed = this.loaded.find((l) => l.installed.plugin.id === id)?.installed;
-    if (!installed) return false;
+    if (!installed || !this.allowedFor(userId, id)) return false;
     const settings = this.opts.notes.fetchNotes(userId, [`syssettings-${userId}`])[0];
     let raw: unknown;
     try {
@@ -200,6 +210,17 @@ export class PluginHost {
       raw = undefined;
     }
     return normalizeFeatures(raw).plugins[id] ?? this.opts.defaultFeatures?.[`plugin:${id}`] ?? installed.defaultEnabled;
+  }
+
+  /** The loaded plugins as protected areas (Settings → Administration → Permissions) */
+  areas(): { id: string; name: { de: string; en: string }; description?: { de: string; en: string } }[] {
+    // The server part knows only the package; the client shows the plugin's own name from its registry
+    return this.loaded.map(({ installed: i }) => ({ id: i.plugin.id, name: toLoc(i.name), description: toLoc(`${i.name} ${i.version}`) }));
+  }
+
+  /** The ids of the plugins a person may use */
+  allowedIds(userId: string): string[] {
+    return this.loaded.map((l) => l.installed.plugin.id).filter((id) => this.allowedFor(userId, id));
   }
 
   status(): PluginStatus[] {
@@ -214,7 +235,7 @@ export class PluginHost {
   mount(app: express.Express): void {
     const signedIn = requireUser(this.opts.users, this.opts.standaloneUser);
     app.get('/api/plugins', signedIn, (req, res) => {
-      res.json(this.status().map((s) => ({ ...s, enabled: !s.disabled && this.enabledFor(req.user!.id, s.id) })));
+      res.json(this.status().map((s) => ({ ...s, enabled: !s.disabled && this.enabledFor(req.user!.id, s.id), allowed: !s.disabled && this.allowedFor(req.user!.id, s.id) })));
     });
     for (const l of this.loaded) {
       const { plugin } = l.installed;
@@ -228,6 +249,10 @@ export class PluginHost {
         const router = express.Router();
         plugin.routes(router, l.ctx);
         app.use(base, signedIn, (req, res, next) => {
+          if (!this.allowedFor(req.user!.id, plugin.id)) {
+            res.status(403).json({ error: 'Für dieses Plugin hast du keine Berechtigung.', code: 'plugin_forbidden' });
+            return;
+          }
           if (this.enabledFor(req.user!.id, plugin.id)) return next();
           // `code`: the client syncs its feature switch and asks again (the switch reaches the server with the next sync)
           res.status(403).json({ error: 'Dieses Plugin ist für dein Konto nicht aktiviert.', code: 'plugin_disabled' });

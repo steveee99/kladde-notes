@@ -27,13 +27,26 @@ export function setInstalledPlugins(list: InstalledClientPlugin[]): void {
 }
 
 /** Every plugin of this build (none in the browser-only demo, which has no server for their routes) */
+/** The plugins of this build the account may use (admins: all; Settings → Administration → Permissions) */
 export function allPlugins(): InstalledClientPlugin[] {
+  if (DEMO) return [];
+  const allowed = vault.allowedPlugins;
+  return plugins.filter((p) => p.id === p.plugin.id && (!allowed || allowed.includes(p.plugin.id)));
+}
+
+/** Every plugin of this build, also those the account may not use (the admin area's permissions) */
+export function buildPlugins(): InstalledClientPlugin[] {
   return DEMO ? [] : plugins.filter((p) => p.id === p.plugin.id);
 }
 
 /** A plugin of this build by its id */
 export function pluginById(id: string): InstalledClientPlugin | undefined {
   return allPlugins().find((p) => p.plugin.id === id);
+}
+
+/** A plugin of this build by its id, also when the account may not use it */
+export function buildPluginById(id: string): InstalledClientPlugin | undefined {
+  return buildPlugins().find((p) => p.plugin.id === id);
 }
 
 export function isPluginEnabled(entry: InstalledClientPlugin, features: FeatureSettings = vault.features()): boolean {

@@ -55,6 +55,11 @@ export class GroupStore {
     return role;
   }
 
+  /** Every group with its name (the admin area's permissions) */
+  all(): { id: string; name: string }[] {
+    return (this.db.prepare('SELECT id, username FROM users WHERE is_group = 1 ORDER BY username_lower').all() as { id: string; username: string }[]).map((r) => ({ id: r.id, name: r.username }));
+  }
+
   /** The group's name, or null when the id is no group */
   groupName(groupId: string): string | null {
     const row = this.db.prepare('SELECT username FROM users WHERE id = ? AND is_group = 1').get(groupId) as { username: string } | undefined;

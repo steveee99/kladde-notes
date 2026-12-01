@@ -184,6 +184,8 @@ class Vault {
   online = false;
   /** Server-configured default feature overrides (`DEFAULT_FEATURES` from /auth/me) */
   defaultFeatures: FeatureDefaults = {};
+  /** The plugins the account may use (`Me.plugins`); undefined: every plugin of the build */
+  allowedPlugins: string[] | undefined = undefined;
   /** Folders other users share with this user (from the last pull) */
   sharedFolders: SharedFolder[] = [];
   /** Groups the user is a member of (#58, from the last pull) */

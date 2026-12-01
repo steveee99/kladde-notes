@@ -207,6 +207,7 @@ export function App() {
       vault.standalone = !!cached.standalone;
       vault.online = !!cached.online;
       vault.defaultFeatures = cached.defaultFeatures ?? {};
+      vault.allowedPlugins = cached.plugins;
       vault.actorName = cached.username;
       void vault.open(cached.id);
     }
@@ -217,6 +218,7 @@ export function App() {
     applyAccentOf(user);
     vault.standalone = !!user.standalone;
     vault.defaultFeatures = user.defaultFeatures ?? {};
+    vault.allowedPlugins = user.plugins;
     // The server switched between offline and online mode: the vault starts again with the other local store
     if (vault.online !== !!user.online) {
       vault.close();
@@ -240,6 +242,7 @@ export function App() {
   const signedOut = useCallback(() => {
     vault.standalone = false;
     vault.defaultFeatures = {};
+    vault.allowedPlugins = undefined;
     try {
       localStorage.removeItem(ME_KEY);
     } catch {

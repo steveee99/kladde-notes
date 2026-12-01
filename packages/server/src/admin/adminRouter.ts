@@ -9,6 +9,7 @@ import type { RemoteInstances } from '../remote/RemoteInstances.js';
 import type { RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { AtlassianInstances } from '../atlassian/AtlassianInstances.js';
 import { tarSize, writeTar } from '../backup/tar.js';
+import { AccessError, type AccessControl } from '../access/AccessControl.js';
 
 export interface AdminRouterOptions {
   users: UserStore;
@@ -22,6 +23,8 @@ export interface AdminRouterOptions {
   remote?: { instances: RemoteInstances; fetcher: RemoteFetcher };
   /** Atlassian Cloud / Data Center servers users can pick in Credentials */
   atlassian?: AtlassianInstances;
+  /** Permissions of protected areas (plugins) */
+  access?: AccessControl;
   /** Backups (#65); missing for an in-memory database */
   backups?: BackupService;
   /** Called after a restore was prepared and answered: the server has to restart to apply it */
@@ -31,7 +34,7 @@ export interface AdminRouterOptions {
 }
 
 /** Admin area of the web app: accounts, invites, password resets and the audit log (admins only) */
-export function adminRouter({ users, storage, audit, status, overview, remote, atlassian, backups, onRestore, enterMaintenance }: AdminRouterOptions): express.Router {
+export function adminRouter({ users, storage, audit, status, overview, remote, atlassian, access, backups, onRestore, enterMaintenance }: AdminRouterOptions): express.Router {
   const router = express.Router();
   const authed = requireUser(users);
   router.use(authed, (req, res, next) => {
@@ -55,6 +58,30 @@ export function adminRouter({ users, storage, audit, status, overview, remote, a
 
   router.get('/status', (_req, res) => res.json(status()));
   router.get('/overview', (_req, res) => (overview ? res.json(overview()) : res.status(404).json({ error: 'Nicht verfügbar' })));
+
+  // ---------------------------------------------------------------- permissions
+
+  if (access) {
+    const accessFail = (res: express.Response, err: unknown) => {
+      if (err instanceof AccessError) res.status(err.status).json({ error: err.message });
+      else throw err;
+    };
+    router.get('/access', (_req, res) => res.json(access.overview()));
+    router.put('/access/:resource', (req, res) => {
+      try {
+        const grants = access.setGrants(String(req.params.resource), req.body?.grants, req.user!.id);
+        record(req, `Berechtigungen ${req.params.resource}: ${grants.map((g) => (g.id ? `${g.kind}:${g.id}${g.role ? `:${g.role}` : ''}` : g.kind)).join(', ') || 'nur Admins'}`);
+        res.json(access.overview());
+      } catch (err) {
+        accessFail(res, err);
+      }
+    });
+    router.delete('/access/:resource', (req, res) => {
+      access.reset(String(req.params.resource));
+      record(req, `Berechtigungen ${req.params.resource}: Standard`);
+      res.json(access.overview());
+    });
+  }
 
   // ---------------------------------------------------------------- accounts
 

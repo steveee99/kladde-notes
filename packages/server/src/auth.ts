@@ -41,6 +41,8 @@ export interface AuthOptions {
   online?: boolean;
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
   defaultFeatures?: FeatureDefaults;
+  /** Only with plugins in the build: the ids of the plugins a person may use */
+  pluginsFor?: (userId: string) => string[];
   /** Profile pictures (used by GitLab sign-in to adopt the GitLab avatar when none is set) */
   avatars?: AvatarStore;
   /** "Sign in with GitLab", null/undefined = off */
@@ -183,6 +185,7 @@ export function authRouter(opts: AuthOptions): express.Router {
       transcription: !!opts.transcription,
       ...(opts.online ? { online: true } : {}),
       ...(opts.defaultFeatures && Object.keys(opts.defaultFeatures).length ? { defaultFeatures: opts.defaultFeatures } : {}),
+      ...(opts.pluginsFor ? { plugins: opts.pluginsFor(user.id) } : {}),
     };
   };
 
