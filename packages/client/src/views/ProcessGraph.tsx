@@ -160,7 +160,23 @@ export function ProcessGraph({ model, node, vars, selected, onSelect, from }: Pr
     let lx: number;
     let ly: number;
     let below = false;
-    if (e.back || e.round || b.x <= a.x) {
+    if (a.x === b.x && a.id !== b.id) {
+      // Within one column: straight down on the left, any other way as a bend on the right, never through a box
+      if (!e.back && !e.round && b.y > a.y) {
+        const x = a.x + GW / 2 - 16;
+        d = `M${x} ${a.y + GH} L ${x} ${b.y - 6}`;
+        lx = x;
+        ly = (a.y + GH + b.y) / 2 + 4;
+      } else {
+        const x = a.x + GW;
+        const y1 = a.y + GH / 2;
+        const y2 = b.y + GH / 2;
+        const bend = 34;
+        d = `M${x} ${y1} C ${x + bend} ${y1}, ${x + bend} ${y2}, ${x + 6} ${y2}`;
+        lx = x + bend - 4;
+        ly = (y1 + y2) / 2 + 4;
+      }
+    } else if (e.back || e.round || b.x <= a.x) {
       below = true;
       const k = arcs++;
       const x1 = a.x + GW / 2 + 10;
