@@ -16,6 +16,7 @@
  * hold a token: parameters may use `{{var:name|fallback}}` (filled from the dashboard's variables or the note's
  * variables and properties, `{{this.key}}`) and `{{me}}` (the connected account, filled on the server).
  */
+import type { AtlassianInstanceInfo, SimulatorCredentialsInfo } from './atlassian.js';
 import { parseFrontmatter } from './markdown.js';
 import { parseYaml, type YamlValue } from './yaml.js';
 
@@ -1204,19 +1205,13 @@ export type CockpitResult =
 /** The connections of the signed-in user, without tokens */
 export interface CockpitConnections {
   gitlab: { instanceId: string; url: string; username: string; name: string; updatedAt: number } | null;
-  jira: { url: string; kind: 'cloud' | 'datacenter'; email: string; accountName: string; updatedAt: number } | null;
+  jira: { instanceId?: string; url: string; kind: 'cloud' | 'datacenter'; email: string; accountName: string; updatedAt: number } | null;
   /** GitLab instances the admin configured; personal tokens only work for them */
   instances: { id: string; url: string }[];
+  /** Atlassian servers the admin configured; selecting one avoids typing the URL */
+  atlassianInstances?: AtlassianInstanceInfo[];
   /** Present only when the local dev simulator is active */
-  simulator?: {
-    gitlabInstanceId: string;
-    gitlabUrl: string;
-    gitlabToken: string;
-    jiraUrl: string;
-    jiraKind: 'cloud' | 'datacenter';
-    jiraEmail: string;
-    jiraToken: string;
-  };
+  simulator?: SimulatorCredentialsInfo;
 }
 
 // ------------------------------------------------------------------ the first dashboard

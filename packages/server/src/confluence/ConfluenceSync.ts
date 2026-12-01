@@ -27,6 +27,8 @@ const FILE_ID_RE = /^\/api\/files\/([A-Za-z0-9_-]{22})(?:[?#].*)?$/;
 
 export interface ConfluenceSyncOptions {
   transport: HttpTransport;
+  /** Optional per-URL transport (e.g. allowing admin-configured private Atlassian instances) */
+  transportForUrl?: (url: string) => HttpTransport;
   debounceMs?: number;
 }
 
@@ -58,9 +60,13 @@ export class ConfluenceSync {
     return this.opts.transport;
   }
 
+  transportFor(url: string): HttpTransport {
+    return this.opts.transportForUrl ? this.opts.transportForUrl(url) : this.opts.transport;
+  }
+
   client(userId: string): ConfluenceClient | null {
     const account = this.store.account(userId);
-    return account ? new ConfluenceClient(account, this.opts.transport) : null;
+    return account ? new ConfluenceClient(account, this.transportFor(account.url)) : null;
   }
 
   private ownNotes(userId: string): SyncedNote[] {

@@ -10,6 +10,8 @@ export type ConfluenceKind = 'cloud' | 'datacenter';
 
 /** The saved connection as the client sees it: the token never leaves the server again */
 export interface ConfluenceConnectionInfo {
+  /** Admin-configured Atlassian server id when chosen from the list */
+  instanceId?: string;
   url: string;
   kind: ConfluenceKind;
   /** Cloud: the Atlassian account e-mail that goes with the API token */
@@ -19,8 +21,10 @@ export interface ConfluenceConnectionInfo {
 }
 
 export interface ConfluenceConnectionInput {
-  url: string;
-  kind: ConfluenceKind;
+  /** Admin-configured Atlassian server id; when set, its Confluence URL and kind apply */
+  instanceId?: string;
+  url?: string;
+  kind?: ConfluenceKind;
   email?: string;
   /** Empty when only the other fields change: the saved token stays */
   token?: string;

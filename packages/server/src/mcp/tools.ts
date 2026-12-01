@@ -49,6 +49,7 @@ import {
   TEMPLATES_SETTING,
   type MemoryProblem,
   type MemoryRule,
+  type FeatureDefaults,
   type FeatureSettings,
   type GroupInfo,
   type SyncedNote,
@@ -101,6 +102,8 @@ export interface ToolContext {
   agent?: string;
   /** Tools of the build-time plugins the user switched on (their `run` may return a promise) */
   pluginTools?: () => PluginToolDef[];
+  /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
+  defaultFeatures?: FeatureDefaults;
 }
 
 /** Search deps for attachments, when both the files and their texts are available */
@@ -156,12 +159,12 @@ function writable(note: SpaceNote): SpaceNote {
 
 /** Due date for tasks without one: tasks in a daily note belong to its day (settings note of the client) */
 function taskDue(ctx: ToolContext): (path: string) => string | null {
-  return taskDueOf(ctx.notes, ctx.userId);
+  return taskDueOf(ctx.notes, ctx.userId, ctx.defaultFeatures);
 }
 
 /** Same as `taskDue`, for callers outside the MCP (the calendar feed) */
-export function taskDueOf(notes: NoteStore, userId: string): (path: string) => string | null {
-  return dailyDueResolver(featuresOf(notes, userId).daily);
+export function taskDueOf(notes: NoteStore, userId: string, defaults?: FeatureDefaults): (path: string) => string | null {
+  return dailyDueResolver(featuresOf(notes, userId, defaults).daily);
 }
 
 /** A value of the synced settings note of the client (features, templates, …) */
@@ -175,8 +178,8 @@ export function settingOf(notes: NoteStore, userId: string, key: string): unknow
 }
 
 /** The feature settings the client keeps in the user's settings note (daily notes, PARA, …) */
-export function featuresOf(notes: NoteStore, userId: string): FeatureSettings {
-  return normalizeFeatures(settingOf(notes, userId, FEATURES_SETTING));
+export function featuresOf(notes: NoteStore, userId: string, defaults?: FeatureDefaults): FeatureSettings {
+  return normalizeFeatures(settingOf(notes, userId, FEATURES_SETTING), [], defaults);
 }
 
 export const str = (args: Record<string, unknown>, key: string, required = false): string | undefined => {
@@ -312,7 +315,7 @@ export function saveWithContent(ctx: ToolContext, note: SpaceNote, content: stri
 
 /** The memory folder when the user turned the AI memory on, else null */
 function memoryFolder(ctx: ToolContext): string | null {
-  const memory = featuresOf(ctx.notes, ctx.userId).memory;
+  const memory = featuresOf(ctx.notes, ctx.userId, ctx.defaultFeatures).memory;
   return memory.enabled ? memory.folder : null;
 }
 
@@ -487,7 +490,7 @@ interface ToolProject {
 
 /** Projects in folders where tickets are on: own ones with the user's feature, group ones when the group switched it on */
 function projectsOf(ctx: ToolContext, notes = space(ctx)): ToolProject[] {
-  const own = featuresOf(ctx.notes, ctx.userId).tickets.enabled;
+  const own = featuresOf(ctx.notes, ctx.userId, ctx.defaultFeatures).tickets.enabled;
   const groups = ctx.notes.groupsOf(ctx.userId);
   const out: ToolProject[] = [];
   for (const n of notes) {

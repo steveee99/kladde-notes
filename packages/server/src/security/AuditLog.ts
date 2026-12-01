@@ -30,6 +30,8 @@ export type AuditEvent =
   | 'cockpit_connected'
   | 'cockpit_disconnected'
   | 'confluence_disconnected'
+  | 'credentials_connected'
+  | 'credentials_disconnected'
   | 'backup_restore_requested'
   | 'backup_restored'
   | 'account_export_requested'

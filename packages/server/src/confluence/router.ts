@@ -3,6 +3,7 @@ import type { ConfluenceConnectionInfo, ConfluenceConnectionInput, ConfluenceKin
 import type { UserRecord, UserStore } from '../UserStore.js';
 import type { AuditLog } from '../security/AuditLog.js';
 import { handle, rateLimit, requireUser } from '../http.js';
+import type { AtlassianInstances } from '../atlassian/AtlassianInstances.js';
 import { ConfluenceClient, ConfluenceError, normalizeConfluenceUrl } from './ConfluenceClient.js';
 import type { ConfluenceAccount } from './ConfluenceStore.js';
 import type { ConfluenceSync } from './ConfluenceSync.js';
@@ -13,10 +14,19 @@ export interface ConfluenceRouterOptions {
   audit: AuditLog;
   /** CONFLUENCE_ALLOW_PRIVATE: an on-premise Confluence in the intranet */
   allowPrivate: boolean;
+  /** Admin-configured Atlassian servers: selecting `instanceId` supplies URL & kind */
+  atlassianInstances?: AtlassianInstances;
   standaloneUser?: UserRecord;
 }
 
-const info = (a: ConfluenceAccount): ConfluenceConnectionInfo => ({ url: a.url, kind: a.kind, email: a.email, accountName: a.accountName, updatedAt: a.updatedAt });
+const info = (a: ConfluenceAccount): ConfluenceConnectionInfo => ({
+  ...(a.instanceId ? { instanceId: a.instanceId } : {}),
+  url: a.url,
+  kind: a.kind,
+  email: a.email,
+  accountName: a.accountName,
+  updatedAt: a.updatedAt,
+});
 
 function fail(res: Response, err: unknown): void {
   if (err instanceof ConfluenceError) {
@@ -41,15 +51,25 @@ export function confluenceRouter(opts: ConfluenceRouterOptions): express.Router 
 
   const readInput = (body: unknown, userId: string): Omit<ConfluenceAccount, 'updatedAt' | 'accountName'> => {
     const input = (body ?? {}) as Partial<ConfluenceConnectionInput>;
-    const kind: ConfluenceKind = input.kind === 'datacenter' ? 'datacenter' : 'cloud';
-    const url = normalizeConfluenceUrl(String(input.url ?? ''), kind, opts.allowPrivate);
+    const instanceId = typeof input.instanceId === 'string' && input.instanceId.trim() ? input.instanceId.trim() : undefined;
+    let kind: ConfluenceKind;
+    let url: string;
+    if (instanceId) {
+      const inst = opts.atlassianInstances?.get(instanceId);
+      if (!inst || !inst.confluenceUrl) throw new ConfluenceError('Diesen Atlassian-Server gibt es nicht (oder ohne Confluence).');
+      kind = inst.kind;
+      url = inst.confluenceUrl;
+    } else {
+      kind = input.kind === 'datacenter' ? 'datacenter' : 'cloud';
+      url = normalizeConfluenceUrl(String(input.url ?? ''), kind, opts.allowPrivate);
+    }
     const email = kind === 'cloud' ? String(input.email ?? '').trim().slice(0, 200) : '';
     if (kind === 'cloud' && !/^[^\s@]+@[^\s@]+$/.test(email)) throw new ConfluenceError('Für Confluence Cloud braucht es die E-Mail-Adresse des Atlassian-Kontos.');
     const saved = store.account(userId);
     const token = typeof input.token === 'string' && input.token.trim() ? input.token.trim() : saved?.token;
     if (!token) throw new ConfluenceError('Bitte einen API-Token eingeben.');
     if (token.length > 2000) throw new ConfluenceError('Der Token ist zu lang.');
-    return { url, kind, email, token };
+    return { ...(instanceId ? { instanceId } : {}), url, kind, email, token };
   };
 
   router.get('/', (req, res) => {
@@ -61,7 +81,7 @@ export function confluenceRouter(opts: ConfluenceRouterOptions): express.Router 
     handle(async (req, res) => {
       try {
         const account = readInput(req.body, req.user!.id);
-        res.json({ accountName: await new ConfluenceClient(account, sync.transport).currentUser(), url: account.url });
+        res.json({ accountName: await new ConfluenceClient(account, sync.transportFor(account.url)).currentUser(), url: account.url });
       } catch (err) {
         fail(res, err);
       }
@@ -74,7 +94,7 @@ export function confluenceRouter(opts: ConfluenceRouterOptions): express.Router 
       try {
         const account = readInput(req.body, req.user!.id);
         // Only a working connection is saved
-        const accountName = await new ConfluenceClient(account, sync.transport).currentUser();
+        const accountName = await new ConfluenceClient(account, sync.transportFor(account.url)).currentUser();
         const hadToken = store.hasAccount(req.user!.id);
         store.saveAccount(req.user!.id, { ...account, accountName });
         audit.record('confluence_connected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: `${new URL(account.url).host}${hadToken ? ' (geändert)' : ''}` });

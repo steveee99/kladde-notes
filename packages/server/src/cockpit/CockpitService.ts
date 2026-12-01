@@ -4,6 +4,7 @@ import {
   COCKPIT_SOURCES,
   normalizeRemoteHost,
   resolveParams,
+  type AtlassianInstanceInfo,
   type CockpitConnections,
   type CockpitResult,
   type CockpitRow,
@@ -31,8 +32,12 @@ export interface CockpitHost {
 export interface CockpitServiceOptions {
   /** Hosts: the instances of remote notes, the GitLab of the sign-in and `COCKPIT_GITLAB_URL` */
   gitlabHosts: () => CockpitHost[];
+  /** Admin-configured Atlassian servers (optional; selecting one avoids entering the URL) */
+  atlassianInstances?: () => AtlassianInstanceInfo[];
   fetcher: RemoteFetcher;
   jiraTransport: HttpTransport;
+  /** Optional per-URL Jira transport (e.g. allowing admin-configured private Atlassian instances) */
+  jiraTransportForUrl?: (url: string) => HttpTransport;
   /** JIRA_ALLOW_PRIVATE: a Jira Data Center in the intranet */
   jiraAllowPrivate: boolean;
   /** Local dev-only GitLab/Jira simulator */
@@ -106,18 +111,25 @@ export class CockpitService {
     return !!sim && (url === sim || url.startsWith(`${sim}/`));
   }
 
-  private jiraTransportFor(url: string): HttpTransport {
-    return this.isSimulatorJira(url) && this.opts.simulator ? this.opts.simulator.jiraTransport : this.opts.jiraTransport;
+  jiraTransportFor(url: string): HttpTransport {
+    if (this.isSimulatorJira(url) && this.opts.simulator) return this.opts.simulator.jiraTransport;
+    return this.opts.jiraTransportForUrl ? this.opts.jiraTransportForUrl(url) : this.opts.jiraTransport;
+  }
+
+  atlassianInstances(): AtlassianInstanceInfo[] {
+    return this.opts.atlassianInstances ? this.opts.atlassianInstances() : [];
   }
 
   connections(userId: string): CockpitConnections {
     const gl = this.store.connection(userId, 'gitlab');
     const jira = this.store.connection(userId, 'jira');
     const host = gl ? this.hosts().find((h) => h.id === gl.instanceId) : undefined;
+    const atlassian = this.atlassianInstances();
     return {
       gitlab: gl && host ? { instanceId: gl.instanceId, url: host.url, username: gl.username, name: gl.name, updatedAt: gl.updatedAt } : null,
-      jira: jira ? { url: jira.url, kind: jira.kind, email: jira.email, accountName: jira.accountName, updatedAt: jira.updatedAt } : null,
+      jira: jira ? { ...(jira.instanceId ? { instanceId: jira.instanceId } : {}), url: jira.url, kind: jira.kind, email: jira.email, accountName: jira.accountName, updatedAt: jira.updatedAt } : null,
       instances: this.hosts().map((h) => ({ id: h.id, url: h.url })),
+      ...(atlassian.length ? { atlassianInstances: atlassian } : {}),
       ...(this.opts.simulator ? { simulator: this.opts.simulator.credentials } : {}),
     };
   }
@@ -138,11 +150,21 @@ export class CockpitService {
     return conn;
   }
 
-  async connectJira(userId: string, input: { url?: unknown; kind?: unknown; email?: unknown; token?: unknown }): Promise<JiraConnection> {
-    const kind = input.kind === 'datacenter' ? 'datacenter' : 'cloud';
-    let rawUrl = String(input.url ?? '').trim();
-    while (rawUrl.endsWith('/')) rawUrl = rawUrl.slice(0, -1);
-    const url = this.isSimulatorJira(rawUrl) ? this.opts.simulator!.jiraUrl : normalizeJiraUrl(rawUrl, kind, this.opts.jiraAllowPrivate);
+  async connectJira(userId: string, input: { instanceId?: unknown; url?: unknown; kind?: unknown; email?: unknown; token?: unknown }): Promise<JiraConnection> {
+    const instanceId = typeof input.instanceId === 'string' && input.instanceId.trim() ? input.instanceId.trim() : undefined;
+    let kind: 'cloud' | 'datacenter';
+    let url: string;
+    if (instanceId) {
+      const inst = this.atlassianInstances().find((i) => i.id === instanceId);
+      if (!inst || !inst.jiraUrl) throw new CockpitError('not_found', 'instance');
+      kind = inst.kind;
+      url = inst.jiraUrl;
+    } else {
+      kind = input.kind === 'datacenter' ? 'datacenter' : 'cloud';
+      let rawUrl = String(input.url ?? '').trim();
+      while (rawUrl.endsWith('/')) rawUrl = rawUrl.slice(0, -1);
+      url = this.isSimulatorJira(rawUrl) ? this.opts.simulator!.jiraUrl : normalizeJiraUrl(rawUrl, kind, this.opts.jiraAllowPrivate);
+    }
     const email = kind === 'cloud' ? String(input.email ?? '').trim().slice(0, 200) : '';
     if (kind === 'cloud' && !/^[^\s@]+@[^\s@]+$/.test(email)) throw new CockpitError('invalid', 'email');
     const saved = this.store.connection(userId, 'jira');
@@ -150,7 +172,7 @@ export class CockpitService {
     const token = typed || (saved && saved.url === url && saved.kind === kind ? saved.token : '');
     if (!/^[\x21-\x7e]{8,2000}$/.test(token)) throw new CockpitError('invalid', 'token');
     const who = await new JiraClient({ url, kind, email, token }, this.jiraTransportFor(url)).myself();
-    const conn: JiraConnection = { url, kind, email, token, ...who };
+    const conn: JiraConnection = { ...(instanceId ? { instanceId } : {}), url, kind, email, token, ...who };
     this.store.saveConnection(userId, 'jira', conn);
     this.forget(userId);
     return conn;
@@ -161,7 +183,7 @@ export class CockpitService {
     return this.store.removeConnection(userId, provider);
   }
 
-  private forget(userId: string): void {
+  forget(userId: string): void {
     for (const key of this.cache.keys()) if (key.startsWith(`${userId}\n`)) this.cache.delete(key);
   }
 

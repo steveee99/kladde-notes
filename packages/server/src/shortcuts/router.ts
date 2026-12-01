@@ -14,6 +14,7 @@ import {
   shiftDateString,
   splitPath,
   toDateString,
+  type FeatureDefaults,
   type SyncedNote,
 } from '@kladde/shared';
 import { DatabaseSync } from 'node:sqlite';
@@ -39,6 +40,7 @@ export interface ShortcutsOptions {
   tokens: ShortcutTokenStore;
   audit: AuditLog;
   publicUrl: string | null;
+  defaultFeatures?: FeatureDefaults;
 }
 
 declare module 'express-serve-static-core' {
@@ -106,7 +108,7 @@ export function shortcutsRouters(opts: ShortcutsOptions): { bearerRouter: expres
 
   const baseUrl = (req: Request) => (opts.publicUrl ?? `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
   const noteUrl = (req: Request, id: string) => `${baseUrl(req)}/n/${encodeURIComponent(id)}`;
-  const ctxOf = (req: Request): ToolContext => ({ userId: req.shortcutUserId!, canWrite: true, notes });
+  const ctxOf = (req: Request): ToolContext => ({ userId: req.shortcutUserId!, canWrite: true, notes, defaultFeatures: opts.defaultFeatures });
   const own = (req: Request) => notes.ownedNotes(req.shortcutUserId!);
 
   /** A note of the user (without the hidden settings notes) by id, path or title, through the MCP tool logic */
@@ -129,7 +131,7 @@ export function shortcutsRouters(opts: ShortcutsOptions): { bearerRouter: expres
 
   /** Today's daily note, created like the app does when it is missing */
   const dailyNote = (req: Request, lang: 'de' | 'en'): SyncedNote => {
-    const { daily } = featuresOf(notes, req.shortcutUserId!);
+    const { daily } = featuresOf(notes, req.shortcutUserId!, opts.defaultFeatures);
     if (!daily.enabled) throw new ShortcutError('Tagesnotizen sind in den Einstellungen ausgeschaltet.');
     const today = toDateString(new Date());
     const existing = own(req).find((n) => !n.path.startsWith(SYSTEM_PREFIX) && extractDailyNoteDate(n.path, daily) === today);
@@ -275,9 +277,9 @@ export function shortcutsRouters(opts: ShortcutsOptions): { bearerRouter: expres
       const today = toDateString(now);
       const until = shiftDateString(today, days);
       const userId = req.shortcutUserId!;
-      const features = featuresOf(notes, userId);
+      const features = featuresOf(notes, userId, opts.defaultFeatures);
       const archive = features.para.enabled ? `${features.para.folders.archive}/`.toLowerCase() : null;
-      const dueOf = taskDueOf(notes, userId);
+      const dueOf = taskDueOf(notes, userId, opts.defaultFeatures);
       const freeId = `sysfreetasks-${userId}`;
       const tasks = own(req)
         .filter((n) => (n.id === freeId || !n.path.startsWith(SYSTEM_PREFIX)) && !(archive && n.path.toLowerCase().startsWith(archive)))

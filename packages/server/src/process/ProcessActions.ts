@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import { isProcessRunPath, joinPath, parseRunNote, splitPath, type ProcessAction } from '@kladde/shared';
+import { isProcessRunPath, joinPath, parseRunNote, splitPath, type FeatureDefaults, type ProcessAction } from '@kladde/shared';
 import type { DataCipher } from '../crypto.js';
 import type { NoteChangeEvent, NoteStore } from '../NoteStore.js';
 import type { NotificationStore } from '../NotificationStore.js';
@@ -46,6 +46,7 @@ export interface ProcessActionsOptions {
   notes: NoteStore;
   users: UserStore;
   notifications: NotificationStore;
+  defaultFeatures?: FeatureDefaults;
 }
 
 export class ProcessActions {
@@ -102,10 +103,10 @@ export class ProcessActions {
   private carryOut(e: NoteChangeEvent, owner: string, title: string, a: ProcessAction): Payload {
     const { notes, users } = this.opts;
     const actorId = e.actorId!;
-    if (!featuresOf(notes, actorId).cockpit.enabled) return { status: 'skipped', detail: 'Prozesse sind ausgeschaltet.' };
+    if (!featuresOf(notes, actorId, this.opts.defaultFeatures).cockpit.enabled) return { status: 'skipped', detail: 'Prozesse sind ausgeschaltet.' };
     if (a.kind === 'notify') return this.notify(e, owner, title, a);
     // note: as the person who moved the run, in the run's space
-    const ctx: ToolContext = { userId: actorId, canWrite: true, notes, agent: users.getUser(actorId)?.username };
+    const ctx: ToolContext = { userId: actorId, canWrite: true, notes, agent: users.getUser(actorId)?.username, defaultFeatures: this.opts.defaultFeatures };
     const group = e.ownerId === actorId ? undefined : notes.groupsOf(actorId).find((g) => g.id === e.ownerId);
     if (e.ownerId !== actorId && !group) return { status: 'skipped', detail: 'Der Lauf liegt nicht im eigenen Bereich oder einer Gruppe.' };
     const { folder, name } = splitPath(`${a.path}.md`);

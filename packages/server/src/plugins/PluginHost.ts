@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
-import { APP_VERSION, FEATURES_SETTING, normalizeFeatures, parseFrontmatter, SYSTEM_PREFIX, type SyncedNote } from '@kladde/shared';
+import { APP_VERSION, FEATURES_SETTING, normalizeFeatures, parseFrontmatter, SYSTEM_PREFIX, type FeatureDefaults, type SyncedNote } from '@kladde/shared';
 import { isGitEventType, localize, PLUGIN_API_VERSION, PLUGIN_ID_PATTERN, PluginError, pluginTablePrefix, satisfies, type GitEvent, type GitEventType } from '@kladde/plugin-api';
 import type { PluginMcpTool, PluginNote, PluginNoteFilter, PluginNotes, PluginNotification, PluginServerContext, PluginUser } from '@kladde/plugin-api/server';
 import type { DataCipher } from '../crypto.js';
@@ -28,6 +28,8 @@ export interface PluginHostOptions {
   notifications?: NotificationStore;
   /** Member ids of a group, for git events of group webhooks */
   groupMembers?: (groupId: string) => string[];
+  /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
+  defaultFeatures?: FeatureDefaults;
 }
 
 /** A plugin's MCP tool as the MCP endpoint offers it: its full name and a call that may return a promise */
@@ -144,7 +146,7 @@ export class PluginHost {
     } catch {
       raw = undefined;
     }
-    return normalizeFeatures(raw).plugins[id] ?? installed.defaultEnabled;
+    return normalizeFeatures(raw).plugins[id] ?? this.opts.defaultFeatures?.[`plugin:${id}`] ?? installed.defaultEnabled;
   }
 
   status(): PluginStatus[] {

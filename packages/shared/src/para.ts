@@ -167,6 +167,109 @@ export interface FeatureSettings {
   plugins: Record<string, boolean>;
 }
 
+export type FeatureKey = Exclude<keyof FeatureSettings, 'plugins'>;
+
+/** Every built-in feature key that can be toggled in `DEFAULT_FEATURES` */
+export const FEATURE_KEYS: readonly FeatureKey[] = [
+  'para',
+  'zettel',
+  'recipe',
+  'daily',
+  'weekly',
+  'monthly',
+  'heatmap',
+  'review',
+  'favorites',
+  'writingStats',
+  'focus',
+  'icons',
+  'memory',
+  'notifications',
+  'calendar',
+  'shortcuts',
+  'mcp',
+  'database',
+  'tickets',
+  'presentation',
+  'linkPreview',
+  'habits',
+  'minigame',
+  'cockpit',
+  'callouts',
+  'calendarView',
+  'activity',
+  'mentions',
+  'comments',
+] as const;
+
+/** Features turned on in a brand-new space unless overridden by `DEFAULT_FEATURES` */
+export const DEFAULT_ON_FEATURES: ReadonlySet<FeatureKey> = new Set([
+  'para',
+  'zettel',
+  'daily',
+  'writingStats',
+  'focus',
+  'callouts',
+  'calendarView',
+  'activity',
+  'mentions',
+  'comments',
+]);
+
+/** Server-level default overrides (`<feature>` or `plugin:<id>` → enabled) */
+export type FeatureDefaults = Record<string, boolean>;
+
+const FEATURE_KEY_BY_LOWER = new Map(FEATURE_KEYS.map((k) => [k.toLowerCase(), k]));
+const PLUGIN_DEFAULT_RE = /^plugin:([a-z][a-z0-9-]{1,30}[a-z0-9])$/;
+
+/**
+ * Parses `DEFAULT_FEATURES`: comma/whitespace-separated entries like `cockpit,-para` or `cockpit=on,para=off`.
+ * Bare or `+`-prefixed names enable a feature; `-` or `!` prefixes disable it.
+ */
+export function parseFeatureDefaults(raw: string | undefined): { defaults: FeatureDefaults; unknown: string[] } {
+  const defaults: FeatureDefaults = {};
+  const unknown: string[] = [];
+  if (!raw) return { defaults, unknown };
+  for (const token of raw.split(/[,\s]+/)) {
+    const part = token.trim();
+    if (!part) continue;
+    let enabled = true;
+    let keyRaw = part;
+    const eq = part.indexOf('=');
+    if (eq !== -1) {
+      keyRaw = part.slice(0, eq).trim();
+      const val = part.slice(eq + 1).trim().toLowerCase();
+      if (val === '1' || val === 'true' || val === 'on' || val === 'yes') enabled = true;
+      else if (val === '0' || val === 'false' || val === 'off' || val === 'no') enabled = false;
+      else {
+        unknown.push(part);
+        continue;
+      }
+    } else if (keyRaw.startsWith('+') || keyRaw.startsWith('-') || keyRaw.startsWith('!')) {
+      enabled = keyRaw.startsWith('+');
+      keyRaw = keyRaw.slice(1).trim();
+    }
+    const lower = keyRaw.toLowerCase();
+    const matched = FEATURE_KEY_BY_LOWER.get(lower);
+    if (matched) {
+      defaults[matched] = enabled;
+      continue;
+    }
+    const pm = PLUGIN_DEFAULT_RE.exec(lower);
+    if (pm) {
+      defaults[`plugin:${pm[1]}`] = enabled;
+      continue;
+    }
+    unknown.push(part);
+  }
+  return { defaults, unknown };
+}
+
+/** Whether a built-in feature is enabled by default for new spaces */
+export function isFeatureDefaultOn(key: FeatureKey, defaults?: FeatureDefaults): boolean {
+  return defaults && typeof defaults[key] === 'boolean' ? defaults[key] : DEFAULT_ON_FEATURES.has(key);
+}
+
 /** Configurable folder mapping per role; `null` disables matching for that role */
 export interface RoleFolderMap {
   inbox?: string | null;
@@ -215,23 +318,22 @@ export function cleanDailyFormat(raw: unknown, fallback = DEFAULT_DAILY_FORMAT):
   return parts.join('/');
 }
 
-/** Only `{ enabled: false }` turns an opt-out feature off; anything else leaves it on */
-function optOutFlag(raw: unknown): boolean {
-  return !(raw && typeof raw === 'object' && (raw as Record<string, unknown>).enabled === false);
-}
-
-/** `{ enabled: true }` turns an opt-in feature on; anything else leaves it off */
-function optInFlag(raw: unknown): boolean {
-  return !!raw && typeof raw === 'object' && (raw as Record<string, unknown>).enabled === true;
+/** Explicitly saved boolean, else `fallback` */
+function flagWithDefault(raw: unknown, fallback: boolean): boolean {
+  if (raw && typeof raw === 'object' && typeof (raw as Record<string, unknown>).enabled === 'boolean') {
+    return (raw as Record<string, unknown>).enabled as boolean;
+  }
+  return fallback;
 }
 
 function hasFolderPrefix(folders: string[], target: string): boolean {
   return folders.some((f) => f === target || f.startsWith(`${target}/`));
 }
 
-function periodicSettings(raw: unknown, folder: string, format: string): DailySettings {
+function periodicSettings(raw: unknown, folder: string, format: string, defaultEnabled = false): DailySettings {
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  return { enabled: obj.enabled === true, folder: cleanDailyFolder(obj.folder, folder), format: cleanDailyFormat(obj.format, format) };
+  const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : defaultEnabled;
+  return { enabled, folder: cleanDailyFolder(obj.folder, folder), format: cleanDailyFormat(obj.format, format) };
 }
 
 /** On/off per plugin id; anything else is dropped */
@@ -245,11 +347,59 @@ function pluginFlags(raw: unknown): Record<string, boolean> {
 }
 
 /**
- * Normalizes feature settings. PARA and Zettelkasten are the standard features and on unless turned off;
- * recipe import is pre-enabled when its standard folder already exists in `existingFolders` (upgraded space).
+ * Initial feature settings for a brand-new space (`vault.seed`), combining built-in defaults with any server-level
+ * `DEFAULT_FEATURES` overrides.
+ */
+export function initialFeatures(defaults?: FeatureDefaults): FeatureSettings {
+  const on = (k: FeatureKey) => isFeatureDefaultOn(k, defaults);
+  const paraEnabled = on('para');
+  const plugins: Record<string, boolean> = {};
+  if (defaults) {
+    for (const [k, v] of Object.entries(defaults)) {
+      const m = PLUGIN_DEFAULT_RE.exec(k);
+      if (m && typeof v === 'boolean') plugins[m[1]] = v;
+    }
+  }
+  return {
+    para: { enabled: paraEnabled, folders: { ...DEFAULT_PARA_FOLDERS } },
+    zettel: { enabled: on('zettel'), folder: DEFAULT_ZETTEL_FOLDER },
+    recipe: { enabled: on('recipe'), folder: paraEnabled ? DEFAULT_RECIPE_FOLDER : STANDALONE_RECIPE_FOLDER },
+    daily: { enabled: on('daily'), folder: DEFAULT_DAILY_FOLDER, format: DEFAULT_DAILY_FORMAT },
+    weekly: { enabled: on('weekly'), folder: DEFAULT_WEEKLY_FOLDER, format: DEFAULT_WEEKLY_FORMAT },
+    monthly: { enabled: on('monthly'), folder: DEFAULT_MONTHLY_FOLDER, format: DEFAULT_MONTHLY_FORMAT },
+    heatmap: { enabled: on('heatmap') },
+    review: { enabled: on('review') },
+    favorites: { enabled: on('favorites') },
+    writingStats: { enabled: on('writingStats') },
+    focus: { enabled: on('focus'), dim: false },
+    icons: { enabled: on('icons') },
+    memory: { enabled: on('memory'), folder: DEFAULT_MEMORY_FOLDER },
+    notifications: { enabled: on('notifications') },
+    calendar: { enabled: on('calendar') },
+    shortcuts: { enabled: on('shortcuts') },
+    mcp: { enabled: on('mcp') },
+    database: { enabled: on('database') },
+    tickets: { enabled: on('tickets') },
+    presentation: { enabled: on('presentation') },
+    linkPreview: { enabled: on('linkPreview') },
+    habits: { enabled: on('habits') },
+    minigame: { enabled: on('minigame') },
+    cockpit: { enabled: on('cockpit') },
+    callouts: { enabled: on('callouts') },
+    calendarView: { enabled: on('calendarView') },
+    activity: { enabled: on('activity') },
+    mentions: { enabled: on('mentions') },
+    comments: { enabled: on('comments') },
+    plugins,
+  };
+}
+
+/**
+ * Normalizes feature settings. PARA and Zettelkasten are the standard features and on unless turned off (or
+ * disabled in `defaults`); recipe import is pre-enabled when its standard folder already exists in `existingFolders`.
  * Daily notes default to enabled with "0 Daily/YYYY/MM/YYYY-MM-DD.md" unless explicitly turned off.
  */
-export function normalizeFeatures(raw: unknown, existingFolders: string[] = []): FeatureSettings {
+export function normalizeFeatures(raw: unknown, existingFolders: string[] = [], defaults?: FeatureDefaults): FeatureSettings {
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
   const rawPara = obj.para && typeof obj.para === 'object' && !Array.isArray(obj.para) ? (obj.para as Record<string, unknown>) : undefined;
   const rawParaFolders =
@@ -263,12 +413,13 @@ export function normalizeFeatures(raw: unknown, existingFolders: string[] = []):
     obj.heatmap && typeof obj.heatmap === 'object' && !Array.isArray(obj.heatmap) ? (obj.heatmap as Record<string, unknown>) : undefined;
 
   const hasExistingRecipe = hasFolderPrefix(existingFolders, DEFAULT_RECIPE_FOLDER);
+  const def = (key: FeatureKey, builtIn: boolean) => (defaults && typeof defaults[key] === 'boolean' ? defaults[key] : builtIn);
 
   // PARA and Zettelkasten are the standard features: on unless turned off
-  const paraEnabled = typeof rawPara?.enabled === 'boolean' ? rawPara.enabled : true;
-  const zettelEnabled = typeof rawZettel?.enabled === 'boolean' ? rawZettel.enabled : true;
-  const recipeEnabled = typeof rawRecipe?.enabled === 'boolean' ? rawRecipe.enabled : hasExistingRecipe;
-  const dailyEnabled = typeof rawDaily?.enabled === 'boolean' ? rawDaily.enabled : true;
+  const paraEnabled = typeof rawPara?.enabled === 'boolean' ? rawPara.enabled : def('para', true);
+  const zettelEnabled = typeof rawZettel?.enabled === 'boolean' ? rawZettel.enabled : def('zettel', true);
+  const recipeEnabled = typeof rawRecipe?.enabled === 'boolean' ? rawRecipe.enabled : def('recipe', hasExistingRecipe);
+  const dailyEnabled = typeof rawDaily?.enabled === 'boolean' ? rawDaily.enabled : def('daily', true);
 
   const defaultRecipeFolder =
     paraEnabled || hasExistingRecipe || hasFolderPrefix(existingFolders, DEFAULT_PARA_FOLDERS.resources)
@@ -298,48 +449,48 @@ export function normalizeFeatures(raw: unknown, existingFolders: string[] = []):
       folder: cleanDailyFolder(rawDaily?.folder, DEFAULT_DAILY_FOLDER),
       format: cleanDailyFormat(rawDaily?.format, DEFAULT_DAILY_FORMAT),
     },
-    weekly: periodicSettings(obj.weekly, DEFAULT_WEEKLY_FOLDER, DEFAULT_WEEKLY_FORMAT),
-    monthly: periodicSettings(obj.monthly, DEFAULT_MONTHLY_FOLDER, DEFAULT_MONTHLY_FORMAT),
+    weekly: periodicSettings(obj.weekly, DEFAULT_WEEKLY_FOLDER, DEFAULT_WEEKLY_FORMAT, def('weekly', false)),
+    monthly: periodicSettings(obj.monthly, DEFAULT_MONTHLY_FOLDER, DEFAULT_MONTHLY_FORMAT, def('monthly', false)),
     heatmap: {
-      enabled: rawHeatmap?.enabled === true,
+      enabled: typeof rawHeatmap?.enabled === 'boolean' ? rawHeatmap.enabled : def('heatmap', false),
     },
     review: {
-      enabled: optInFlag(obj.review),
+      enabled: flagWithDefault(obj.review, def('review', false)),
     },
     favorites: {
-      enabled: optInFlag(obj.favorites),
+      enabled: flagWithDefault(obj.favorites, def('favorites', false)),
     },
     writingStats: {
-      enabled: optOutFlag(obj.writingStats),
+      enabled: flagWithDefault(obj.writingStats, def('writingStats', true)),
     },
     focus: {
-      enabled: optOutFlag(obj.focus),
+      enabled: flagWithDefault(obj.focus, def('focus', true)),
       dim: !!obj.focus && typeof obj.focus === 'object' && (obj.focus as Record<string, unknown>).dim === true,
     },
     icons: {
-      enabled: optInFlag(obj.icons),
+      enabled: flagWithDefault(obj.icons, def('icons', false)),
     },
     memory: {
-      enabled: optInFlag(obj.memory),
+      enabled: flagWithDefault(obj.memory, def('memory', false)),
       folder: cleanFeatureFolder(obj.memory && typeof obj.memory === 'object' ? (obj.memory as Record<string, unknown>).folder : undefined, DEFAULT_MEMORY_FOLDER),
     },
     // Existed before features could be switched: stay on until turned off (new spaces start with them off)
-    notifications: { enabled: optOutFlag(obj.notifications) },
-    calendar: { enabled: optOutFlag(obj.calendar) },
-    shortcuts: { enabled: optOutFlag(obj.shortcuts) },
-    mcp: { enabled: optOutFlag(obj.mcp) },
-    database: { enabled: optInFlag(obj.database) },
-    tickets: { enabled: optInFlag(obj.tickets) },
-    presentation: { enabled: optInFlag(obj.presentation) },
-    linkPreview: { enabled: optInFlag(obj.linkPreview) },
-    habits: { enabled: optInFlag(obj.habits) },
-    minigame: { enabled: optInFlag(obj.minigame) },
-    cockpit: { enabled: optInFlag(obj.cockpit) },
-    callouts: { enabled: optOutFlag(obj.callouts) },
-    calendarView: { enabled: optOutFlag(obj.calendarView) },
-    activity: { enabled: optOutFlag(obj.activity) },
-    mentions: { enabled: optOutFlag(obj.mentions) },
-    comments: { enabled: optOutFlag(obj.comments) },
+    notifications: { enabled: flagWithDefault(obj.notifications, def('notifications', true)) },
+    calendar: { enabled: flagWithDefault(obj.calendar, def('calendar', true)) },
+    shortcuts: { enabled: flagWithDefault(obj.shortcuts, def('shortcuts', true)) },
+    mcp: { enabled: flagWithDefault(obj.mcp, def('mcp', true)) },
+    database: { enabled: flagWithDefault(obj.database, def('database', false)) },
+    tickets: { enabled: flagWithDefault(obj.tickets, def('tickets', false)) },
+    presentation: { enabled: flagWithDefault(obj.presentation, def('presentation', false)) },
+    linkPreview: { enabled: flagWithDefault(obj.linkPreview, def('linkPreview', false)) },
+    habits: { enabled: flagWithDefault(obj.habits, def('habits', false)) },
+    minigame: { enabled: flagWithDefault(obj.minigame, def('minigame', false)) },
+    cockpit: { enabled: flagWithDefault(obj.cockpit, def('cockpit', false)) },
+    callouts: { enabled: flagWithDefault(obj.callouts, def('callouts', true)) },
+    calendarView: { enabled: flagWithDefault(obj.calendarView, def('calendarView', true)) },
+    activity: { enabled: flagWithDefault(obj.activity, def('activity', true)) },
+    mentions: { enabled: flagWithDefault(obj.mentions, def('mentions', true)) },
+    comments: { enabled: flagWithDefault(obj.comments, def('comments', true)) },
     plugins: pluginFlags(obj.plugins),
   };
 }

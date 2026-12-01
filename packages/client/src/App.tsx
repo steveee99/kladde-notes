@@ -64,6 +64,7 @@ const TrashView = lazy(() => import('./views/Trash').then((m) => ({ default: m.T
 const ShortcutsSettingsView = lazy(() => import('./views/ShortcutsSettings').then((m) => ({ default: m.ShortcutsSettingsView })));
 const ClipRoute = lazy(() => import('./views/ClipRoute').then((m) => ({ default: m.ClipRoute })));
 const ConfluenceSettingsView = lazy(() => import('./views/ConfluenceSettings').then((m) => ({ default: m.ConfluenceSettingsView })));
+const CredentialsSettingsView = lazy(() => import('./views/CredentialsSettings').then((m) => ({ default: m.CredentialsSettingsView })));
 // Pages of build-time plugins (`/p/<id>/…`, docs/PLUGINS.md)
 const PluginRoute = lazy(() => import('./plugins/PluginRoute').then((m) => ({ default: m.PluginRoute })));
 
@@ -205,6 +206,7 @@ export function App() {
       applyAccentOf(cached);
       vault.standalone = !!cached.standalone;
       vault.online = !!cached.online;
+      vault.defaultFeatures = cached.defaultFeatures ?? {};
       vault.actorName = cached.username;
       void vault.open(cached.id);
     }
@@ -214,6 +216,7 @@ export function App() {
   const signedIn = useCallback((user: Me) => {
     applyAccentOf(user);
     vault.standalone = !!user.standalone;
+    vault.defaultFeatures = user.defaultFeatures ?? {};
     // The server switched between offline and online mode: the vault starts again with the other local store
     if (vault.online !== !!user.online) {
       vault.close();
@@ -236,6 +239,7 @@ export function App() {
 
   const signedOut = useCallback(() => {
     vault.standalone = false;
+    vault.defaultFeatures = {};
     try {
       localStorage.removeItem(ME_KEY);
     } catch {
@@ -341,6 +345,7 @@ export function App() {
   else if (path === '/settings/templates') page = <TemplatesView />;
   else if (path === '/settings/export') page = <AccountExportView />;
   else if (path === '/settings/mcp') page = <McpSettingsView />;
+  else if (path === '/settings/credentials' && !me.standalone) page = <CredentialsSettingsView />;
   else if (path === '/settings/confluence') page = <ConfluenceSettingsView />;
   else if (path === '/settings/import' && !me.standalone) page = <ImportSettingsView />;
   else if (path === '/settings/calendar' && !me.standalone) page = <CalendarSettingsView />;

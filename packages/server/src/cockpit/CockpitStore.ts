@@ -14,6 +14,8 @@ export interface GitlabConnection {
 
 /** A personal Jira connection: Cloud with e-mail and API token, Data Center with a personal access token */
 export interface JiraConnection {
+  /** Admin-configured Atlassian server id when selected from the list */
+  instanceId?: string;
   url: string;
   kind: 'cloud' | 'datacenter';
   email: string;

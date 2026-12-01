@@ -4,6 +4,11 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: Default features for new accounts can now be configured on the server/Docker container via `DEFAULT_FEATURES` (e.g. `DEFAULT_FEATURES=cockpit,-para` to enable Cockpit and disable PARA by default).
+- New: Central credentials page under Settings → Credentials for GitLab and Atlassian. Atlassian credentials are shared between Jira in the Cockpit and Confluence export (with an optional separate Confluence token for Data Center).
+- New: Admins can configure Atlassian servers (Cloud or Data Center, via Settings → Administration → Atlassian or `ATLASSIAN_*` environment variables) so users can select a server from a list instead of typing server URLs.
+- New: GitLab sign-in and account linking now adopt the GitLab profile picture automatically when the account does not have one yet (never overwriting an existing picture).
+
 ## [2.34.0] – 2026-11-30
 
 - Changed: Start page widgets now appear in Cockpit-style boxes and are distributed evenly across the two columns instead of stacking most widgets on the right side.
