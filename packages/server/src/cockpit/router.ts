@@ -85,10 +85,33 @@ export function cockpitRouter(opts: CockpitRouterOptions): express.Router {
     })
   );
 
+  router.put(
+    '/connections/jenkins/:id',
+    rateLimit(30, 10 * 60_000),
+    handle(async (req, res) => {
+      try {
+        const conn = await service.connectJenkins(req.user!.id, { ...(req.body ?? {}), id: req.params.id });
+        audit.record('cockpit_connected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: `jenkins ${new URL(conn.url).host}` });
+        res.json(service.connections(req.user!.id));
+      } catch (err) {
+        connectFail(res, err);
+      }
+    })
+  );
+
+  router.delete('/connections/jenkins/:id', (req, res) => {
+    if (service.disconnectJenkins(req.user!.id, req.params.id)) {
+      audit.record('cockpit_disconnected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: `jenkins ${req.params.id}` });
+    }
+    res.json(service.connections(req.user!.id));
+  });
+
   router.delete('/connections/:provider', (req, res) => {
     const provider = req.params.provider as CockpitProvider;
     if (!PROVIDERS.includes(provider) || provider === 'plugin') return void res.status(404).json({ error: 'Nicht gefunden' });
-    if (service.disconnect(req.user!.id, provider)) audit.record('cockpit_disconnected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: provider });
+    const id = provider === 'jenkins' && typeof req.query.id === 'string' && req.query.id.trim() ? req.query.id.trim() : undefined;
+    const removed = id ? service.disconnectJenkins(req.user!.id, id) : service.disconnect(req.user!.id, provider);
+    if (removed) audit.record('cockpit_disconnected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: id ? `jenkins ${id}` : provider });
     res.json(service.connections(req.user!.id));
   });
 

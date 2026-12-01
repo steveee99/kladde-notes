@@ -4,7 +4,7 @@ import { CalendarCheck, CalendarDays, CalendarMonth, FileText, Flame, Home, Spee
 import { openSearch, SearchDialogHost } from './SearchDialog';
 import { isHiddenPath, APP_VERSION, INBOX_FOLDER, Me, projectTitleOf, splitPath } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
-import { navigate, usePath } from '../lib/router';
+import { navigate, usePath, useSearch } from '../lib/router';
 import { toggleMaterialSidebarMode, useMaterialSidebarMode } from '../lib/sidebarMode';
 import { SidebarResizeHandle } from './SidebarResizeHandle';
 import { useSidebarWidth } from '../lib/sidebarWidth';
@@ -210,6 +210,7 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
   const [capture, setCapture] = useState(false);
   const [rightHost, setRightHost] = useState<HTMLDivElement | null>(null);
   const path = usePath();
+  const search = useSearch();
   const noteId = path.startsWith('/n/') ? decodeURIComponent(path.slice(3)) : null;
   // Counts of what the lists show: database notes are in none of them
   const listed = vault.list().filter((n) => !isHiddenPath(n.path));
@@ -232,8 +233,11 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
   const showDailyRail = features.daily.enabled && (!locked || !!dailyNote);
   const settingsActive = path === '/settings' || path.startsWith('/settings/');
   // Focus mode: only the open note remains, without navigation or side panels
+  // TV mode: cockpit dashboard fills the entire viewport without header, menu or scrollbars
   const focusMode = useFocusMode();
   const focus = focusMode && !!noteId && features.focus.enabled;
+  const tv = features.cockpit.enabled && (path === '/cockpit' || path.startsWith('/cockpit/')) && new URLSearchParams(search).get('tv') === '1';
+  const chromeOff = focus || tv;
   useSidePanelShortcut();
   useEffect(() => onCaptureRequest(() => setCapture(true)), []);
   // Ctrl/⌘+Shift+E opens the capture dialog from everywhere (not in read-only mode)
@@ -270,7 +274,7 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
         layout) paint a dark blur over the top of the page and only leave it out over such a bar. box-content keeps
         the 48px for the content when the status bar adds a top inset.
       */}
-      {!focus && (
+      {!chromeOff && (
         <header className="sticky top-0 z-20 hidden box-content h-12 shrink-0 items-center gap-3 border-b border-line bg-bar pl-2 pr-3 [--pad-top:0px] safe-top nav:flex">
           <button type="button" onClick={() => navigate('/')} className="flex shrink-0 items-center gap-2 rounded-md px-2 py-1 outline-none focus-visible:ring-2 focus-visible:ring-acc" title={t('nav.home')}>
             <AppLogo size={22} />
@@ -308,7 +312,7 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
         </header>
       )}
       <div className="flex min-h-0 min-w-0 flex-1">
-        {!focus && (
+        {!chromeOff && (
           <nav aria-label={t('nav.navigationLabel')} className="hidden w-[52px] shrink-0 flex-col items-center gap-1 overflow-y-auto overflow-x-hidden border-r border-line bg-bar py-2 scrollbar-thin nav:flex">
             {/*
               Three groups: the day (Home, daily note, notes), the work (tasks … inbox) and the overview (graph, tags …).
@@ -349,7 +353,7 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
             )}
           </nav>
         )}
-        {!focus && panelOpen && (
+        {!chromeOff && panelOpen && (
           <aside aria-label={settingsRoute ? t('settings.title') : t('nav.folders')} className="relative hidden shrink-0 border-r border-line bg-panel nav:flex" style={{ width: sidebarWidth }}>
             <div className="flex min-h-0 w-full flex-col overflow-hidden">
               {settingsRoute && settingsNavInPanel && isAdmin && isAdminPath(path) ? (
@@ -385,8 +389,8 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
           </div>
         )}
 
-        <div className={`flex min-w-0 flex-1 flex-col ${focus ? 'safe-top' : ''}`}>
-          <header className={`sticky top-0 z-20 min-h-14 min-w-0 items-center gap-1 border-b border-line bg-bar [--pad-x:0.25rem] safe-top safe-x nav:hidden ${focus ? 'hidden' : 'flex'}`}>
+        <div className={`flex min-w-0 flex-1 flex-col ${chromeOff ? 'safe-top' : ''}`}>
+          <header className={`sticky top-0 z-20 min-h-14 min-w-0 items-center gap-1 border-b border-line bg-bar [--pad-x:0.25rem] safe-top safe-x nav:hidden ${chromeOff ? 'hidden' : 'flex'}`}>
             <button className="btn-icon shrink-0" onClick={() => setDrawer(true)} aria-label={t('nav.openMenu')}>
               <Menu size={22} />
             </button>
@@ -406,18 +410,18 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
               <SyncBadge />
             </div>
           </header>
-          {!focus && <NoteTabs />}
+          {!chromeOff && <NoteTabs />}
           <div className="flex min-h-0 min-w-0 flex-1">
             <RightPaneHostContext.Provider value={rightHost}>
-              <main className={`vt-main min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg scrollbar-thin ${!noteId ? 'pb-24 nav:pb-16' : ''}`}>{children}</main>
+              <main className={`vt-main min-h-0 min-w-0 flex-1 bg-bg scrollbar-thin ${tv ? 'overflow-hidden pb-0' : `overflow-y-auto ${!noteId ? 'pb-24 nav:pb-16' : ''}`}`}>{children}</main>
             </RightPaneHostContext.Provider>
-            <div ref={setRightHost} className={`no-print hidden shrink-0 border-l border-line bg-panel empty:hidden ${focus ? '' : 'lg:flex'}`} />
+            <div ref={setRightHost} className={`no-print hidden shrink-0 border-l border-line bg-panel empty:hidden ${chromeOff ? '' : 'lg:flex'}`} />
           </div>
           {/*
             Bottom navigation bar (phones, and tablets in portrait): on tablets (`tablet:` screen) it has room for
             more destinations; phones keep the five main ones, so a tablet reaches daily note, search, tags and graph without opening the drawer.
           */}
-          <nav aria-label={t('nav.navigationLabel')} className={`bottom-bar border-t border-line bg-bar safe-x nav:hidden ${focus ? 'hidden' : 'flex'}`}>
+          <nav aria-label={t('nav.navigationLabel')} className={`bottom-bar border-t border-line bg-bar safe-x nav:hidden ${chromeOff ? 'hidden' : 'flex'}`}>
             <NavItem bar to="/" Icon={Home} label={t('nav.home')} />
             {showDailyRail && (
               <Destination bar className="hidden tablet:flex" active={dailyActive} onClick={() => void openTodayDailyNote()} Icon={CalendarDays} label={t('daily.navShort')} title={t('daily.todayBtn')} />
@@ -447,7 +451,7 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
         </div>
       </div>
       {/* Status bar (desktop): sync state, counts, version */}
-      {!focus && (
+      {!chromeOff && (
         <footer aria-label={t('nav.statusBar')} className="no-print m3-status hidden h-6 shrink-0 items-center gap-4 border-t border-line bg-bar px-2.5 font-mono text-[11px] text-muted nav:flex">
           <SyncBadge status />
           {vault.lastSeq !== null && !DEMO && (
@@ -463,7 +467,7 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
         </footer>
       )}
       {/* Phones: a square capture button above the navigation bar; the desktop has it in the top bar */}
-      {!noteId && (
+      {!chromeOff && !noteId && (
         <button
           className="edit-only state-layer fixed bottom-[calc(6rem+max(0px,env(safe-area-inset-bottom)-1.5rem))] right-4 z-30 flex h-14 w-14 items-center justify-center rounded-[14px] bg-acc text-on-acc shadow-elevation-2 transition-transform duration-150 active:scale-95 nav:hidden"
           onClick={() => setCapture(true)}

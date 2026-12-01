@@ -10,6 +10,8 @@ import {
   blankLayoutWidget,
   blankWidget,
   cockpitBlockMarkdown,
+  COCKPIT_ACTION_ICONS,
+  COCKPIT_ACTION_POSITIONS,
   COCKPIT_FILTER_OPS,
   COCKPIT_HEATMAP_RUNS,
   COCKPIT_LAYOUT_KINDS,
@@ -28,6 +30,8 @@ import {
   readShared,
   shareWidget,
   sourceDef,
+  type CockpitActionIcon,
+  type CockpitActionPosition,
   type CockpitDashboardItem,
   type CockpitFilter,
   type CockpitFilterOp,
@@ -44,6 +48,7 @@ import {
   type CockpitTone,
   type CockpitWidget,
   type CockpitWidgetAction,
+  type JenkinsCredentialInfo,
 } from '@kladde/shared';
 import { ensureConnections, useConnections } from '../data/cockpit';
 import { ClipboardPaste, Code, Copy, Plus, Trash2, X } from '../lib/icons';
@@ -53,7 +58,7 @@ import { useModal } from '../lib/modal';
 import { showToast } from '../lib/toast';
 import { Dropdown } from './Dropdown';
 import { Switch } from './Switch';
-import { LayoutCard, WidgetCard } from './CockpitWidget';
+import { ACTION_ICONS, LayoutCard, WidgetCard } from './CockpitWidget';
 
 const OP_KEYS: Record<CockpitFilterOp, I18nKey> = {
   eq: 'cockpit.op.eq',
@@ -79,6 +84,32 @@ const TONE_KEYS: Record<CockpitTone, I18nKey> = { amber: 'cockpit.tone.amber', r
 const STATE_TONE_KEYS: Record<CockpitStateTone, I18nKey> = { ...TONE_KEYS, neutral: 'cockpit.tone.neutral' };
 const STATE_ICON_KEYS: Record<CockpitStateIcon, I18nKey> = { check: 'cockpit.icon.check', warning: 'cockpit.icon.warning', error: 'cockpit.icon.error', clock: 'cockpit.icon.clock', info: 'cockpit.icon.info', none: 'cockpit.icon.none' };
 const STATE_SIGNS: Record<CockpitStateOp, string> = { eq: '=', ne: '≠', gt: '>', ge: '≥', lt: '<', le: '≤' };
+const ACTION_POS_KEYS: Record<CockpitActionPosition, I18nKey> = {
+  footer: 'cockpit.actionPos.footer',
+  header: 'cockpit.actionPos.header',
+};
+const ACTION_ICON_KEYS: Record<CockpitActionIcon, I18nKey> = {
+  link: 'cockpit.actionIcon.link',
+  jobs: 'cockpit.actionIcon.jobs',
+  mr: 'cockpit.actionIcon.mr',
+  compare: 'cockpit.actionIcon.compare',
+  branch: 'cockpit.actionIcon.branch',
+  project: 'cockpit.actionIcon.project',
+  group: 'cockpit.actionIcon.group',
+  jira: 'cockpit.actionIcon.jira',
+  globe: 'cockpit.actionIcon.globe',
+  activity: 'cockpit.actionIcon.activity',
+  code: 'cockpit.actionIcon.code',
+  doc: 'cockpit.actionIcon.doc',
+  zap: 'cockpit.actionIcon.zap',
+  clock: 'cockpit.actionIcon.clock',
+  settings: 'cockpit.actionIcon.settings',
+  dashboard: 'cockpit.actionIcon.dashboard',
+  database: 'cockpit.actionIcon.database',
+  check: 'cockpit.actionIcon.check',
+  star: 'cockpit.actionIcon.star',
+  bookmark: 'cockpit.actionIcon.bookmark',
+};
 /** "0 is green, more is red": the usual pair for a count that should stay at zero */
 const TRAFFIC_LIGHT = (lang: Lang): CockpitState[] => [
   { op: 'eq', value: 0, label: tl(lang, 'cockpit.state.okLabel'), icon: 'check', tone: 'green' },
@@ -101,9 +132,44 @@ function StateRow({ state, onChange, onRemove, lang }: { state: CockpitState; on
   );
 }
 
-function ParamField({ def, value, onChange, lang }: { def: CockpitParamDef; value: CockpitParamValue | undefined; onChange: (v: CockpitParamValue | undefined) => void; lang: Lang }) {
+function ParamField({
+  def,
+  value,
+  onChange,
+  lang,
+  jenkinsInstances,
+}: {
+  def: CockpitParamDef;
+  value: CockpitParamValue | undefined;
+  onChange: (v: CockpitParamValue | undefined) => void;
+  lang: Lang;
+  jenkinsInstances?: JenkinsCredentialInfo[];
+}) {
   const id = useId();
   const label = def.label[lang];
+  if (jenkinsInstances) {
+    const current = typeof value === 'string' ? value : '';
+    const options = [
+      { value: '', label: tl(lang, 'cockpit.jenkinsDefaultInstance') },
+      ...jenkinsInstances.map((j) => {
+        let host = j.url;
+        try {
+          host = new URL(j.url).host;
+        } catch {
+          /* keep URL */
+        }
+        return { value: j.id, label: j.name && j.name !== host ? `${j.name} (${host})` : j.name || host };
+      }),
+    ];
+    if (current && !options.some((o) => o.value === current)) options.push({ value: current, label: current });
+    return (
+      <label className="block">
+        <span className="mb-1 block text-label-m text-muted">{label}</span>
+        <Dropdown aria-label={label} value={current} options={options} onChange={(v) => onChange(v)} />
+        {def.hint && <span className="mt-1 block text-caption text-faint">{def.hint[lang]}</span>}
+      </label>
+    );
+  }
   if (def.type === 'bool')
     return (
       <div className="flex items-center justify-between gap-3">
@@ -247,6 +313,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
       states: w.states,
       ...(w.actions ? { actions: w.actions } : {}),
       ...(w.hideBuiltInActions ? { hideBuiltInActions: true } : {}),
+      ...(w.builtInActionsPosition ? { builtInActionsPosition: w.builtInActionsPosition } : {}),
     });
   };
   const changeLayout = (kind: CockpitLayoutKind) => {
@@ -387,7 +454,14 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
               <>
                 <Section title={tl(lang, 'cockpit.params')}>
                   {def.params.map((p) => (
-                    <ParamField key={p.key} def={p} value={w.source.params[p.key]} lang={lang} onChange={(v) => setParam(p.key, v)} />
+                    <ParamField
+                      key={p.key}
+                      def={p}
+                      value={w.source.params[p.key]}
+                      lang={lang}
+                      jenkinsInstances={def.provider === 'jenkins' && p.key === 'instance' ? connections?.jenkinsInstances ?? (connections?.jenkins ? [connections.jenkins] : []) : undefined}
+                      onChange={(v) => setParam(p.key, v)}
+                    />
                   ))}
                   <p className="text-caption text-faint">{tl(lang, 'cockpit.varsHint')}</p>
                 </Section>
@@ -556,36 +630,99 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                       }}
                     />
                   </div>
-                  <p className="text-caption text-faint">{tl(lang, 'cockpit.showBuiltInActionsHint')}</p>
-                  {(w.actions ?? []).map((act, i) => (
-                    <div key={act.id} className="flex flex-wrap items-center gap-1.5" data-cockpit-custom-action>
-                      <input
-                        className="input w-36"
-                        aria-label={tl(lang, 'cockpit.actionLabel')}
-                        placeholder={tl(lang, 'cockpit.actionLabel')}
-                        maxLength={80}
-                        value={act.label}
-                        onChange={(e) => setActions((w.actions ?? []).map((x, j) => (j === i ? { ...x, label: e.target.value } : x)))}
-                      />
-                      <input
-                        className="input min-w-0 flex-1 basis-40 font-mono text-body-s"
-                        aria-label={tl(lang, 'cockpit.actionUrl')}
-                        placeholder="https://…"
-                        maxLength={1000}
-                        value={act.url}
-                        onChange={(e) => setActions((w.actions ?? []).map((x, j) => (j === i ? { ...x, url: e.target.value } : x)))}
-                      />
-                      <button
-                        type="button"
-                        className="btn-icon h-8 w-8"
-                        onClick={() => setActions((w.actions ?? []).filter((_, j) => j !== i))}
-                        title={tl(lang, 'common.delete')}
-                        aria-label={tl(lang, 'common.delete')}
-                      >
-                        <Trash2 size={15} />
-                      </button>
+                  {!w.hideBuiltInActions && (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-body-s text-muted">{tl(lang, 'cockpit.actionPosition')}</span>
+                      <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.actionPosition')}>
+                        {COCKPIT_ACTION_POSITIONS.map((pos) => (
+                          <button
+                            key={pos}
+                            type="button"
+                            aria-pressed={(w.builtInActionsPosition ?? 'footer') === pos}
+                            onClick={() => {
+                              if (pos === 'footer') {
+                                const { builtInActionsPosition: _p, ...rest } = w;
+                                update(rest);
+                              } else {
+                                patch({ builtInActionsPosition: pos });
+                              }
+                            }}
+                            data-cockpit-builtin-pos={pos}
+                          >
+                            {tl(lang, ACTION_POS_KEYS[pos])}
+                          </button>
+                        ))}
+                      </div>
                     </div>
-                  ))}
+                  )}
+                  <p className="text-caption text-faint">{tl(lang, 'cockpit.showBuiltInActionsHint')}</p>
+                  {(w.actions ?? []).map((act, i) => {
+                    const iconKey: CockpitActionIcon = act.icon && act.icon in ACTION_ICONS ? act.icon : 'link';
+                    const ActIcon = ACTION_ICONS[iconKey];
+                    const pos: CockpitActionPosition = act.position === 'header' ? 'header' : 'footer';
+                    const updateAct = (next: CockpitWidgetAction) => setActions((w.actions ?? []).map((x, j) => (j === i ? next : x)));
+                    return (
+                      <div key={act.id} className="space-y-1.5 rounded-md border border-line bg-bg/50 p-2" data-cockpit-custom-action>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Dropdown
+                            aria-label={tl(lang, 'cockpit.actionIcon')}
+                            className="w-36"
+                            leadingIcon={<ActIcon size={15} />}
+                            value={iconKey}
+                            options={COCKPIT_ACTION_ICONS.map((k) => ({ value: k, label: tl(lang, ACTION_ICON_KEYS[k]) }))}
+                            onChange={(v) => {
+                              const nextIcon = v as CockpitActionIcon;
+                              if (nextIcon === 'link') {
+                                const { icon: _i, ...rest } = act;
+                                updateAct(rest);
+                              } else {
+                                updateAct({ ...act, icon: nextIcon });
+                              }
+                            }}
+                          />
+                          <input
+                            className="input min-w-0 flex-1 basis-28"
+                            aria-label={tl(lang, 'cockpit.actionLabel')}
+                            placeholder={tl(lang, 'cockpit.actionLabel')}
+                            maxLength={80}
+                            value={act.label}
+                            onChange={(e) => updateAct({ ...act, label: e.target.value })}
+                          />
+                          <Dropdown
+                            aria-label={tl(lang, 'cockpit.actionPosition')}
+                            className="w-40"
+                            value={pos}
+                            options={COCKPIT_ACTION_POSITIONS.map((p) => ({ value: p, label: tl(lang, ACTION_POS_KEYS[p]) }))}
+                            onChange={(v) => {
+                              if (v === 'footer') {
+                                const { position: _p, ...rest } = act;
+                                updateAct(rest);
+                              } else {
+                                updateAct({ ...act, position: 'header' });
+                              }
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="btn-icon h-8 w-8"
+                            onClick={() => setActions((w.actions ?? []).filter((_, j) => j !== i))}
+                            title={tl(lang, 'common.delete')}
+                            aria-label={tl(lang, 'common.delete')}
+                          >
+                            <Trash2 size={15} />
+                          </button>
+                        </div>
+                        <input
+                          className="input w-full font-mono text-body-s"
+                          aria-label={tl(lang, 'cockpit.actionUrl')}
+                          placeholder="https://…"
+                          maxLength={1000}
+                          value={act.url}
+                          onChange={(e) => updateAct({ ...act, url: e.target.value })}
+                        />
+                      </div>
+                    );
+                  })}
                   <button
                     type="button"
                     className="btn-text"

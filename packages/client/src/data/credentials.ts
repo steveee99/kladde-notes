@@ -90,9 +90,10 @@ export async function removeAtlassianCredential(): Promise<UserCredentials> {
   return next;
 }
 
-export async function saveJenkinsCredential(body: Record<string, unknown>): Promise<UserCredentials> {
+export async function saveJenkinsCredential(body: Record<string, unknown>, id?: string): Promise<UserCredentials> {
   try {
-    const next = await api<UserCredentials>('/credentials/jenkins', { method: 'PUT', json: body });
+    const url = id ? `/credentials/jenkins/${encodeURIComponent(id)}` : '/credentials/jenkins';
+    const next = await api<UserCredentials>(url, { method: 'PUT', json: body });
     setCredentialsState(next);
     void refreshConnections();
     return next;
@@ -101,8 +102,9 @@ export async function saveJenkinsCredential(body: Record<string, unknown>): Prom
   }
 }
 
-export async function removeJenkinsCredential(): Promise<UserCredentials> {
-  const next = await api<UserCredentials>('/credentials/jenkins', { method: 'DELETE' });
+export async function removeJenkinsCredential(id?: string): Promise<UserCredentials> {
+  const url = id ? `/credentials/jenkins/${encodeURIComponent(id)}` : '/credentials/jenkins';
+  const next = await api<UserCredentials>(url, { method: 'DELETE' });
   setCredentialsState(next);
   void refreshConnections();
   return next;

@@ -3,7 +3,7 @@
  * their groups, each a grid of live widgets (views/CockpitWidget.tsx) that read GitLab and Jira with the user's own
  * connections. Dashboards are hidden notes (data/cockpit.ts); widgets and whole dashboards travel as JSON.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { COCKPIT_MAX_COLUMNS, defaultDashboard, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, widgetVariables, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
 import {
   createDashboard,
@@ -17,10 +17,10 @@ import {
   type DashboardRef,
 } from '../data/cockpit';
 import { useVault, vault } from '../data/vault';
-import { ArrowDown, ArrowUp, ClipboardPaste, Copy, KeyRound, LayoutGrid, Pencil, Plus, RefreshCw, Speed, Trash2, Variables } from '../lib/icons';
+import { ArrowDown, ArrowUp, ClipboardPaste, CloseFullscreen, Copy, KeyRound, LayoutGrid, Monitor, Pencil, Plus, RefreshCw, Speed, Trash2, Variables } from '../lib/icons';
 import { copyText } from '../lib/clipboard';
 import { tl, useLang } from '../lib/i18n';
-import { navigate } from '../lib/router';
+import { navigate, useSearch } from '../lib/router';
 import { useReadOnly } from '../lib/readOnly';
 import { showToast } from '../lib/toast';
 import { PageBody, PageHeader } from './PageHeader';
@@ -62,6 +62,31 @@ function spanClass(width: number, columns: number): string {
   const n = Math.max(1, Math.min(COCKPIT_MAX_COLUMNS, columns));
   const w = Math.max(1, Math.min(n, width));
   return `${MD_SPAN[Math.min(w, 2)]} ${LG_SPAN[Math.min(w, 3)]} ${XL_SPAN[w]}`;
+}
+
+/** TV mode: computes grid row tracks so headings/dividers take `auto` and widget rows split remaining height (`1fr`) */
+function tvRowTemplate(items: CockpitDashboardItem[], columns: number): string {
+  const cols = Math.max(1, Math.min(COCKPIT_MAX_COLUMNS, columns));
+  const rows: ('auto' | 'fr')[] = [];
+  let used = 0;
+  let hasWidget = false;
+  for (const item of items) {
+    const span = Math.max(1, Math.min(cols, item.width));
+    if (used > 0 && used + span > cols) {
+      rows.push(hasWidget ? 'fr' : 'auto');
+      used = 0;
+      hasWidget = false;
+    }
+    used += span;
+    if (!isLayoutWidget(item)) hasWidget = true;
+    if (used >= cols) {
+      rows.push(hasWidget ? 'fr' : 'auto');
+      used = 0;
+      hasWidget = false;
+    }
+  }
+  if (used > 0) rows.push(hasWidget ? 'fr' : 'auto');
+  return rows.map((r) => (r === 'auto' ? 'auto' : 'minmax(0, 1fr)')).join(' ') || 'minmax(0, 1fr)';
 }
 
 function WidgetTile({ widget, dashboard, index, canEdit, onEdit, onChange, onConnect, onSetVar }: {
@@ -366,6 +391,9 @@ export function CockpitView({ id }: { id?: string }) {
   const { connections } = useConnections();
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [showTvExit, setShowTvExit] = useState(false);
+  const tvHideTimer = useRef<number | null>(null);
+  const search = useSearch();
   const enabled = vault.features().cockpit.enabled;
 
   useEffect(() => {
@@ -376,6 +404,34 @@ export function CockpitView({ id }: { id?: string }) {
   const current: DashboardRef | undefined = list.find((d) => d.noteId === id) ?? list[0];
   const d = current?.dashboard;
   const canEdit = !!current?.canEdit && !locked;
+  const tv = enabled && !!d && new URLSearchParams(search).get('tv') === '1';
+
+  const exitTv = () => navigate(current ? `/cockpit/${current.noteId}` : '/cockpit');
+
+  useEffect(() => {
+    if (!tv) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !dialog) {
+        e.preventDefault();
+        exitTv();
+      }
+    };
+    const reveal = () => {
+      setShowTvExit(true);
+      if (tvHideTimer.current) window.clearTimeout(tvHideTimer.current);
+      tvHideTimer.current = window.setTimeout(() => setShowTvExit(false), 2500);
+    };
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('pointermove', reveal);
+    window.addEventListener('touchstart', reveal);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('pointermove', reveal);
+      window.removeEventListener('touchstart', reveal);
+      if (tvHideTimer.current) window.clearTimeout(tvHideTimer.current);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tv, dialog, current?.noteId]);
 
   const save = (next: CockpitDashboard) => current && void saveDashboard(current.noteId, next).catch(fail);
   const create = async (next: CockpitDashboard, group?: string) => {
@@ -404,12 +460,18 @@ export function CockpitView({ id }: { id?: string }) {
       </>
     );
 
-  const noConnection = connections && !connections.gitlab && !connections.jira && !connections.jenkins;
+  const noConnection = connections && !connections.gitlab && !connections.jira && !connections.jenkins && !(connections.jenkinsInstances?.length);
   const menu: MenuAction[] = [
     { icon: Plus, label: tl(lang, 'cockpit.newDashboard'), onSelect: () => setDialog({ kind: 'new' }) },
     { icon: ClipboardPaste, label: tl(lang, 'cockpit.paste'), onSelect: () => setDialog({ kind: 'paste' }) },
     ...(d
       ? [
+          {
+            icon: Monitor,
+            label: tl(lang, 'cockpit.tvMode'),
+            attrs: { 'data-cockpit-tv-toggle': 'true' },
+            onSelect: () => navigate(current ? `/cockpit/${current.noteId}?tv=1` : '/cockpit?tv=1'),
+          },
           { icon: Copy, label: tl(lang, 'cockpit.copyDashboard'), onSelect: () => void copyText(shareDashboard(d)).then((ok) => showToast(tl(lang, ok ? 'cockpit.copied' : 'cockpit.copyFailed'), ok ? 'ok' : 'warn')) },
           ...(canEdit
             ? [
@@ -435,86 +497,135 @@ export function CockpitView({ id }: { id?: string }) {
   ];
 
   const widgetCount = d ? d.widgets.filter((w) => !isLayoutWidget(w)).length : 0;
+  const tvCols = d ? Math.max(1, Math.min(COCKPIT_MAX_COLUMNS, d.columns)) : 2;
 
   return (
     <>
-      <PageHeader
-        title={d?.title ?? tl(lang, 'cockpit.title')}
-        subtitle={d ? tl(lang, 'cockpit.subtitle', { n: widgetCount }) : tl(lang, 'cockpit.intro')}
-        actions={
-          <>
-            {list.length > 1 && (
-              <Dropdown
-                variant="chip"
-                aria-label={tl(lang, 'cockpit.dashboards')}
-                value={current?.noteId ?? ''}
-                onChange={(noteId) => navigate(`/cockpit/${noteId}`)}
-                options={list.map((x) => ({ value: x.noteId, label: x.group ? `${x.dashboard.title} · ${vault.group(x.group)?.name ?? ''}` : x.dashboard.title }))}
-              />
-            )}
-            {d && (
-              <button
-                type="button"
-                className="btn-icon"
-                title={tl(lang, 'cockpit.refreshAll')}
-                aria-label={tl(lang, 'cockpit.refreshAll')}
-                onClick={() => d.widgets.forEach((w) => !isLayoutWidget(w) && void runWidget(w, d.vars, true))}
-              >
-                <RefreshCw size={18} />
-              </button>
-            )}
-            {d && canEdit && (
-              <button type="button" className="btn-primary" onClick={() => setDialog({ kind: 'widget', widget: null })} data-cockpit-add>
-                <Plus size={16} /> {tl(lang, 'cockpit.addWidget')}
-              </button>
-            )}
-            <MenuButton actions={menu} label={tl(lang, 'cockpit.menu')} id="cockpit-menu" />
-          </>
-        }
-      />
-      <PageBody followWidth className="space-y-4">
-        {noConnection && (
-          <div className="card flex flex-wrap items-center gap-3 p-4" data-cockpit-connect-hint>
-            <KeyRound size={20} className="text-acc" />
-            <p className="min-w-0 flex-1 text-body-m text-body">{tl(lang, 'cockpit.connectHint')}</p>
-            <button type="button" className="btn-tonal" onClick={() => setDialog({ kind: 'connections' })}>
-              {tl(lang, 'cockpit.connections')}
-            </button>
-          </div>
-        )}
-        {!d && loaded && (
-          <div className="card flex flex-col items-start gap-3 p-6" data-cockpit-empty>
-            <Speed size={28} className="text-muted" />
-            <p className="text-body-m text-muted">{tl(lang, 'cockpit.noDashboards')}</p>
-            <div className="flex flex-wrap gap-2">
-              <button type="button" className="btn-primary" disabled={locked} onClick={() => void create(defaultDashboard(lang))}>
-                {tl(lang, 'cockpit.createDefault')}
-              </button>
-              <button type="button" className="btn-outlined" disabled={locked} onClick={() => setDialog({ kind: 'paste' })}>
-                <ClipboardPaste size={16} /> {tl(lang, 'cockpit.paste')}
-              </button>
+      {tv && d && current ? (
+        <div className="relative flex h-full w-full flex-col overflow-hidden bg-bg p-2.5" data-cockpit-tv>
+          <button
+            type="button"
+            onClick={exitTv}
+            title={tl(lang, 'cockpit.tvExit')}
+            aria-label={tl(lang, 'cockpit.tvExit')}
+            data-cockpit-tv-exit
+            className={`btn-tonal fixed right-3 top-3 z-50 !h-8 !px-2.5 shadow-elevation-2 transition-opacity duration-200 focus-visible:opacity-100 focus-visible:pointer-events-auto ${showTvExit ? 'opacity-95' : 'pointer-events-none opacity-0 hover:opacity-100'}`}
+          >
+            <CloseFullscreen size={15} />
+          </button>
+          {d.widgets.length === 0 ? (
+            <p className="card m-auto p-6 text-body-m text-muted">{tl(lang, 'cockpit.noWidgets')}</p>
+          ) : (
+            <div
+              className="grid min-h-0 flex-1 gap-2.5 overflow-hidden"
+              style={{
+                gridTemplateColumns: `repeat(${tvCols}, minmax(0, 1fr))`,
+                gridTemplateRows: tvRowTemplate(d.widgets, tvCols),
+              }}
+              data-cockpit-grid={tvCols}
+            >
+              {d.widgets.map((w) => {
+                const span = Math.max(1, Math.min(tvCols, w.width));
+                const style = { gridColumn: `span ${span} / span ${span}` };
+                return isLayoutWidget(w) ? (
+                  <LayoutCard key={`${current.noteId}-${w.id}`} widget={w} style={style} className="!py-0.5" />
+                ) : (
+                  <WidgetCard
+                    key={`${current.noteId}-${w.id}`}
+                    widget={w}
+                    vars={d.vars}
+                    refreshMinutes={d.refreshMinutes}
+                    tv
+                    style={style}
+                    onConnect={() => setDialog({ kind: 'connections' })}
+                    onSetVar={(name) => (canEdit ? setDialog({ kind: 'vars', focus: name }) : undefined)}
+                  />
+                );
+              })}
             </div>
-          </div>
-        )}
-        {d && d.widgets.length === 0 && <p className="card p-6 text-body-m text-muted">{tl(lang, 'cockpit.noWidgets')}</p>}
-        {d && current && (
-          <div className={`grid gap-4 ${gridClass(d.columns)}`} data-cockpit-grid={d.columns}>
-            {d.widgets.map((w, i) => (
-              <WidgetTile
-                key={`${current.noteId}-${w.id}`}
-                widget={w}
-                dashboard={d}
-                index={i}
-                canEdit={canEdit}
-                onEdit={() => setDialog({ kind: 'widget', widget: w })}
-                onChange={(widgets) => save({ ...d, widgets })}
-                onConnect={() => setDialog({ kind: 'connections' })}
-                onSetVar={(name) => (canEdit ? setDialog({ kind: 'vars', focus: name }) : undefined)}
-              />
-            ))}
-          </div>
-        )}
-      </PageBody>
+          )}
+        </div>
+      ) : (
+        <>
+          <PageHeader
+            title={d?.title ?? tl(lang, 'cockpit.title')}
+            subtitle={d ? tl(lang, 'cockpit.subtitle', { n: widgetCount }) : tl(lang, 'cockpit.intro')}
+            actions={
+              <>
+                {list.length > 1 && (
+                  <Dropdown
+                    variant="chip"
+                    aria-label={tl(lang, 'cockpit.dashboards')}
+                    value={current?.noteId ?? ''}
+                    onChange={(noteId) => navigate(`/cockpit/${noteId}`)}
+                    options={list.map((x) => ({ value: x.noteId, label: x.group ? `${x.dashboard.title} · ${vault.group(x.group)?.name ?? ''}` : x.dashboard.title }))}
+                  />
+                )}
+                {d && (
+                  <button
+                    type="button"
+                    className="btn-icon"
+                    title={tl(lang, 'cockpit.refreshAll')}
+                    aria-label={tl(lang, 'cockpit.refreshAll')}
+                    onClick={() => d.widgets.forEach((w) => !isLayoutWidget(w) && void runWidget(w, d.vars, true))}
+                  >
+                    <RefreshCw size={18} />
+                  </button>
+                )}
+                {d && canEdit && (
+                  <button type="button" className="btn-primary" onClick={() => setDialog({ kind: 'widget', widget: null })} data-cockpit-add>
+                    <Plus size={16} /> {tl(lang, 'cockpit.addWidget')}
+                  </button>
+                )}
+                <MenuButton actions={menu} label={tl(lang, 'cockpit.menu')} id="cockpit-menu" />
+              </>
+            }
+          />
+          <PageBody followWidth className="space-y-4">
+            {noConnection && (
+              <div className="card flex flex-wrap items-center gap-3 p-4" data-cockpit-connect-hint>
+                <KeyRound size={20} className="text-acc" />
+                <p className="min-w-0 flex-1 text-body-m text-body">{tl(lang, 'cockpit.connectHint')}</p>
+                <button type="button" className="btn-tonal" onClick={() => setDialog({ kind: 'connections' })}>
+                  {tl(lang, 'cockpit.connections')}
+                </button>
+              </div>
+            )}
+            {!d && loaded && (
+              <div className="card flex flex-col items-start gap-3 p-6" data-cockpit-empty>
+                <Speed size={28} className="text-muted" />
+                <p className="text-body-m text-muted">{tl(lang, 'cockpit.noDashboards')}</p>
+                <div className="flex flex-wrap gap-2">
+                  <button type="button" className="btn-primary" disabled={locked} onClick={() => void create(defaultDashboard(lang))}>
+                    {tl(lang, 'cockpit.createDefault')}
+                  </button>
+                  <button type="button" className="btn-outlined" disabled={locked} onClick={() => setDialog({ kind: 'paste' })}>
+                    <ClipboardPaste size={16} /> {tl(lang, 'cockpit.paste')}
+                  </button>
+                </div>
+              </div>
+            )}
+            {d && d.widgets.length === 0 && <p className="card p-6 text-body-m text-muted">{tl(lang, 'cockpit.noWidgets')}</p>}
+            {d && current && (
+              <div className={`grid gap-4 ${gridClass(d.columns)}`} data-cockpit-grid={d.columns}>
+                {d.widgets.map((w, i) => (
+                  <WidgetTile
+                    key={`${current.noteId}-${w.id}`}
+                    widget={w}
+                    dashboard={d}
+                    index={i}
+                    canEdit={canEdit}
+                    onEdit={() => setDialog({ kind: 'widget', widget: w })}
+                    onChange={(widgets) => save({ ...d, widgets })}
+                    onConnect={() => setDialog({ kind: 'connections' })}
+                    onSetVar={(name) => (canEdit ? setDialog({ kind: 'vars', focus: name }) : undefined)}
+                  />
+                ))}
+              </div>
+            )}
+          </PageBody>
+        </>
+      )}
 
       {dialog?.kind === 'widget' && d && (
         <WidgetEditor

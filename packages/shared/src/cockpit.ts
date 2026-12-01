@@ -139,10 +139,15 @@ export interface CockpitState {
 export type CockpitView = 'list' | 'table' | 'count' | 'board' | 'heatmap';
 export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap'];
 
+export type CockpitActionPosition = 'footer' | 'header';
+export const COCKPIT_ACTION_POSITIONS: CockpitActionPosition[] = ['footer', 'header'];
+
 export interface CockpitWidgetAction {
   id: string;
   label: string;
   url: string;
+  icon?: CockpitActionIcon;
+  position?: CockpitActionPosition;
 }
 
 export type CockpitLayoutKind = 'heading' | 'divider';
@@ -182,6 +187,8 @@ export interface CockpitWidget {
   actions?: CockpitWidgetAction[];
   /** Suppresses the automatic source actions (Compare, Create MR, Open in GitLab/Jira, …) */
   hideBuiltInActions?: boolean;
+  /** Where automatic source actions appear on the widget (`footer` by default, or compact `header` icon buttons) */
+  builtInActionsPosition?: CockpitActionPosition;
   /** Internal widget schema version (e.g. 2 after migrating `gitlab.jobs` to explicit failed filter) */
   v?: number;
 }
@@ -318,6 +325,7 @@ const JENKINS_BUILD_FIELDS: CockpitFieldDef[] = [
   { key: 'title', label: L('Lauf', 'Run'), type: 'text' },
   { key: 'status', label: L('Status', 'Status'), type: 'state' },
   { key: 'folder', label: L('Ordner', 'Folder'), type: 'text' },
+  { key: 'parameters', label: L('Parameter', 'Parameters'), type: 'labels' },
   { key: 'triggeredBy', label: L('Ausgelöst von', 'Triggered by'), type: 'person' },
   { key: 'commit', label: L('Änderung', 'Change'), type: 'text' },
   { key: 'duration', label: L('Dauer', 'Duration'), type: 'duration' },
@@ -510,6 +518,7 @@ export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef>
     label: L('Jenkins · Job-Läufe', 'Jenkins · builds'),
     description: L('Letzte Builds deiner Jenkins-Jobs, Ordner oder Views', 'Recent builds of your Jenkins jobs, folders or views'),
     params: [
+      { key: 'instance', label: L('Jenkins-Instanz', 'Jenkins instance'), type: 'text', placeholder: 'Prod Jenkins', hint: L('Leer: erste verbundene Instanz', 'Empty: first connected instance') },
       { key: 'folder', label: L('Ordner', 'Folder'), type: 'text', placeholder: 'team/backend', hint: L('Optionaler Jenkins-Ordnerpfad (leer: Root)', 'Optional Jenkins folder path (empty: root)') },
       { key: 'view', label: L('View', 'View'), type: 'text', placeholder: 'Production' },
       { key: 'job', label: L('Job-Name oder Pfad', 'Job name or path'), type: 'text', placeholder: 'api-deploy' },
@@ -517,7 +526,7 @@ export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef>
       { key: 'latestOnly', label: L('Nur den letzten Lauf je Job', 'Only the latest run per job'), type: 'bool', default: false },
     ],
     fields: JENKINS_BUILD_FIELDS,
-    defaultFields: ['job', 'number', 'status', 'duration', 'finished'],
+    defaultFields: ['job', 'number', 'status', 'parameters', 'duration', 'finished'],
     titleField: 'title',
   },
 };
@@ -676,10 +685,14 @@ function normalizeWidgetActions(raw: unknown): CockpitWidgetAction[] {
     const label = clean(o.label, 80);
     const url = clean(o.url, 1000);
     if (!label || !url) continue;
+    const icon = COCKPIT_ACTION_ICONS.includes(o.icon as CockpitActionIcon) ? (o.icon as CockpitActionIcon) : undefined;
+    const position = o.position === 'header' ? ('header' as const) : undefined;
     out.push({
       id: /^[A-Za-z0-9_-]{1,40}$/.test(str(o.id)) ? str(o.id) : newWidgetId(),
       label,
       url,
+      ...(icon && icon !== 'link' ? { icon } : {}),
+      ...(position ? { position } : {}),
     });
   }
   return out;
@@ -759,6 +772,7 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     width: columnsOf(w.width, 1),
     ...(actions.length ? { actions } : {}),
     ...(w.hideBuiltInActions === true ? { hideBuiltInActions: true } : {}),
+    ...(w.builtInActionsPosition === 'header' ? { builtInActionsPosition: 'header' as const } : {}),
     ...(kind === 'gitlab.jobs' ? { v: 2 } : Number.isFinite(rawV) && rawV >= 2 ? { v: rawV } : {}),
   };
 }
@@ -882,7 +896,7 @@ export function readShared(text: string, extra?: readonly CockpitSourceDef[]): S
 
 // ------------------------------------------------------------------ blocks in notes
 
-const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'v']);
+const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'builtInActionsPosition', 'v']);
 
 const yamlText = (v: YamlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
 
@@ -933,6 +947,7 @@ export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef
     ...(Array.isArray(y.filters) ? { filters: y.filters } : {}),
     ...(Array.isArray(y.actions) ? { actions: y.actions } : {}),
     ...(y.hideBuiltInActions === 'true' ? { hideBuiltInActions: true } : {}),
+    ...(yamlText(y.builtInActionsPosition) === 'header' ? { builtInActionsPosition: 'header' } : {}),
     ...(y.v !== undefined ? { v: Number(yamlText(y.v)) } : {}),
     ...(sortText ? { sort: { field: sortText.replace(/^[-+]/, ''), dir: sortText.startsWith('-') ? 'desc' : 'asc' } } : {}),
   }, extra);
@@ -1045,7 +1060,50 @@ export function resolveParams(params: Record<string, CockpitParamValue>, vars: R
 
 // ------------------------------------------------------------------ widget actions
 
-export type CockpitActionIcon = 'compare' | 'mr' | 'branch' | 'jobs' | 'project' | 'group' | 'jira' | 'link';
+export type CockpitActionIcon =
+  | 'compare'
+  | 'mr'
+  | 'branch'
+  | 'jobs'
+  | 'project'
+  | 'group'
+  | 'jira'
+  | 'link'
+  | 'globe'
+  | 'activity'
+  | 'code'
+  | 'doc'
+  | 'zap'
+  | 'clock'
+  | 'settings'
+  | 'dashboard'
+  | 'database'
+  | 'check'
+  | 'star'
+  | 'bookmark';
+
+export const COCKPIT_ACTION_ICONS: CockpitActionIcon[] = [
+  'link',
+  'jobs',
+  'mr',
+  'compare',
+  'branch',
+  'project',
+  'group',
+  'jira',
+  'globe',
+  'activity',
+  'code',
+  'doc',
+  'zap',
+  'clock',
+  'settings',
+  'dashboard',
+  'database',
+  'check',
+  'star',
+  'bookmark',
+];
 
 export interface ResolvedWidgetAction {
   id: string;
@@ -1194,9 +1252,20 @@ export function builtInWidgetActions(
   if (kind === 'jenkins.builds' && jenkins) {
     const folder = typeof params.folder === 'string' ? trimCharPath(params.folder) : '';
     const view = typeof params.view === 'string' ? params.view.trim() : '';
+    const job = typeof params.job === 'string' ? trimCharPath(params.job) : '';
     let url = jenkins;
     if (folder && isSafePath(folder)) url += `/job/${folder.split('/').filter(Boolean).map(encodeURIComponent).join('/job/')}`;
     if (view && /^[^/?#\\]{1,120}$/.test(view)) url += `/view/${encodeURIComponent(view)}`;
+    const actions: ResolvedWidgetAction[] = [];
+    if (!view && job && isSafePath(job)) {
+      const jobPath = folder && isSafePath(folder) && !job.includes('/') ? `${folder}/${job}` : job;
+      const jobUrl = `${jenkins}/job/${jobPath.split('/').filter(Boolean).map(encodeURIComponent).join('/job/')}/`;
+      actions.push({ id: 'open-jenkins-job', label: L('Job in Jenkins', 'Job in Jenkins'), url: jobUrl, icon: 'jobs' });
+      if (folder && isSafePath(folder)) {
+        actions.push({ id: 'open-jenkins', label: L('Ordner in Jenkins', 'Folder in Jenkins'), url, icon: 'project' });
+      }
+      return actions;
+    }
     return [{ id: 'open-jenkins', label: L('In Jenkins öffnen', 'Open in Jenkins'), url, icon: 'jobs' }];
   }
 
@@ -1334,6 +1403,7 @@ export interface CockpitConnections {
   gitlab: { instanceId: string; url: string; username: string; name: string; updatedAt: number } | null;
   jira: { instanceId?: string; url: string; kind: 'cloud' | 'datacenter'; email: string; accountName: string; updatedAt: number } | null;
   jenkins?: JenkinsCredentialInfo | null;
+  jenkinsInstances?: JenkinsCredentialInfo[];
   jenkinsDefaultUrl?: string;
   /** GitLab instances the admin configured; personal tokens only work for them */
   instances: { id: string; url: string }[];
@@ -1343,6 +1413,33 @@ export interface CockpitConnections {
   pluginSources?: CockpitSourceDef[];
   /** Present only when the local dev simulator is active */
   simulator?: SimulatorCredentialsInfo;
+}
+
+/** Resolves a Jenkins instance by id, name or URL/host; an empty selector returns the first configured instance */
+export function resolveJenkinsInstance<T extends { id?: string; name?: string; url: string }>(
+  instances: readonly T[] | undefined,
+  selector: unknown,
+  fallback?: T | null
+): T | null {
+  const list = instances && instances.length ? instances : fallback ? [fallback] : [];
+  const raw = typeof selector === 'string' ? selector.trim() : '';
+  if (!raw) return list[0] ?? null;
+  const byId = list.find((i) => i.id && i.id === raw);
+  if (byId) return byId;
+  const low = raw.toLowerCase();
+  const byName = list.find((i) => i.name && i.name.toLowerCase() === low);
+  if (byName) return byName;
+  const trimmed = trimSlash(raw);
+  return (
+    list.find((i) => {
+      if (trimSlash(i.url) === trimmed) return true;
+      try {
+        return new URL(i.url).host.toLowerCase() === low;
+      } catch {
+        return false;
+      }
+    }) ?? null
+  );
 }
 
 // ------------------------------------------------------------------ the first dashboard

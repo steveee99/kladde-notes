@@ -140,7 +140,7 @@ test('vertical heatmap renders last runs as status bars and table cells link pro
         id: `jenkins:team/api-deploy#${i + 1}`,
         url: `https://jenkins.example.com/job/team/job/api-deploy/${i + 1}/`,
         links: { number: `https://jenkins.example.com/job/team/job/api-deploy/${i + 1}/`, job: 'https://jenkins.example.com/job/team/job/api-deploy/' },
-        values: { job: 'team/api-deploy', number: `#${i + 1}`, title: `#${i + 1}`, status: i === 7 ? 'failed' : 'success', finished: now - (10 - i) * 60_000 },
+        values: { job: 'team/api-deploy', number: `#${i + 1}`, title: `#${i + 1}`, status: i === 7 ? 'failed' : 'success', parameters: ['ENV=prod', `BUILD=${i + 1}`], finished: now - (10 - i) * 60_000 },
       }));
       return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows: runs, total: runs.length, fetchedAt: now }) });
     }
@@ -187,4 +187,39 @@ test('vertical heatmap renders last runs as status bars and table cells link pro
   await expect(heatmapWidget.locator('[data-heatmap-row="team/api-deploy"]')).toBeVisible();
   await expect(heatmapWidget.locator('[data-heatmap-run]')).toHaveCount(10);
   await expect(heatmapWidget.getByText('9/10 OK')).toBeVisible();
+
+  // Add a Jenkins Table widget with header action icon & parameters column, then enter TV mode
+  await page.locator('[data-cockpit-add]').click();
+  await dialog.locator('[data-cockpit-source="jenkins.builds"]').click();
+  await dialog.locator('[data-cockpit-title]').fill('Jenkins Builds');
+  await dialog.getByRole('button', { name: 'Table', exact: true }).click();
+  await dialog.locator('[data-cockpit-builtin-pos="header"]').click();
+  await dialog.locator('[data-cockpit-add-action]').click();
+  await dialog.getByLabel('Label').fill('Logs');
+  await dialog.getByLabel('Target URL').fill('https://logs.example.com');
+  await dialog.getByRole('combobox', { name: 'Position' }).click();
+  await page.getByRole('option', { name: 'Title bar (icon)' }).click();
+  await dialog.locator('[data-cockpit-save]').click();
+  await expect(dialog).toBeHidden();
+
+  const jenkinsTable = page.locator('[data-cockpit-grid]').getByRole('region', { name: 'Jenkins Builds' });
+  await expect(jenkinsTable.getByText('ENV=prod').first()).toBeVisible();
+  await expect(jenkinsTable.locator('[data-cockpit-cell-link="job"]').first()).toHaveAttribute('href', 'https://jenkins.example.com/job/team/job/api-deploy/');
+  await expect(jenkinsTable.locator('[data-cockpit-action-pos="header"]')).toHaveCount(2);
+  await expect(jenkinsTable.locator('[data-cockpit-actions]')).toHaveCount(0);
+
+  // TV mode from the three-dots dashboard menu hides chrome, header & scrolling and fits the viewport
+  await page.getByRole('button', { name: 'Dashboard actions' }).click();
+  await page.locator('[data-cockpit-tv-toggle]').click();
+  await expect(page.locator('[data-cockpit-tv]')).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toHaveCount(0);
+  const fits = await page.evaluate(() => ({
+    noScrollX: document.documentElement.scrollWidth <= window.innerWidth,
+    noScrollY: document.documentElement.scrollHeight <= window.innerHeight,
+  }));
+  expect(fits).toEqual({ noScrollX: true, noScrollY: true });
+
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-cockpit-tv]')).toHaveCount(0);
+  await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
 });

@@ -27,10 +27,13 @@ export interface JiraConnection {
 
 /** A personal Jenkins connection: base URL, username and API token */
 export interface JenkinsConnection {
+  id: string;
+  name?: string;
   url: string;
   username: string;
   token: string;
   displayName: string;
+  updatedAt?: number;
 }
 
 export interface ConnectionOf {
@@ -62,6 +65,9 @@ export class CockpitStore {
   // ---------------------------------------------------------------- connections
 
   connection<P extends keyof ConnectionOf>(userId: string, provider: P): (ConnectionOf[P] & { updatedAt: number }) | null {
+    if (provider === 'jenkins') {
+      return (this.jenkinsList(userId)[0] ?? null) as unknown as (ConnectionOf[P] & { updatedAt: number }) | null;
+    }
     const row = this.db.prepare('SELECT data, updated_at FROM cockpit_connections WHERE user_id = ? AND provider = ?').get(userId, provider) as { data: Uint8Array; updated_at: number } | undefined;
     if (!row) return null;
     try {
@@ -72,7 +78,40 @@ export class CockpitStore {
     }
   }
 
+  /** All saved Jenkins instances of a user (accepts both single legacy object and multi-instance list) */
+  jenkinsList(userId: string): (JenkinsConnection & { updatedAt: number })[] {
+    const row = this.db.prepare("SELECT data, updated_at FROM cockpit_connections WHERE user_id = ? AND provider = 'jenkins'").get(userId) as { data: Uint8Array; updated_at: number } | undefined;
+    if (!row) return [];
+    try {
+      const dec = this.cipher.decryptJson<JenkinsConnection | { instances: JenkinsConnection[] }>(row.data, `cockpit-connection:${userId}:jenkins`);
+      const list = 'instances' in dec && Array.isArray(dec.instances) ? dec.instances : [dec as JenkinsConnection];
+      return list
+        .filter((c) => c && typeof c.url === 'string' && typeof c.username === 'string' && typeof c.token === 'string')
+        .map((c, i) => ({ ...c, id: c.id || (i === 0 ? 'default' : `jenkins-${i + 1}`), updatedAt: c.updatedAt ?? row.updated_at }));
+    } catch {
+      return [];
+    }
+  }
+
+  saveJenkinsList(userId: string, instances: JenkinsConnection[], now = Date.now()): void {
+    if (!instances.length) {
+      this.removeConnection(userId, 'jenkins');
+      return;
+    }
+    this.db
+      .prepare(
+        `INSERT INTO cockpit_connections (user_id, provider, updated_at, data) VALUES (?, 'jenkins', ?, ?)
+         ON CONFLICT(user_id, provider) DO UPDATE SET updated_at = excluded.updated_at, data = excluded.data`
+      )
+      .run(userId, now, this.cipher.encryptJson({ instances }, `cockpit-connection:${userId}:jenkins`));
+  }
+
   saveConnection<P extends keyof ConnectionOf>(userId: string, provider: P, data: ConnectionOf[P], now = Date.now()): void {
+    if (provider === 'jenkins') {
+      const conn = data as JenkinsConnection;
+      this.saveJenkinsList(userId, [{ ...conn, id: conn.id || 'default', updatedAt: now }], now);
+      return;
+    }
     this.db
       .prepare(
         `INSERT INTO cockpit_connections (user_id, provider, updated_at, data) VALUES (?, ?, ?, ?)

@@ -79,24 +79,40 @@ export function credentialsRouter(opts: CredentialsRouterOptions): express.Route
     res.json(credentials);
   });
 
-  router.put(
-    '/jenkins',
-    rateLimit(30, 10 * 60_000),
-    handle(async (req, res) => {
+  const saveJenkins = handle(async (req, res) => {
+    try {
+      const id = typeof req.params.id === 'string' && req.params.id.trim() ? req.params.id.trim() : undefined;
+      const body = id ? { ...(req.body ?? {}), id } : (req.body ?? {});
+      const creds = await service.connectJenkins(req.user!.id, body);
+      const saved = (id ? creds.jenkinsInstances?.find((j) => j.id === id) : undefined) ?? creds.jenkins;
+      let host = 'jenkins';
       try {
-        const creds = await service.connectJenkins(req.user!.id, req.body ?? {});
-        const target = creds.jenkins?.url ? new URL(creds.jenkins.url).host : 'jenkins';
-        audit.record('credentials_connected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: `jenkins ${target}` });
-        res.json(creds);
-      } catch (err) {
-        fail(res, err);
+        if (saved?.url) host = new URL(saved.url).host;
+      } catch {
+        host = 'jenkins';
       }
-    })
-  );
+      audit.record('credentials_connected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: `jenkins ${host}` });
+      res.json(creds);
+    } catch (err) {
+      fail(res, err);
+    }
+  });
+
+  router.put('/jenkins', rateLimit(30, 10 * 60_000), saveJenkins);
+  router.post('/jenkins', rateLimit(30, 10 * 60_000), saveJenkins);
+  router.put('/jenkins/:id', rateLimit(30, 10 * 60_000), saveJenkins);
 
   router.delete('/jenkins', (req, res) => {
-    const { removed, credentials } = service.disconnectJenkins(req.user!.id);
-    if (removed) audit.record('credentials_disconnected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: 'jenkins' });
+    const id = typeof req.query.id === 'string' && req.query.id.trim() ? req.query.id.trim() : undefined;
+    const { removed, credentials } = service.disconnectJenkins(req.user!.id, id);
+    if (removed) audit.record('credentials_disconnected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: id ? `jenkins ${id}` : 'jenkins' });
+    res.json(credentials);
+  });
+
+  router.delete('/jenkins/:id', (req, res) => {
+    const id = req.params.id;
+    const { removed, credentials } = service.disconnectJenkins(req.user!.id, id);
+    if (removed) audit.record('credentials_disconnected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: `jenkins ${id}` });
     res.json(credentials);
   });
 
