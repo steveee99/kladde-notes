@@ -4,7 +4,7 @@
  * tokens stay encrypted on the server.
  */
 import { useEffect, useState } from 'react';
-import { safeUrl, type AtlassianKind } from '@kladde/shared';
+import { safeUrl, trimChar, type AtlassianKind } from '@kladde/shared';
 import { ConnectionProblem } from '../data/cockpit';
 import { refreshCredentials, removeAtlassianCredential, removeGitlabCredential, saveAtlassianCredential, saveGitlabCredential, useCredentials } from '../data/credentials';
 import { useConfluence } from '../lib/confluence';
@@ -186,7 +186,7 @@ export function AtlassianCredentialCard() {
       ? atlassian.instanceId === selectedInstance.id
       : !atlassian.instanceId &&
         atlassian.kind === effectiveKind &&
-        (effectiveKind === 'cloud' ? atlassian.jiraUrl === cloudUrl.trim().replace(/\/+$/, '') : atlassian.jiraUrl === jiraUrl.trim().replace(/\/+$/, '') && atlassian.confluenceUrl === confluenceUrl.trim().replace(/\/+$/, '')));
+        (effectiveKind === 'cloud' ? atlassian.jiraUrl === trimChar(cloudUrl.trim(), '/') : atlassian.jiraUrl === trimChar(jiraUrl.trim(), '/') && atlassian.confluenceUrl === trimChar(confluenceUrl.trim(), '/')));
 
   const submit = async () => {
     const payload: Record<string, unknown> = selectedInstance

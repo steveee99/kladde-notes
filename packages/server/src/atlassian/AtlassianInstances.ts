@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import type { AdminAtlassianInstance, AtlassianInstanceInfo, AtlassianKind } from '@kladde/shared';
+import { trimChar, type AdminAtlassianInstance, type AtlassianInstanceInfo, type AtlassianKind } from '@kladde/shared';
 import type { DataCipher } from '../crypto.js';
 import type { ServerSettings } from '../ServerSettings.js';
 import { AccountError } from '../UserStore.js';
@@ -30,7 +30,7 @@ function normalizeJiraBase(raw: string, kind: AtlassianKind): string | null {
   if (url.protocol !== 'https:' || url.username || url.password) return null;
   const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (kind === 'cloud' || host.endsWith('.atlassian.net')) return `https://${url.host}`;
-  const path = url.pathname.replace(/\/(browse|secure|projects|rest|issues|plugins|login\.jsp|jira\/software)(\/.*)?$/, '').replace(/\/+$/, '');
+  const path = trimChar(url.pathname.replace(/\/(browse|secure|projects|rest|issues|plugins|login\.jsp|jira\/software)(\/.*)?$/, ''), '/');
   return `https://${url.host}${path}`;
 }
 
@@ -44,7 +44,7 @@ function normalizeConfluenceBase(raw: string, kind: AtlassianKind): string | nul
   if (url.protocol !== 'https:' || url.username || url.password) return null;
   const host = url.hostname.replace(/^\[|\]$/g, '').toLowerCase();
   if (kind === 'cloud' || host.endsWith('.atlassian.net')) return `https://${url.host}/wiki`;
-  const path = url.pathname.replace(/\/(spaces|display|pages|rest|plugins|dashboard\.action|homepage\.action)(\/.*)?$/, '').replace(/\/+$/, '');
+  const path = trimChar(url.pathname.replace(/\/(spaces|display|pages|rest|plugins|dashboard\.action|homepage\.action)(\/.*)?$/, ''), '/');
   return `https://${url.host}${path}`;
 }
 
@@ -144,7 +144,7 @@ export class AtlassianInstances {
 
   /** True when `url` belongs to an active admin-configured Jira or Confluence server */
   isAdminUrl(url: string): boolean {
-    const clean = url.replace(/\/+$/, '');
+    const clean = trimChar(url, '/');
     return this.active().some((i) => i.jiraUrl === clean || i.confluenceUrl === clean);
   }
 

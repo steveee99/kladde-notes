@@ -1,4 +1,4 @@
-import type { AtlassianCredentialInfo, AtlassianKind, UserCredentials } from '@kladde/shared';
+import { trimChar, type AtlassianCredentialInfo, type AtlassianKind, type UserCredentials } from '@kladde/shared';
 import type { AtlassianInstances } from '../atlassian/AtlassianInstances.js';
 import { CockpitService, normalizeJiraUrl } from '../cockpit/CockpitService.js';
 import type { JiraConnection } from '../cockpit/CockpitStore.js';
@@ -113,7 +113,7 @@ export class CredentialsService {
       const rawJira = typeof input.jiraUrl === 'string' ? input.jiraUrl.trim() : '';
       const rawConf = typeof input.confluenceUrl === 'string' ? input.confluenceUrl.trim() : '';
       if (kind === 'cloud') {
-        let base = (site || rawJira || rawConf).replace(/\/+$/, '');
+        const base = trimChar(site || rawJira || rawConf, '/');
         if (this.opts.isSimulatorJira?.(base) && this.opts.simulatorJiraUrl) {
           jiraUrl = wantJira ? this.opts.simulatorJiraUrl : '';
           confluenceUrl = '';
@@ -131,7 +131,7 @@ export class CredentialsService {
         const j = rawJira || (!rawConf ? site : '');
         const c = rawConf;
         if (wantJira && j) {
-          const clean = j.replace(/\/+$/, '');
+          const clean = trimChar(j, '/');
           jiraUrl = this.opts.isSimulatorJira?.(clean) && this.opts.simulatorJiraUrl
             ? this.opts.simulatorJiraUrl
             : normalizeJiraUrl(clean, 'datacenter', this.opts.jiraAllowPrivate);
