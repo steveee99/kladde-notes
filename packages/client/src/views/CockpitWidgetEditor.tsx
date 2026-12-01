@@ -11,21 +11,23 @@ import {
   blankWidget,
   cockpitBlockMarkdown,
   COCKPIT_FILTER_OPS,
+  COCKPIT_HEATMAP_RUNS,
   COCKPIT_LAYOUT_KINDS,
+  COCKPIT_LIMIT,
   COCKPIT_MAX_COLUMNS,
-  COCKPIT_SOURCE_KINDS,
-  COCKPIT_SOURCES,
   COCKPIT_STATE_ICONS,
   COCKPIT_STATE_OPS,
   COCKPIT_STATE_TONES,
   COCKPIT_TONES,
   COCKPIT_VIEWS,
   isLayoutWidget,
+  listCockpitSources,
   newWidgetId,
   normalizeLayoutWidget,
   normalizeWidget,
   readShared,
   shareWidget,
+  sourceDef,
   type CockpitDashboardItem,
   type CockpitFilter,
   type CockpitFilterOp,
@@ -33,6 +35,7 @@ import {
   type CockpitLayoutWidget,
   type CockpitParamDef,
   type CockpitParamValue,
+  type CockpitSourceDef,
   type CockpitSourceKind,
   type CockpitState,
   type CockpitStateIcon,
@@ -42,6 +45,7 @@ import {
   type CockpitWidget,
   type CockpitWidgetAction,
 } from '@kladde/shared';
+import { ensureConnections, useConnections } from '../data/cockpit';
 import { ClipboardPaste, Code, Copy, Plus, Trash2, X } from '../lib/icons';
 import { copyText } from '../lib/clipboard';
 import { tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
@@ -64,7 +68,13 @@ const OP_KEYS: Record<CockpitFilterOp, I18nKey> = {
   empty: 'cockpit.op.empty',
   not_empty: 'cockpit.op.notEmpty',
 };
-const VIEW_KEYS: Record<CockpitWidget['view'], I18nKey> = { list: 'cockpit.view.list', table: 'cockpit.view.table', count: 'cockpit.view.count', board: 'cockpit.view.board' };
+const VIEW_KEYS: Record<CockpitWidget['view'], I18nKey> = {
+  list: 'cockpit.view.list',
+  table: 'cockpit.view.table',
+  count: 'cockpit.view.count',
+  board: 'cockpit.view.board',
+  heatmap: 'cockpit.view.heatmap',
+};
 const TONE_KEYS: Record<CockpitTone, I18nKey> = { amber: 'cockpit.tone.amber', red: 'cockpit.tone.red', green: 'cockpit.tone.green', accent: 'cockpit.tone.accent', violet: 'cockpit.tone.violet' };
 const STATE_TONE_KEYS: Record<CockpitStateTone, I18nKey> = { ...TONE_KEYS, neutral: 'cockpit.tone.neutral' };
 const STATE_ICON_KEYS: Record<CockpitStateIcon, I18nKey> = { check: 'cockpit.icon.check', warning: 'cockpit.icon.warning', error: 'cockpit.icon.error', clock: 'cockpit.icon.clock', info: 'cockpit.icon.info', none: 'cockpit.icon.none' };
@@ -129,8 +139,8 @@ function ParamField({ def, value, onChange, lang }: { def: CockpitParamDef; valu
   );
 }
 
-function FilterRow({ kind, filter, onChange, onRemove, lang, tone, onTone }: { kind: CockpitSourceKind; filter: CockpitFilter; onChange: (f: CockpitFilter) => void; onRemove: () => void; lang: Lang; tone?: CockpitTone; onTone?: (t: CockpitTone) => void }) {
-  const fields = COCKPIT_SOURCES[kind].fields;
+function FilterRow({ kind, filter, onChange, onRemove, lang, tone, onTone, extraSources }: { kind: CockpitSourceKind; filter: CockpitFilter; onChange: (f: CockpitFilter) => void; onRemove: () => void; lang: Lang; tone?: CockpitTone; onTone?: (t: CockpitTone) => void; extraSources?: readonly CockpitSourceDef[] }) {
+  const fields = sourceDef(kind, extraSources)?.fields ?? [];
   return (
     <div className="flex flex-wrap items-center gap-1.5" data-cockpit-filter>
       <Dropdown aria-label={tl(lang, 'cockpit.field')} className="w-36" value={filter.field} options={fields.map((f) => ({ value: f.key, label: f.label[lang] }))} onChange={(field) => onChange({ ...filter, field })} />
@@ -176,6 +186,10 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   const panel = useRef<HTMLDivElement>(null);
   const titleId = useId();
   useModal(panel, onClose);
+  const { connections } = useConnections();
+  useEffect(() => void ensureConnections(), []);
+  const pluginSources = connections?.pluginSources;
+  const sources = useMemo(() => listCockpitSources(pluginSources), [pluginSources]);
   const allowLayout = columns !== undefined;
   const [item, setItem] = useState<CockpitDashboardItem>(() => widget ?? blankWidget('gitlab.mrs', lang));
   /** The "From JSON" field, null while closed */
@@ -183,7 +197,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   const [preview, setPreview] = useState(item);
   const layout = isLayoutWidget(item);
   const w = layout ? null : item;
-  const def = w ? COCKPIT_SOURCES[w.source.kind] : null;
+  const def = w ? sourceDef(w.source.kind, pluginSources) ?? null : null;
 
   // The preview asks the server only after typing pauses
   useEffect(() => {
@@ -193,11 +207,11 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
 
   const update = (next: CockpitDashboardItem) => setItem(next);
   const pasted = useMemo(() => {
-    const shared = paste?.trim() ? readShared(paste) : null;
+    const shared = paste?.trim() ? readShared(paste, pluginSources) : null;
     if (shared?.kind !== 'widgets') return null;
     const first = shared.widgets[0];
     return !allowLayout && isLayoutWidget(first) ? null : first;
-  }, [paste, allowLayout]);
+  }, [paste, allowLayout, pluginSources]);
   const applyPaste = () => {
     if (!pasted) return;
     const next = { ...pasted, id: item.id };
@@ -216,12 +230,12 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
     patch({ source: { ...w.source, params } });
   };
   const changeKind = (kind: CockpitSourceKind) => {
-    const fresh = blankWidget(kind, lang);
+    const fresh = blankWidget(kind, lang, pluginSources);
     if (!w) {
       update({ ...fresh, id: item.id });
       return;
     }
-    const oldDefault = COCKPIT_SOURCES[w.source.kind].label[lang];
+    const oldDefault = sourceDef(w.source.kind, pluginSources)?.label[lang] ?? w.source.kind;
     update({
       ...fresh,
       id: w.id,
@@ -248,7 +262,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   const firstField = def?.fields[0]?.key ?? 'title';
   const canSave = layout ? item.kind === 'divider' || !!item.title.trim() : !!item.title.trim();
   const save = () => {
-    const clean = layout ? normalizeLayoutWidget(item) : normalizeWidget(item);
+    const clean = layout ? normalizeLayoutWidget(item) : normalizeWidget(item, pluginSources);
     if (clean) onSave({ ...clean, id: item.id });
   };
 
@@ -303,18 +317,17 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
             <div>
               <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.source')}</span>
               <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label={tl(lang, 'cockpit.source')}>
-                {COCKPIT_SOURCE_KINDS.map((kind) => {
-                  const s = COCKPIT_SOURCES[kind];
-                  const on = !!w && kind === w.source.kind;
+                {sources.map((s) => {
+                  const on = !!w && s.kind === w.source.kind;
                   return (
                     <button
-                      key={kind}
+                      key={s.kind}
                       type="button"
                       role="radio"
                       aria-checked={on}
-                      onClick={() => changeKind(kind)}
+                      onClick={() => changeKind(s.kind)}
                       className={`rounded-md border px-3 py-2 text-left state-layer ${on ? 'border-acc-line bg-acc-bg text-acc-hi' : 'border-line2 text-soft'}`}
-                      data-cockpit-source={kind}
+                      data-cockpit-source={s.kind}
                     >
                       <span className="block text-label-l">{s.label[lang]}</span>
                       <span className="mt-0.5 block text-caption text-muted">{s.description[lang]}</span>
@@ -381,7 +394,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
 
                 <Section title={tl(lang, 'cockpit.filters')}>
                   {w.filters.map((f, i) => (
-                    <FilterRow key={i} kind={w.source.kind} filter={f} lang={lang} onChange={(nf) => patch({ filters: w.filters.map((x, j) => (j === i ? nf : x)) })} onRemove={() => patch({ filters: w.filters.filter((_, j) => j !== i) })} />
+                    <FilterRow key={i} kind={w.source.kind} filter={f} lang={lang} extraSources={pluginSources} onChange={(nf) => patch({ filters: w.filters.map((x, j) => (j === i ? nf : x)) })} onRemove={() => patch({ filters: w.filters.filter((_, j) => j !== i) })} />
                   ))}
                   <button type="button" className="btn-text" onClick={() => patch({ filters: [...w.filters, { field: firstField, op: 'contains', value: '' }] })} data-cockpit-add-filter>
                     <Plus size={16} /> {tl(lang, 'cockpit.addFilter')}
@@ -391,16 +404,52 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                 <Section title={tl(lang, 'cockpit.display')}>
                   <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.display')}>
                     {COCKPIT_VIEWS.map((v) => (
-                      <button key={v} type="button" aria-pressed={w.view === v} onClick={() => patch({ view: v, ...(v === 'board' && !w.groupBy ? { groupBy: def.fields.find((f) => f.type === 'state')?.key } : {}) })}>
+                      <button
+                        key={v}
+                        type="button"
+                        aria-pressed={w.view === v}
+                        onClick={() => {
+                          if (v === 'board') {
+                            patch({ view: v, ...(!w.groupBy ? { groupBy: def.fields.find((f) => f.type === 'state')?.key } : {}) });
+                          } else if (v === 'heatmap') {
+                            const defaultGroup = def.fields.find((f) => f.key === 'job' || f.key === 'name' || f.key === 'project')?.key ?? def.titleField;
+                            const nextParams = w.source.params.latestOnly === true ? { ...w.source.params, latestOnly: false } : w.source.params;
+                            patch({
+                              view: v,
+                              groupBy: w.groupBy || defaultGroup,
+                              heatmapRuns: w.heatmapRuns ?? COCKPIT_HEATMAP_RUNS.default,
+                              limit: Math.max(w.limit, 100),
+                              ...(nextParams !== w.source.params ? { source: { ...w.source, params: nextParams } } : {}),
+                            });
+                          } else {
+                            patch({ view: v });
+                          }
+                        }}
+                      >
                         {tl(lang, VIEW_KEYS[v])}
                       </button>
                     ))}
                   </div>
-                  {w.view === 'board' && (
-                    <label className="block">
-                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.groupBy')}</span>
-                      <Dropdown aria-label={tl(lang, 'cockpit.groupBy')} value={w.groupBy ?? ''} options={fieldOptions} onChange={(groupBy) => patch({ groupBy })} />
-                    </label>
+                  {(w.view === 'board' || w.view === 'heatmap') && (
+                    <div className={w.view === 'heatmap' ? 'grid gap-2.5 sm:grid-cols-2' : ''}>
+                      <label className="block">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, w.view === 'heatmap' ? 'cockpit.rowsBy' : 'cockpit.groupBy')}</span>
+                        <Dropdown aria-label={tl(lang, w.view === 'heatmap' ? 'cockpit.rowsBy' : 'cockpit.groupBy')} value={w.groupBy ?? ''} options={fieldOptions} onChange={(groupBy) => patch({ groupBy })} />
+                      </label>
+                      {w.view === 'heatmap' && (
+                        <label className="block">
+                          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.heatmapRuns')}</span>
+                          <input
+                            className="input"
+                            type="number"
+                            min={COCKPIT_HEATMAP_RUNS.min}
+                            max={COCKPIT_HEATMAP_RUNS.max}
+                            value={w.heatmapRuns ?? COCKPIT_HEATMAP_RUNS.default}
+                            onChange={(e) => patch({ heatmapRuns: Math.max(COCKPIT_HEATMAP_RUNS.min, Math.min(COCKPIT_HEATMAP_RUNS.max, Number(e.target.value) || COCKPIT_HEATMAP_RUNS.default)) })}
+                          />
+                        </label>
+                      )}
+                    </div>
                   )}
                   {w.view !== 'count' && (
                     <div>
@@ -437,7 +486,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                     </label>
                     <label className="block">
                       <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.limit')}</span>
-                      <input className="input" type="number" min={1} max={100} value={w.limit} onChange={(e) => patch({ limit: Math.max(1, Math.min(100, Number(e.target.value) || 1)) })} />
+                      <input className="input" type="number" min={1} max={COCKPIT_LIMIT.max} value={w.limit} onChange={(e) => patch({ limit: Math.max(1, Math.min(COCKPIT_LIMIT.max, Number(e.target.value) || 1)) })} />
                     </label>
                   </div>
                   {columns !== undefined && columns > 1 && (
@@ -479,6 +528,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                       kind={w.source.kind}
                       filter={h.when}
                       lang={lang}
+                      extraSources={pluginSources}
                       tone={h.tone}
                       onTone={(tone) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, tone } : x)) })}
                       onChange={(when) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, when } : x)) })}

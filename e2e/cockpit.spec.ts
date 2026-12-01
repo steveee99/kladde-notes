@@ -114,3 +114,77 @@ test('switching the cockpit on creates "My day", widgets travel as JSON and work
   await expect(page.locator('[data-cockpit-block]').getByRole('region', { name: 'Jira renamed' })).toBeVisible();
   await expect(page.locator('[data-cockpit-block]').getByRole('region', { name: 'Jira in the note' })).toHaveCount(0);
 });
+
+test('vertical heatmap renders last runs as status bars and table cells link projects and keys', async ({ page }) => {
+  await enableFeature(page, 'cockpit');
+
+  const now = Date.now();
+  await page.route('**/api/cockpit/connections', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        gitlab: { instanceId: 'env-gitlab', url: 'https://git.example.com', username: 'anna', name: 'Anna', updatedAt: now },
+        jira: { url: 'https://jira.example.com', kind: 'cloud', email: 'anna@example.com', accountName: 'Anna', updatedAt: now },
+        jenkins: { url: 'https://jenkins.example.com', username: 'anna', displayName: 'Anna CI', updatedAt: now },
+        instances: [{ id: 'env-gitlab', url: 'https://git.example.com' }],
+      }),
+    })
+  );
+
+  await page.route('**/api/cockpit/query', async (route) => {
+    const body = route.request().postDataJSON() as { widget?: { source?: { kind?: string } } };
+    const kind = body.widget?.source?.kind;
+    if (kind === 'jenkins.builds') {
+      const runs = Array.from({ length: 10 }, (_, i) => ({
+        id: `jenkins:team/api-deploy#${i + 1}`,
+        url: `https://jenkins.example.com/job/team/job/api-deploy/${i + 1}/`,
+        links: { number: `https://jenkins.example.com/job/team/job/api-deploy/${i + 1}/`, job: 'https://jenkins.example.com/job/team/job/api-deploy/' },
+        values: { job: 'team/api-deploy', number: `#${i + 1}`, title: `#${i + 1}`, status: i === 7 ? 'failed' : 'success', finished: now - (10 - i) * 60_000 },
+      }));
+      return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows: runs, total: runs.length, fetchedAt: now }) });
+    }
+    if (kind === 'gitlab.mrs') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          rows: [
+            {
+              id: 'mr:1!12',
+              url: 'https://git.example.com/team/api/-/merge_requests/12',
+              links: { iid: 'https://git.example.com/team/api/-/merge_requests/12', title: 'https://git.example.com/team/api/-/merge_requests/12', project: 'https://git.example.com/team/api' },
+              values: { iid: '!12', title: 'PAY-412 Billing fix', project: 'team/api', jira: 'PAY-412', status: 'mergeable', updated: now },
+            },
+          ],
+          total: 1,
+          fetchedAt: now,
+        }),
+      });
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows: [], total: 0, fetchedAt: now }) });
+  });
+
+  await page.goto('/cockpit');
+  await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
+
+  // Watched module (table view) has clickable project link and cross-linked Jira ticket key
+  const watched = page.locator('[data-cockpit-widget]').filter({ hasText: 'Watched module' });
+  await expect(watched.locator('[data-cockpit-cell-link="jira"]')).toHaveAttribute('href', 'https://jira.example.com/browse/PAY-412');
+  await expect(watched.locator('[data-cockpit-cell-link="iid"]')).toHaveAttribute('href', 'https://git.example.com/team/api/-/merge_requests/12');
+
+  // Add a Jenkins Builds widget in Vertical Heatmap view
+  await page.locator('[data-cockpit-add]').click();
+  const dialog = page.locator('[data-cockpit-editor]');
+  await dialog.locator('[data-cockpit-source="jenkins.builds"]').click();
+  await dialog.locator('[data-cockpit-title]').fill('Jenkins History');
+  await dialog.getByRole('button', { name: 'Heatmap', exact: true }).click();
+  await dialog.locator('[data-cockpit-save]').click();
+  await expect(dialog).toBeHidden();
+
+  const heatmapWidget = page.locator('[data-cockpit-grid]').getByRole('region', { name: 'Jenkins History' });
+  await expect(heatmapWidget.locator('[data-cockpit-heatmap]')).toBeVisible();
+  await expect(heatmapWidget.locator('[data-heatmap-row="team/api-deploy"]')).toBeVisible();
+  await expect(heatmapWidget.locator('[data-heatmap-run]')).toHaveCount(10);
+  await expect(heatmapWidget.getByText('9/10 OK')).toBeVisible();
+});

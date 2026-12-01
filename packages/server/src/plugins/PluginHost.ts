@@ -1,9 +1,23 @@
 import crypto from 'crypto';
 import express from 'express';
 import type { DatabaseSync } from 'node:sqlite';
-import { APP_VERSION, FEATURES_SETTING, normalizeFeatures, parseFrontmatter, SYSTEM_PREFIX, type FeatureDefaults, type SyncedNote } from '@kladde/shared';
+import {
+  APP_VERSION,
+  FEATURES_SETTING,
+  normalizeFeatures,
+  parseFrontmatter,
+  SYSTEM_PREFIX,
+  type CockpitParamValue,
+  type CockpitRow,
+  type CockpitSourceDef,
+  type CockpitSourceKind,
+  type CockpitValue,
+  type FeatureDefaults,
+  type SyncedNote,
+} from '@kladde/shared';
 import { isGitEventType, localize, PLUGIN_API_VERSION, PLUGIN_ID_PATTERN, PluginError, pluginTablePrefix, satisfies, type GitEvent, type GitEventType } from '@kladde/plugin-api';
-import type { PluginMcpTool, PluginNote, PluginNoteFilter, PluginNotes, PluginNotification, PluginServerContext, PluginUser } from '@kladde/plugin-api/server';
+import type { PluginCockpitSource, PluginMcpTool, PluginNote, PluginNoteFilter, PluginNotes, PluginNotification, PluginServerContext, PluginUser } from '@kladde/plugin-api/server';
+import { CockpitError } from '../cockpit/sources.js';
 import type { DataCipher } from '../crypto.js';
 import { transaction } from '../db.js';
 import type { NoteChangeEvent, NoteStore } from '../NoteStore.js';
@@ -43,9 +57,41 @@ export interface PluginToolDef {
 }
 
 const TOOL_NAME = /^[a-z][a-z0-9_]{0,39}$/;
+const SOURCE_NAME = /^[a-z][a-z0-9_-]{0,39}$/;
+const FIELD_KEY = /^[A-Za-z0-9_.-]{1,60}$/;
 /** What a plugin may send: short headlines and texts, paths inside the plugin */
 const TITLE_MAX = 120;
 const TEXT_MAX = 500;
+
+const toLoc = (v: string | { de: string; en?: string }): { de: string; en: string } =>
+  typeof v === 'string' ? { de: v, en: v } : { de: v.de, en: v.en ?? v.de };
+
+const safeHttpUrl = (v: unknown): string | undefined => {
+  if (typeof v !== 'string' || !v.trim()) return undefined;
+  try {
+    const u = new URL(v.trim());
+    return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+function sanitizePluginValue(v: unknown): CockpitValue {
+  if (v === null || v === undefined || typeof v === 'boolean') return v ?? null;
+  if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+  if (typeof v === 'string') {
+    // eslint-disable-next-line no-control-regex
+    const s = v.replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+    return s.length > 300 ? `${s.slice(0, 299)}…` : s;
+  }
+  if (Array.isArray(v)) {
+    return v
+      .map((x) => (typeof x === 'string' ? x.trim().slice(0, 80) : ''))
+      .filter(Boolean)
+      .slice(0, 20);
+  }
+  return null;
+}
 
 /** One plugin as the admin area and `/api/plugins` show it */
 export interface PluginStatus {
@@ -96,6 +142,13 @@ export class PluginHost {
         if (!TOOL_NAME.test(tool.name)) throw new Error(`Plugin ${installed.name}: invalid MCP tool name "${tool.name}" (a–z, 0–9 and _, starting with a letter)`);
         if (toolNames.has(tool.name)) throw new Error(`Plugin ${installed.name}: two MCP tools are called "${tool.name}"`);
         toolNames.add(tool.name);
+      }
+      const sourceNames = new Set<string>();
+      for (const src of installed.plugin.cockpitSources ?? []) {
+        if (!SOURCE_NAME.test(src.name)) throw new Error(`Plugin ${installed.name}: invalid cockpit source name "${src.name}"`);
+        if (sourceNames.has(src.name)) throw new Error(`Plugin ${installed.name}: two cockpit sources are called "${src.name}"`);
+        if (!src.fields?.length || src.fields.some((f) => !FIELD_KEY.test(f.key))) throw new Error(`Plugin ${installed.name}: cockpit source "${src.name}" needs valid fields`);
+        sourceNames.add(src.name);
       }
       for (const type of [...Object.keys(installed.plugin.events ?? {}), ...(installed.plugin.rawPayload ?? [])]) {
         if (!isGitEventType(type)) throw new Error(`Plugin ${installed.name}: unknown event type "${type}" (docs/EVENTS.md)`);
@@ -270,6 +323,90 @@ export class PluginHost {
       }
     }
     await Promise.all(runs);
+  }
+
+  private toCockpitSourceDef(l: Loaded, src: PluginCockpitSource): CockpitSourceDef {
+    const kind = `plugin:${l.installed.plugin.id}:${src.name}` as CockpitSourceKind;
+    const fields = src.fields.map((f) => ({ key: f.key, label: toLoc(f.label), type: f.type }));
+    const fieldKeys = new Set(fields.map((f) => f.key));
+    const defaultFields = (src.defaultFields?.filter((k) => fieldKeys.has(k)) ?? []).slice(0, 12);
+    const titleField = src.titleField && fieldKeys.has(src.titleField) ? src.titleField : fields[0].key;
+    return {
+      kind,
+      provider: 'plugin',
+      label: toLoc(src.label),
+      description: toLoc(src.description),
+      params: (src.params ?? []).map((p) => ({
+        key: p.key,
+        label: toLoc(p.label),
+        type: p.type,
+        ...(p.options ? { options: p.options.map((o) => ({ value: o.value, label: toLoc(o.label) })) } : {}),
+        ...(p.default !== undefined ? { default: p.default } : {}),
+        ...(p.placeholder ? { placeholder: p.placeholder } : {}),
+        ...(p.hint ? { hint: toLoc(p.hint) } : {}),
+        ...(p.min !== undefined ? { min: p.min } : {}),
+        ...(p.max !== undefined ? { max: p.max } : {}),
+      })),
+      fields,
+      defaultFields: defaultFields.length ? defaultFields : fields.slice(0, 5).map((f) => f.key),
+      titleField,
+    };
+  }
+
+  /** Cockpit data sources contributed by plugins that `userId` has switched on */
+  cockpitSourcesFor(userId: string): CockpitSourceDef[] {
+    const out: CockpitSourceDef[] = [];
+    for (const l of this.loaded) {
+      const sources = l.installed.plugin.cockpitSources;
+      if (!sources?.length || !this.enabledFor(userId, l.installed.plugin.id)) continue;
+      for (const src of sources) out.push(this.toCockpitSourceDef(l, src));
+    }
+    return out;
+  }
+
+  /** Fetches rows from a plugin cockpit source, checking that the user exists and enabled the plugin */
+  async fetchCockpitSource(userId: string, kind: string, params: Record<string, CockpitParamValue>): Promise<{ rows: CockpitRow[]; partial: boolean }> {
+    const m = /^plugin:([a-z][a-z0-9-]{1,30}[a-z0-9]):([a-z][a-z0-9_-]{0,39})$/.exec(kind);
+    if (!m) throw new CockpitError('not_found', 'plugin');
+    const [, pluginId, name] = m;
+    const l = this.loaded.find((x) => x.installed.plugin.id === pluginId);
+    const src = l?.installed.plugin.cockpitSources?.find((s) => s.name === name);
+    if (!l || !src) throw new CockpitError('not_found', 'plugin');
+    if (!this.enabledFor(userId, pluginId)) throw new CockpitError('no_access', 'plugin');
+    const user = l.ctx.user(userId);
+    if (!user) throw new CockpitError('no_access');
+    let raw: Awaited<ReturnType<PluginCockpitSource['fetch']>>;
+    try {
+      raw = await src.fetch(params, { user }, l.ctx);
+    } catch (err) {
+      if (err instanceof CockpitError) throw err;
+      if (err instanceof PluginError || (err as { name?: string })?.name === 'PluginError') throw new CockpitError('invalid', (err as Error).message);
+      l.ctx.log.error(`cockpit source ${name} failed`, err);
+      throw new CockpitError('unreachable');
+    }
+    const list = Array.isArray(raw) ? raw : Array.isArray(raw?.rows) ? raw.rows : [];
+    const partial = !Array.isArray(raw) && raw?.partial === true;
+    const allowedFields = new Set(src.fields.map((f) => f.key));
+    const rows: CockpitRow[] = list.slice(0, 500).flatMap((r): CockpitRow[] => {
+      if (!r || typeof r.id !== 'string' || !r.id.trim()) return [];
+      const url = safeHttpUrl(r.url);
+      const links: Record<string, string> = {};
+      if (r.links && typeof r.links === 'object') {
+        for (const [k, v] of Object.entries(r.links)) {
+          if (!allowedFields.has(k)) continue;
+          const u = safeHttpUrl(v);
+          if (u) links[k] = u;
+        }
+      }
+      const values: Record<string, CockpitValue> = {};
+      if (r.values && typeof r.values === 'object') {
+        for (const [k, v] of Object.entries(r.values)) {
+          if (allowedFields.has(k)) values[k] = sanitizePluginValue(v);
+        }
+      }
+      return [{ id: r.id.slice(0, 200), ...(url ? { url } : {}), ...(Object.keys(links).length ? { links } : {}), values }];
+    });
+    return { rows, partial };
   }
 
   /**

@@ -6,18 +6,20 @@
 import { useEffect, useMemo, type ReactNode } from 'react';
 import {
   builtInWidgetActions,
-  COCKPIT_SOURCES,
-  fieldDef,
+  COCKPIT_HEATMAP_RUNS,
   highlightOf,
   resolveWidgetActionUrl,
   safeUrl,
+  sourceDef,
   stateLabel,
   stateOf,
+  trimChar,
   type CockpitActionIcon,
   type CockpitFieldType,
   type CockpitLayoutWidget,
   type CockpitResult,
   type CockpitRow,
+  type CockpitSourceDef,
   type CockpitStateIcon,
   type CockpitStateTone,
   type CockpitTone,
@@ -25,7 +27,7 @@ import {
   type CockpitWidget,
 } from '@kladde/shared';
 import { ensureConnections, runWidget, useConnections, useResults, widgetState } from '../data/cockpit';
-import { AlertTriangle, Ban, BugReport, CheckCircle2, Clock, CloudOff, ExternalLink, GitBranch, Info, Merge, RefreshCw, SwapHoriz, Ticket, Users } from '../lib/icons';
+import { Activity, AlertTriangle, Ban, BugReport, CheckCircle2, Clock, CloudOff, Extension, ExternalLink, GitBranch, Info, Merge, RefreshCw, SwapHoriz, Ticket, Users } from '../lib/icons';
 import { compareText, locale, tl, useLang, type Lang } from '../lib/i18n';
 
 const TONE: Record<CockpitTone, string> = {
@@ -43,17 +45,26 @@ const ROW_TONE: Record<CockpitTone, string> = {
   violet: 'shadow-[inset_3px_0_0_rgb(var(--violet))]',
 };
 
+const HEATMAP_BOX: Record<CockpitStateTone, string> = {
+  green: 'bg-green',
+  red: 'bg-red',
+  amber: 'bg-amber',
+  accent: 'bg-acc',
+  violet: 'bg-violet',
+  neutral: 'bg-line2',
+};
+
 /** A count tile in the color of its state */
 const STATE_TILE: Record<CockpitStateTone, string> = { ...TONE, neutral: 'bg-raised text-soft' };
 export const STATE_ICONS: Record<Exclude<CockpitStateIcon, 'none'>, typeof Info> = { check: CheckCircle2, warning: AlertTriangle, error: Ban, clock: Clock, info: Info };
 
-/** States of GitLab and Jira in the colors of the design */
+/** States of GitLab, Jenkins, Jira and plugins in the colors of the design */
 function stateTone(v: string): CockpitTone | null {
   const s = v.toLowerCase();
-  if (/^(failed|canceled|cancelled|conflict|broken_status|blocked_status|ci_still_running_failed)$/.test(s)) return 'red';
-  if (/^(success|merged|mergeable|done|closed|erledigt)$/.test(s)) return 'green';
-  if (/^(running|pending|active|in progress|in arbeit|ci_still_running|checking)$/.test(s)) return 'accent';
-  if (/^(not_approved|draft_status|discussions_not_resolved|need_rebase|requested_changes|review|in review)$/.test(s)) return 'amber';
+  if (/^(failed|failure|error|canceled|cancelled|conflict|broken_status|blocked_status|ci_still_running_failed|bad|down)$/.test(s)) return 'red';
+  if (/^(success|passed|merged|mergeable|done|closed|erledigt|ok|good|up|healthy)$/.test(s)) return 'green';
+  if (/^(running|pending|building|queued|created|active|in progress|in arbeit|ci_still_running|checking)$/.test(s)) return 'accent';
+  if (/^(unstable|warning|warn|okay|skipped|manual|waiting_for_resource|aborted|not_approved|draft_status|discussions_not_resolved|need_rebase|requested_changes|review|in review)$/.test(s)) return 'amber';
   return null;
 }
 
@@ -114,7 +125,22 @@ export function FieldValue({ type, value, lang }: { type: CockpitFieldType; valu
 
 const SourceIcon = ({ w, size = 16 }: { w: CockpitWidget; size?: number }) => {
   const kind = w.source.kind;
-  const Icon = kind === 'gitlab.jobs' ? BugReport : kind === 'jira.issues' ? Ticket : kind === 'gitlab.projects' ? GitBranch : kind === 'gitlab.groups' ? Users : kind === 'gitlab.compare' ? SwapHoriz : kind === 'gitlab.branches' ? GitBranch : Merge;
+  const Icon =
+    kind === 'gitlab.jobs'
+      ? BugReport
+      : kind === 'jenkins.builds'
+        ? Activity
+        : kind === 'jira.issues'
+          ? Ticket
+          : kind === 'gitlab.projects' || kind === 'gitlab.branches'
+            ? GitBranch
+            : kind === 'gitlab.groups'
+              ? Users
+              : kind === 'gitlab.compare'
+                ? SwapHoriz
+                : kind.startsWith('plugin:')
+                  ? Extension
+                  : Merge;
   return <Icon size={size} />;
 };
 
@@ -128,8 +154,32 @@ function RowLink({ row, children, className = '' }: { row: CockpitRow; children:
   );
 }
 
-function ListView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; lang: Lang }) {
-  const titleField = COCKPIT_SOURCES[w.source.kind].titleField;
+/** Resolves a field's click target from explicit `row.links`, Jira key cross-linking, or primary title/key fallback */
+function resolveFieldHref(row: CockpitRow, fieldKey: string, defType: CockpitFieldType | undefined, titleField: string, jiraUrl?: string): string {
+  const direct = row.links?.[fieldKey];
+  if (direct) return safeUrl(direct) ?? '';
+  const val = row.values[fieldKey];
+  if (fieldKey === 'jira' && typeof val === 'string' && /^[A-Z][A-Z0-9_]*-\d+$/.test(val.trim()) && jiraUrl) {
+    return safeUrl(`${trimChar(jiraUrl.trim(), '/')}/browse/${encodeURIComponent(val.trim())}`) ?? '';
+  }
+  if (fieldKey === 'jira' || fieldKey === 'parent' || fieldKey === 'pipeline') return '';
+  if (fieldKey === titleField || defType === 'key') return (row.url ? safeUrl(row.url) : '') ?? '';
+  return '';
+}
+
+function CellLink({ href, field, children, className = '' }: { href: string; field?: string; children: ReactNode; className?: string }) {
+  if (!href) return <>{children}</>;
+  return (
+    <a href={href} target="_blank" rel="noopener noreferrer" className={`hover:text-acc-hi hover:underline ${className}`} data-cockpit-cell-link={field}>
+      {children}
+    </a>
+  );
+}
+
+type ViewProps = { w: CockpitWidget; rows: CockpitRow[]; lang: Lang; def?: CockpitSourceDef; jiraUrl?: string };
+
+function ListView({ w, rows, lang, def, jiraUrl }: ViewProps) {
+  const titleField = def?.titleField ?? w.fields[0] ?? 'title';
   const rest = w.fields.filter((f) => f !== titleField);
   return (
     <ul className="divide-y divide-line" data-cockpit-rows>
@@ -144,8 +194,14 @@ function ListView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; lan
               {rest.length > 0 && (
                 <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-body-s text-muted">
                   {rest.map((f) => {
-                    const def = fieldDef(w.source.kind, f);
-                    return def ? <FieldValue key={f} type={def.type} value={r.values[f]} lang={lang} /> : null;
+                    const fd = def?.fields.find((x) => x.key === f);
+                    if (!fd) return null;
+                    const href = resolveFieldHref(r, f, fd.type, titleField, jiraUrl);
+                    return (
+                      <CellLink key={f} href={href} field={f}>
+                        <FieldValue type={fd.type} value={r.values[f]} lang={lang} />
+                      </CellLink>
+                    );
                   })}
                 </div>
               )}
@@ -157,8 +213,8 @@ function ListView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; lan
   );
 }
 
-function TableView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; lang: Lang }) {
-  const titleField = COCKPIT_SOURCES[w.source.kind].titleField;
+function TableView({ w, rows, lang, def, jiraUrl }: ViewProps) {
+  const titleField = def?.titleField ?? w.fields[0] ?? 'title';
   return (
     <div className="overflow-x-auto">
       <table className="w-full min-w-[560px] border-collapse text-body-s" data-cockpit-rows>
@@ -166,7 +222,7 @@ function TableView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; la
           <tr className="text-left text-caption text-muted">
             {w.fields.map((f) => (
               <th key={f} scope="col" className="px-3.5 py-2 font-medium">
-                {fieldDef(w.source.kind, f)?.label[lang] ?? f}
+                {def?.fields.find((x) => x.key === f)?.label[lang] ?? f}
               </th>
             ))}
           </tr>
@@ -177,11 +233,14 @@ function TableView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; la
             return (
               <tr key={r.id} className={`border-t border-line ${tone ? ROW_TONE[tone] : ''}`} data-tone={tone ?? undefined}>
                 {w.fields.map((f) => {
-                  const def = fieldDef(w.source.kind, f);
-                  const cell = def ? <FieldValue type={def.type} value={r.values[f]} lang={lang} /> : null;
+                  const fd = def?.fields.find((x) => x.key === f);
+                  const cell = fd ? <FieldValue type={fd.type} value={r.values[f]} lang={lang} /> : <span>{String(r.values[f] ?? '–')}</span>;
+                  const href = resolveFieldHref(r, f, fd?.type, titleField, jiraUrl);
                   return (
                     <td key={f} className="px-3.5 py-2 align-top text-body">
-                      {f === titleField || (f === w.fields[0] && def?.type === 'key') ? <RowLink row={r}>{cell}</RowLink> : cell}
+                      <CellLink href={href} field={f}>
+                        {cell}
+                      </CellLink>
                     </td>
                   );
                 })}
@@ -194,8 +253,8 @@ function TableView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; la
   );
 }
 
-function BoardView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; lang: Lang }) {
-  const titleField = COCKPIT_SOURCES[w.source.kind].titleField;
+function BoardView({ w, rows, lang, def, jiraUrl }: ViewProps) {
+  const titleField = def?.titleField ?? w.fields[0] ?? 'title';
   const group = w.groupBy ?? 'status';
   const lanes = useMemo(() => {
     const map = new Map<string, CockpitRow[]>();
@@ -227,8 +286,14 @@ function BoardView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; la
                 {rest.length > 0 && (
                   <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-caption text-muted">
                     {rest.map((f) => {
-                      const def = fieldDef(w.source.kind, f);
-                      return def ? <FieldValue key={f} type={def.type} value={r.values[f]} lang={lang} /> : null;
+                      const fd = def?.fields.find((x) => x.key === f);
+                      if (!fd) return null;
+                      const href = resolveFieldHref(r, f, fd.type, titleField, jiraUrl);
+                      return (
+                        <CellLink key={f} href={href} field={f}>
+                          <FieldValue type={fd.type} value={r.values[f]} lang={lang} />
+                        </CellLink>
+                      );
                     })}
                   </div>
                 )}
@@ -241,9 +306,108 @@ function BoardView({ w, rows, lang }: { w: CockpitWidget; rows: CockpitRow[]; la
   );
 }
 
+/**
+ * Vertical uptime-style heatmap: one row per item (`groupBy`, or job/project/title), showing a strip of
+ * status bars for the most recent N runs (oldest left, newest right) with tooltips and links to each run.
+ */
+function HeatmapView({ w, rows, lang, def, jiraUrl }: ViewProps) {
+  const titleField = def?.titleField ?? w.fields[0] ?? 'title';
+  const group = w.groupBy || def?.fields.find((f) => f.key === 'job' || f.key === 'name' || f.key === 'project')?.key || titleField;
+  const groupDef = def?.fields.find((f) => f.key === group);
+  const stateKey = def?.fields.find((f) => f.type === 'state')?.key ?? (rows.some((r) => r.values.status !== undefined) ? 'status' : undefined);
+  const timeKey = def?.fields.find((f) => f.type === 'date')?.key ?? 'finished';
+  const maxRuns = w.heatmapRuns ?? COCKPIT_HEATMAP_RUNS.default;
+  const metaFields = w.fields.filter((f) => f !== group && f !== titleField && f !== stateKey && f !== timeKey).slice(0, 2);
+
+  const entries = useMemo(() => {
+    const map = new Map<string, CockpitRow[]>();
+    for (const r of rows) {
+      const v = r.values[group] ?? r.values[titleField];
+      const key = Array.isArray(v) ? (v[0] ?? r.id) : v === null || v === undefined || v === '' ? tl(lang, 'cockpit.noValue') : String(v);
+      const list = map.get(key);
+      if (list) list.push(r);
+      else map.set(key, [r]);
+    }
+    return [...map].map(([label, list]) => {
+      const chronological = [...list].sort((a, b) => {
+        const ta = typeof a.values[timeKey] === 'number' ? (a.values[timeKey] as number) : 0;
+        const tb = typeof b.values[timeKey] === 'number' ? (b.values[timeKey] as number) : 0;
+        if (ta !== tb) return ta - tb;
+        return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
+      });
+      return { label, runs: chronological.slice(-maxRuns) };
+    });
+  }, [rows, group, titleField, timeKey, maxRuns, lang]);
+
+  return (
+    <ul className="divide-y divide-line" data-cockpit-rows data-cockpit-heatmap>
+      {entries.map(({ label, runs }) => {
+        const latest = runs[runs.length - 1];
+        const groupHref =
+          (latest.links?.[group] ? safeUrl(latest.links[group]) : '') ||
+          resolveFieldHref(latest, group, groupDef?.type, titleField, jiraUrl) ||
+          (latest.url ? safeUrl(latest.url) : '') ||
+          '';
+        const tones = runs.map((r): CockpitStateTone => highlightOf(r, w) ?? (stateKey ? stateTone(String(r.values[stateKey] ?? '')) : null) ?? 'neutral');
+        const okCount = tones.filter((t) => t === 'green').length;
+        const latestTime = typeof latest.values[timeKey] === 'number' ? (latest.values[timeKey] as number) : null;
+        return (
+          <li key={label} className="px-3.5 py-2.5" data-heatmap-row={label}>
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <div className="min-w-0 flex-1 truncate text-body-s font-medium text-text">
+                {groupHref ? (
+                  <a href={groupHref} target="_blank" rel="noopener noreferrer" className="hover:text-acc-hi hover:underline">
+                    {label}
+                  </a>
+                ) : (
+                  <span>{label}</span>
+                )}
+              </div>
+              {metaFields.map((f) => {
+                const fd = def?.fields.find((x) => x.key === f);
+                if (!fd) return null;
+                const href = resolveFieldHref(latest, f, fd.type, titleField, jiraUrl);
+                return (
+                  <span key={f} className="text-caption text-muted">
+                    <CellLink href={href} field={f}>
+                      <FieldValue type={fd.type} value={latest.values[f]} lang={lang} />
+                    </CellLink>
+                  </span>
+                );
+              })}
+              {stateKey && latest.values[stateKey] !== undefined && <FieldValue type="state" value={latest.values[stateKey]} lang={lang} />}
+              <span className="font-mono text-caption text-muted">{tl(lang, 'cockpit.heatmapPassRate', { ok: okCount, total: runs.length })}</span>
+              {latestTime !== null && <FieldValue type="date" value={latestTime} lang={lang} />}
+            </div>
+            <div className="mt-1.5 flex items-center gap-1" role="list" aria-label={label}>
+              {runs.map((r, i) => {
+                const tone = tones[i];
+                const href = r.url ? safeUrl(r.url) : '';
+                const tip = [
+                  String(r.values[titleField] ?? r.id),
+                  stateKey && r.values[stateKey] ? String(r.values[stateKey]) : '',
+                  typeof r.values[timeKey] === 'number' ? relativeTime(r.values[timeKey] as number, lang) : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ');
+                const cls = `h-5 min-w-2 flex-1 max-w-4 rounded-[3px] transition-opacity hover:opacity-80 ${HEATMAP_BOX[tone]} ${i === runs.length - 1 ? 'ring-1 ring-inset ring-black/20 dark:ring-white/25' : 'opacity-90'}`;
+                return href ? (
+                  <a key={r.id} role="listitem" href={href} target="_blank" rel="noopener noreferrer" className={cls} title={tip} aria-label={tip} data-heatmap-run={r.id} data-tone={tone} />
+                ) : (
+                  <span key={r.id} role="listitem" className={cls} title={tip} aria-label={tip} data-heatmap-run={r.id} data-tone={tone} />
+                );
+              })}
+            </div>
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
 /** What a problem means for the user, and what to do */
 export function problemText(result: Extract<CockpitResult, { problem: string }>, lang: Lang): string {
-  const provider = result.provider === 'jira' ? 'Jira' : 'GitLab';
+  const provider = result.provider === 'jira' ? 'Jira' : result.provider === 'jenkins' ? 'Jenkins' : result.provider === 'plugin' ? 'Plugin' : 'GitLab';
   switch (result.problem) {
     case 'not_connected':
       return tl(lang, 'cockpit.problem.notConnected', { provider });
@@ -353,11 +517,13 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
   const problem = result && 'problem' in result ? result : null;
   const count = shown ? shown.total : null;
 
+  const def = sourceDef(w.source.kind, connections?.pluginSources);
   const footerActions = useMemo(() => {
     const builtIn = builtInWidgetActions(w, vars, {
       gitlabUrl: connections?.gitlab?.url,
       gitlabUser: connections?.gitlab?.username,
       jiraUrl: connections?.jira?.url,
+      jenkinsUrl: connections?.jenkins?.url,
     }).map((a) => ({
       id: a.id,
       label: typeof a.label === 'string' ? a.label : a.label[lang],
@@ -374,7 +540,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
       };
     });
     return [...builtIn, ...custom].filter((a): a is { id: string; label: string; href: string; icon: CockpitActionIcon } => typeof a.href === 'string' && a.href.length > 0);
-  }, [w, vars, connections?.gitlab?.url, connections?.gitlab?.username, connections?.jira?.url, lang]);
+  }, [w, vars, connections?.gitlab?.url, connections?.gitlab?.username, connections?.jira?.url, connections?.jenkins?.url, lang]);
 
   const hasFooter = footerActions.length > 0 || !!embedded;
 
@@ -399,7 +565,17 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
   } else if (shown && shown.rows.length === 0) {
     body = <p className="px-3.5 py-4 text-body-s text-muted">{tl(lang, 'cockpit.empty')}</p>;
   } else if (shown) {
-    body = w.view === 'table' ? <TableView w={w} rows={shown.rows} lang={lang} /> : w.view === 'board' ? <BoardView w={w} rows={shown.rows} lang={lang} /> : <ListView w={w} rows={shown.rows} lang={lang} />;
+    const viewProps: ViewProps = { w, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url };
+    body =
+      w.view === 'table' ? (
+        <TableView {...viewProps} />
+      ) : w.view === 'board' ? (
+        <BoardView {...viewProps} />
+      ) : w.view === 'heatmap' ? (
+        <HeatmapView {...viewProps} />
+      ) : (
+        <ListView {...viewProps} />
+      );
   } else if (!problem) {
     body = (
       <div className="px-3.5 py-4" role="status">
@@ -493,7 +669,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
           {embedded && (
             <span className="ml-auto flex items-center gap-1.5 text-caption text-faint">
               <ExternalLink size={12} />
-              <span className="truncate">{COCKPIT_SOURCES[w.source.kind].label[lang]}</span>
+              <span className="truncate">{def?.label[lang] ?? w.source.kind}</span>
             </span>
           )}
         </div>

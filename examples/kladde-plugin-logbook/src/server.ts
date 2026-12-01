@@ -212,6 +212,43 @@ export default defineServerPlugin({
     },
   },
 
+  cockpitSources: [
+    {
+      name: 'entries',
+      label: { de: 'Logbuch · Einträge', en: 'Logbook · entries' },
+      description: { de: 'Deine persönlichen Logbucheinträge im Cockpit', en: 'Your personal logbook entries in Cockpit' },
+      params: [
+        {
+          key: 'mood',
+          label: { de: 'Stimmung', en: 'Mood' },
+          type: 'enum',
+          default: 'all',
+          options: [
+            { value: 'all', label: { de: 'Alle', en: 'All' } },
+            { value: 'good', label: { de: 'Gut', en: 'Good' } },
+            { value: 'okay', label: { de: 'Okay', en: 'Okay' } },
+            { value: 'bad', label: { de: 'Schlecht', en: 'Bad' } },
+          ],
+        },
+        { key: 'limit', label: { de: 'Einträge', en: 'Entries' }, type: 'number', default: 20, min: 1, max: 100 },
+      ],
+      fields: [
+        { key: 'text', label: { de: 'Eintrag', en: 'Entry' }, type: 'text' },
+        { key: 'mood', label: { de: 'Stimmung', en: 'Mood' }, type: 'state' },
+        { key: 'at', label: { de: 'Zeitpunkt', en: 'Time' }, type: 'date' },
+      ],
+      defaultFields: ['text', 'mood', 'at'],
+      titleField: 'text',
+      fetch(params, call, ctx) {
+        const limit = typeof params.limit === 'number' ? Math.max(1, Math.min(100, Math.floor(params.limit))) : 20;
+        const mood = typeof params.mood === 'string' && params.mood !== 'all' ? params.mood : null;
+        return entriesOf(ctx, call.user.id, limit)
+          .filter((e) => !mood || e.mood === mood)
+          .map((e) => ({ id: e.id, values: { text: e.text, mood: e.mood ?? 'neutral', at: e.at } }));
+      },
+    },
+  ],
+
   exportAccount(userId, ctx) {
     return [{ name: 'entries.json', content: `${JSON.stringify(entriesOf(ctx, userId, 100_000), null, 2)}\n` }];
   },

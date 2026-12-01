@@ -79,5 +79,26 @@ export function credentialsRouter(opts: CredentialsRouterOptions): express.Route
     res.json(credentials);
   });
 
+  router.put(
+    '/jenkins',
+    rateLimit(30, 10 * 60_000),
+    handle(async (req, res) => {
+      try {
+        const creds = await service.connectJenkins(req.user!.id, req.body ?? {});
+        const target = creds.jenkins?.url ? new URL(creds.jenkins.url).host : 'jenkins';
+        audit.record('credentials_connected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: `jenkins ${target}` });
+        res.json(creds);
+      } catch (err) {
+        fail(res, err);
+      }
+    })
+  );
+
+  router.delete('/jenkins', (req, res) => {
+    const { removed, credentials } = service.disconnectJenkins(req.user!.id);
+    if (removed) audit.record('credentials_disconnected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: 'jenkins' });
+    res.json(credentials);
+  });
+
   return router;
 }

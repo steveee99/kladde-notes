@@ -274,6 +274,26 @@ describe('the example plugin in a running Kladde', () => {
     expect(((await (await call('GET', '/api/p/logbook/entries', undefined, benCookie)).json()) as { text: string }[]).some((e) => e.text.startsWith('Gemergt'))).toBe(false);
   });
 
+  it('contributes custom cockpit data sources while enabled for the user', async () => {
+    switchOn(ben.id, false);
+    const benConnsOff = (await (await call('GET', '/api/cockpit/connections', undefined, benCookie)).json()) as { pluginSources?: unknown[] };
+    expect(benConnsOff.pluginSources).toBeUndefined();
+    const denied = (await (await call('POST', '/api/cockpit/query', { widget: { title: 'Log', source: { kind: 'plugin:logbook:entries', params: {} }, view: 'table', fields: ['text', 'mood'] } }, benCookie)).json()) as { problem?: string };
+    expect(denied.problem).toBe('no_access');
+
+    switchOn(anna.id, true);
+    await call('POST', '/api/p/logbook/entries', { text: 'Cockpit Quelle', mood: 'good' });
+    const annaConns = (await (await call('GET', '/api/cockpit/connections')).json()) as { pluginSources?: { kind: string }[] };
+    expect(annaConns.pluginSources?.map((s) => s.kind)).toContain('plugin:logbook:entries');
+
+    const res = (await (
+      await call('POST', '/api/cockpit/query', {
+        widget: { title: 'Log', source: { kind: 'plugin:logbook:entries', params: { mood: 'good' } }, view: 'heatmap', fields: ['text', 'mood', 'at'] },
+      })
+    ).json()) as { rows?: { values: { text: string; mood: string } }[] };
+    expect(res.rows?.some((r) => r.values.text === 'Cockpit Quelle' && r.values.mood === 'good')).toBe(true);
+  });
+
   it('stops the start on an unknown event type', () => {
     const bad = defineServerPlugin({ id: 'badevents', events: { 'git.nope': () => {} } as never });
     expect(() =>

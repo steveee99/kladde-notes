@@ -62,10 +62,22 @@ export class CredentialsService {
     return {
       gitlab: cockpit.gitlab,
       atlassian: this.atlassianInfo(userId),
+      jenkins: cockpit.jenkins ?? null,
       gitlabInstances: cockpit.instances,
       atlassianInstances: this.opts.atlassianInstances.active(),
+      ...(cockpit.jenkinsDefaultUrl ? { jenkinsDefaultUrl: cockpit.jenkinsDefaultUrl } : {}),
       ...(cockpit.simulator ? { simulator: cockpit.simulator } : {}),
     };
+  }
+
+  async connectJenkins(userId: string, input: { url?: unknown; username?: unknown; token?: unknown }): Promise<UserCredentials> {
+    await this.opts.cockpit.connectJenkins(userId, input);
+    return this.get(userId);
+  }
+
+  disconnectJenkins(userId: string): { removed: boolean; credentials: UserCredentials } {
+    const removed = this.opts.cockpit.disconnect(userId, 'jenkins');
+    return { removed, credentials: this.get(userId) };
   }
 
   async connectGitlab(userId: string, instanceId: string, token: string): Promise<UserCredentials> {

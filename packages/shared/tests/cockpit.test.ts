@@ -61,7 +61,7 @@ describe('cockpit model', () => {
     expect(w.source.params).toEqual({ scope: 'authored', state: 'opened', draft: 'any', labels: ['a', 'b'], project: 'team/api' });
     expect(w.fields).toEqual(['title']);
     expect(w.filters).toEqual([{ field: 'title', op: 'contains', value: 'fix' }]);
-    expect(w.limit).toBe(100);
+    expect(w.limit).toBe(300);
     expect(w.view).toBe('list');
     expect(w.width).toBe(2);
   });
@@ -232,5 +232,46 @@ describe('cockpit model', () => {
 
     const jira = normalizeWidget({ source: { kind: 'jira.issues', params: { jql: 'project = PAY' } } })!;
     expect(builtInWidgetActions(jira, {}, { jiraUrl: 'https://jira.example.com/' })[0].url).toBe('https://jira.example.com/issues/?jql=project%20%3D%20PAY');
+
+    const jenkins = normalizeWidget({ source: { kind: 'jenkins.builds', params: { folder: 'team/api', view: 'Prod' } } })!;
+    expect(builtInWidgetActions(jenkins, {}, { jenkinsUrl: 'https://jenkins.example.com/' })[0].url).toBe('https://jenkins.example.com/job/team/job/api/view/Prod');
+  });
+
+  it('migrates legacy gitlab.jobs widgets to an explicit failed filter once', () => {
+    const legacy = normalizeWidget({ source: { kind: 'gitlab.jobs', params: { since: '24h' } } })!;
+    expect(legacy.v).toBe(2);
+    expect(legacy.source.params.latestOnly).toBe(true);
+    expect(legacy.filters).toEqual([{ field: 'status', op: 'eq', value: 'failed' }]);
+
+    // Once migrated (or created with blankWidget), removing the filter sticks
+    const edited = normalizeWidget({ ...legacy, filters: [] })!;
+    expect(edited.filters).toEqual([]);
+    expect(blankWidget('gitlab.jobs').filters).toEqual([]);
+    expect(blankWidget('gitlab.jobs').source.params.latestOnly).toBe(false);
+  });
+
+  it('supports vertical heatmap view, jenkins builds and plugin sources', () => {
+    const hm = normalizeWidget({
+      source: { kind: 'jenkins.builds', params: { perJob: 10 } },
+      view: 'heatmap',
+      groupBy: 'job',
+      heatmapRuns: 15,
+    })!;
+    expect(hm.view).toBe('heatmap');
+    expect(hm.heatmapRuns).toBe(15);
+    expect(hm.groupBy).toBe('job');
+
+    const plugin = normalizeWidget({
+      title: 'Logbuch',
+      source: { kind: 'plugin:logbook:entries', params: { mood: 'good' } },
+      view: 'heatmap',
+      fields: ['text', 'mood', 'at'],
+      filters: [{ field: 'mood', op: 'eq', value: 'good' }],
+    })!;
+    expect(plugin.source).toEqual({ kind: 'plugin:logbook:entries', params: { mood: 'good' } });
+    expect(plugin.fields).toEqual(['text', 'mood', 'at']);
+    expect(plugin.filters).toEqual([{ field: 'mood', op: 'eq', value: 'good' }]);
+    const dash = serializeDashboard({ title: 'T', refreshMinutes: 5, vars: {}, columns: 2, widgets: [plugin] });
+    expect(parseDashboardNote(dash)?.widgets).toHaveLength(1);
   });
 });

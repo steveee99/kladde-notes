@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CockpitProvider, CockpitWidget } from '@kladde/shared';
+import type { CockpitWidget } from '@kladde/shared';
 import type { DataCipher } from '../crypto.js';
 
 /** A personal GitLab token for one of the configured instances (server side only) */
@@ -25,9 +25,18 @@ export interface JiraConnection {
   accountId: string;
 }
 
+/** A personal Jenkins connection: base URL, username and API token */
+export interface JenkinsConnection {
+  url: string;
+  username: string;
+  token: string;
+  displayName: string;
+}
+
 export interface ConnectionOf {
   gitlab: GitlabConnection;
   jira: JiraConnection;
+  jenkins: JenkinsConnection;
 }
 
 /** What the notification job keeps per dashboard: its notifying widgets and the rows already seen */
@@ -52,7 +61,7 @@ export class CockpitStore {
 
   // ---------------------------------------------------------------- connections
 
-  connection<P extends CockpitProvider>(userId: string, provider: P): (ConnectionOf[P] & { updatedAt: number }) | null {
+  connection<P extends keyof ConnectionOf>(userId: string, provider: P): (ConnectionOf[P] & { updatedAt: number }) | null {
     const row = this.db.prepare('SELECT data, updated_at FROM cockpit_connections WHERE user_id = ? AND provider = ?').get(userId, provider) as { data: Uint8Array; updated_at: number } | undefined;
     if (!row) return null;
     try {
@@ -63,7 +72,7 @@ export class CockpitStore {
     }
   }
 
-  saveConnection<P extends CockpitProvider>(userId: string, provider: P, data: ConnectionOf[P], now = Date.now()): void {
+  saveConnection<P extends keyof ConnectionOf>(userId: string, provider: P, data: ConnectionOf[P], now = Date.now()): void {
     this.db
       .prepare(
         `INSERT INTO cockpit_connections (user_id, provider, updated_at, data) VALUES (?, ?, ?, ?)
@@ -72,7 +81,7 @@ export class CockpitStore {
       .run(userId, provider, now, this.cipher.encryptJson(data, `cockpit-connection:${userId}:${provider}`));
   }
 
-  removeConnection(userId: string, provider: CockpitProvider): boolean {
+  removeConnection(userId: string, provider: keyof ConnectionOf): boolean {
     return Number(this.db.prepare('DELETE FROM cockpit_connections WHERE user_id = ? AND provider = ?').run(userId, provider).changes) > 0;
   }
 

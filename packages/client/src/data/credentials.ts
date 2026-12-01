@@ -89,3 +89,21 @@ export async function removeAtlassianCredential(): Promise<UserCredentials> {
   void refreshConfluence();
   return next;
 }
+
+export async function saveJenkinsCredential(body: Record<string, unknown>): Promise<UserCredentials> {
+  try {
+    const next = await api<UserCredentials>('/credentials/jenkins', { method: 'PUT', json: body });
+    setCredentialsState(next);
+    void refreshConnections();
+    return next;
+  } catch (err) {
+    mapError(err);
+  }
+}
+
+export async function removeJenkinsCredential(): Promise<UserCredentials> {
+  const next = await api<UserCredentials>('/credentials/jenkins', { method: 'DELETE' });
+  setCredentialsState(next);
+  void refreshConnections();
+  return next;
+}

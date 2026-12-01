@@ -187,6 +187,63 @@ export interface PluginMcpTool {
   run(args: Record<string, unknown>, call: PluginToolCall, ctx: PluginServerContext): unknown;
 }
 
+export type PluginCockpitFieldType = 'text' | 'key' | 'number' | 'date' | 'duration' | 'person' | 'state' | 'labels' | 'bool';
+export type PluginCockpitParamType = 'text' | 'enum' | 'bool' | 'number' | 'list';
+export type PluginCockpitValue = string | number | boolean | null | string[];
+export type PluginCockpitParamValue = string | number | boolean | string[];
+
+export interface PluginCockpitField {
+  key: string;
+  label: Localized;
+  type: PluginCockpitFieldType;
+}
+
+export interface PluginCockpitParam {
+  key: string;
+  label: Localized;
+  type: PluginCockpitParamType;
+  options?: { value: string; label: Localized }[];
+  default?: PluginCockpitParamValue;
+  placeholder?: string;
+  hint?: Localized;
+  min?: number;
+  max?: number;
+}
+
+export interface PluginCockpitRow {
+  id: string;
+  url?: string;
+  /** Optional per-field URLs rendered as links in cockpit tables and lists */
+  links?: Record<string, string>;
+  values: Record<string, PluginCockpitValue>;
+}
+
+export interface PluginCockpitCall {
+  user: PluginUser;
+}
+
+/**
+ * Custom data source for the development cockpit (`/cockpit` and ```` ```cockpit ```` blocks).
+ * Exposed under `plugin:<id>:<name>` when the user switched the plugin on. Since plugin API 1.5.
+ */
+export interface PluginCockpitSource {
+  /** Lower case, digits, dashes and underscores, starting with a letter (at most 40) */
+  name: string;
+  label: Localized;
+  description: Localized;
+  params?: PluginCockpitParam[];
+  fields: PluginCockpitField[];
+  /** Fields shown in a new widget (default: first 5 fields) */
+  defaultFields?: string[];
+  /** Title field in lists, boards and heatmaps (default: first field) */
+  titleField?: string;
+  fetch(
+    params: Record<string, PluginCockpitParamValue>,
+    call: PluginCockpitCall,
+    ctx: PluginServerContext
+  ): PluginCockpitRow[] | { rows: PluginCockpitRow[]; partial?: boolean } | Promise<PluginCockpitRow[] | { rows: PluginCockpitRow[]; partial?: boolean }>;
+}
+
 export interface ServerPlugin {
   /** The same id as `kladde.id` in package.json */
   id: string;
@@ -203,6 +260,8 @@ export interface ServerPlugin {
   exportAccount?(userId: string, ctx: PluginServerContext): PluginExportFile[] | Promise<PluginExportFile[]>;
   /** Tools for AI assistants on `/mcp` (since plugin API 1.1) */
   mcpTools?: PluginMcpTool[];
+  /** Custom data sources for the development cockpit (since plugin API 1.5) */
+  cockpitSources?: PluginCockpitSource[];
   /**
    * Git events of Kladde's central webhooks (since plugin API 1.4, docs/EVENTS.md), one handler per type. A plugin
    * gets an event only when its owner (the account, or members of the group) switched the plugin on; `event.users`

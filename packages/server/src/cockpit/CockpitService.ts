@@ -3,20 +3,25 @@ import {
   applyWidget,
   COCKPIT_SOURCES,
   normalizeRemoteHost,
+  PLUGIN_SOURCE_RE,
   resolveParams,
+  sourceDef,
+  trimChar,
   type AtlassianInstanceInfo,
   type CockpitConnections,
+  type CockpitParamValue,
   type CockpitResult,
   type CockpitRow,
+  type CockpitSourceDef,
   type CockpitWidget,
 } from '@kladde/shared';
 import type { RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
-import type { HttpTransport } from '../confluence/ConfluenceClient.js';
+import { httpOrHttpsTransport, type HttpTransport } from '../confluence/ConfluenceClient.js';
 import { isPrivateAddress } from '../RecipeImport.js';
-import type { CockpitStore, GitlabConnection, JiraConnection } from './CockpitStore.js';
+import type { CockpitStore, GitlabConnection, JenkinsConnection, JiraConnection } from './CockpitStore.js';
 import type { CockpitSimulator } from './simulator.js';
-import { CockpitError, gitlabBranches, gitlabCompare, gitlabFailedJobs, gitlabGroups, gitlabMergeRequests, gitlabProjects, gitlabWhoAmI, JiraClient, type GitlabAccess } from './sources.js';
+import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabWhoAmI, JenkinsClient, JiraClient, type GitlabAccess } from './sources.js';
 
 /** A source's rows are read again after this long (all widgets of a dashboard with the same source share one read) */
 const FRESH_MS = 60_000;
@@ -29,19 +34,52 @@ export interface CockpitHost {
   apiBase: string;
 }
 
+export interface PluginCockpitHost {
+  sourcesFor: (userId: string) => CockpitSourceDef[];
+  fetch: (userId: string, kind: string, params: Record<string, CockpitParamValue>) => Promise<{ rows: CockpitRow[]; partial: boolean }>;
+}
+
 export interface CockpitServiceOptions {
   /** Hosts: the instances of remote notes, the GitLab of the sign-in and `COCKPIT_GITLAB_URL` */
   gitlabHosts: () => CockpitHost[];
   /** Admin-configured Atlassian servers (optional; selecting one avoids entering the URL) */
   atlassianInstances?: () => AtlassianInstanceInfo[];
+  /** Optional admin-configured default Jenkins URL (`JENKINS_URL`) */
+  jenkinsDefaultUrl?: string;
   fetcher: RemoteFetcher;
   jiraTransport: HttpTransport;
   /** Optional per-URL Jira transport (e.g. allowing admin-configured private Atlassian instances) */
   jiraTransportForUrl?: (url: string) => HttpTransport;
   /** JIRA_ALLOW_PRIVATE: a Jira Data Center in the intranet */
   jiraAllowPrivate: boolean;
+  /** Optional custom Jenkins transport (tests) */
+  jenkinsTransport?: HttpTransport;
+  /** JENKINS_ALLOW_PRIVATE: a Jenkins in the intranet (allows private IPs and http://) */
+  jenkinsAllowPrivate?: boolean;
+  /** Active plugin data sources (`PluginHost`) */
+  pluginSources?: PluginCockpitHost;
   /** Local dev-only GitLab/Jira simulator */
   simulator?: CockpitSimulator;
+}
+
+const isPrivateHost = (host: string): boolean => (net.isIP(host) && isPrivateAddress(host)) || host === 'localhost' || /\.(localhost|local|internal)$/.test(host);
+
+/** Settings → Cockpit/Credentials takes the Jenkins base address as the user copies it from the browser */
+export function normalizeJenkinsUrl(raw: string, allowPrivate: boolean): string {
+  let url: URL;
+  try {
+    url = new URL(String(raw ?? '').trim());
+  } catch {
+    throw new CockpitError('invalid', 'url');
+  }
+  const proto = url.protocol;
+  if ((proto !== 'https:' && !(allowPrivate && proto === 'http:')) || url.username || url.password) {
+    throw new CockpitError('invalid', proto === 'http:' ? 'http' : 'url');
+  }
+  const host = trimChar(url.hostname, '[').replace(/\]+$/, '').toLowerCase();
+  if (!allowPrivate && isPrivateHost(host)) throw new CockpitError('invalid', 'private');
+  const path = trimChar(url.pathname.replace(/\/(job|view|api|blue|manage|user|me)(\/.*)?$/, ''), '/');
+  return `${proto}//${url.host}${path ? `/${path}` : ''}`;
 }
 
 /** Settings → Cockpit takes the Jira address as the user copies it from the browser */
@@ -88,11 +126,46 @@ export function cockpitHosts(instances: () => RemoteInstance[], env: NodeJS.Proc
 export class CockpitService {
   private readonly cache = new Map<string, { at: number; rows: CockpitRow[]; partial: boolean }>();
   private readonly running = new Map<string, Promise<{ rows: CockpitRow[]; partial: boolean }>>();
+  readonly jenkinsDefaultUrl: string;
+  private readonly jenkinsPublicTransport: HttpTransport;
+  private readonly jenkinsPrivateTransport: HttpTransport;
 
   constructor(
     readonly store: CockpitStore,
     private readonly opts: CockpitServiceOptions
-  ) {}
+  ) {
+    let normalized = '';
+    if (opts.jenkinsDefaultUrl?.trim()) {
+      try {
+        normalized = normalizeJenkinsUrl(opts.jenkinsDefaultUrl, true);
+      } catch {
+        console.error(`JENKINS_URL ist keine gültige Adresse: ${opts.jenkinsDefaultUrl}`);
+      }
+    }
+    this.jenkinsDefaultUrl = normalized;
+    const allow = !!opts.jenkinsAllowPrivate;
+    this.jenkinsPublicTransport = opts.jenkinsTransport ?? httpOrHttpsTransport({ allowPrivate: allow, allowHttp: allow, label: 'Jenkins' });
+    this.jenkinsPrivateTransport = opts.jenkinsTransport ?? httpOrHttpsTransport({ allowPrivate: true, allowHttp: true, label: 'Jenkins' });
+  }
+
+  private isDefaultJenkinsUrl(url: string): boolean {
+    if (!this.jenkinsDefaultUrl || !url) return false;
+    try {
+      const a = new URL(this.jenkinsDefaultUrl);
+      const b = new URL(url.trim());
+      return a.origin === b.origin;
+    } catch {
+      return false;
+    }
+  }
+
+  jenkinsTransportFor(url: string): HttpTransport {
+    return this.isDefaultJenkinsUrl(url) ? this.jenkinsPrivateTransport : this.jenkinsPublicTransport;
+  }
+
+  sourceDefsFor(userId: string): CockpitSourceDef[] {
+    return this.opts.pluginSources ? this.opts.pluginSources.sourcesFor(userId) : [];
+  }
 
   hosts(): CockpitHost[] {
     const base = this.opts.gitlabHosts();
@@ -123,13 +196,18 @@ export class CockpitService {
   connections(userId: string): CockpitConnections {
     const gl = this.store.connection(userId, 'gitlab');
     const jira = this.store.connection(userId, 'jira');
+    const jenkins = this.store.connection(userId, 'jenkins');
     const host = gl ? this.hosts().find((h) => h.id === gl.instanceId) : undefined;
     const atlassian = this.atlassianInstances();
+    const pluginSources = this.sourceDefsFor(userId);
     return {
       gitlab: gl && host ? { instanceId: gl.instanceId, url: host.url, username: gl.username, name: gl.name, updatedAt: gl.updatedAt } : null,
       jira: jira ? { ...(jira.instanceId ? { instanceId: jira.instanceId } : {}), url: jira.url, kind: jira.kind, email: jira.email, accountName: jira.accountName, updatedAt: jira.updatedAt } : null,
+      jenkins: jenkins ? { url: jenkins.url, username: jenkins.username, displayName: jenkins.displayName, updatedAt: jenkins.updatedAt } : null,
+      ...(this.jenkinsDefaultUrl ? { jenkinsDefaultUrl: this.jenkinsDefaultUrl } : {}),
       instances: this.hosts().map((h) => ({ id: h.id, url: h.url })),
       ...(atlassian.length ? { atlassianInstances: atlassian } : {}),
+      ...(pluginSources.length ? { pluginSources } : {}),
       ...(this.opts.simulator ? { simulator: this.opts.simulator.credentials } : {}),
     };
   }
@@ -178,7 +256,25 @@ export class CockpitService {
     return conn;
   }
 
-  disconnect(userId: string, provider: 'gitlab' | 'jira'): boolean {
+  async connectJenkins(userId: string, input: { url?: unknown; username?: unknown; token?: unknown }): Promise<JenkinsConnection> {
+    const rawUrl = String(input.url ?? '').trim() || this.jenkinsDefaultUrl;
+    if (!rawUrl) throw new CockpitError('invalid', 'url');
+    const allowPrivate = !!this.opts.jenkinsAllowPrivate || this.isDefaultJenkinsUrl(rawUrl);
+    const url = normalizeJenkinsUrl(rawUrl, allowPrivate);
+    const username = String(input.username ?? '').trim().slice(0, 120);
+    if (!username || /[\r\n:]/.test(username)) throw new CockpitError('invalid', 'username');
+    const saved = this.store.connection(userId, 'jenkins');
+    const typed = typeof input.token === 'string' ? input.token.trim() : '';
+    const token = typed || (saved && saved.url === url && saved.username === username ? saved.token : '');
+    if (!/^[\x21-\x7e]{6,2000}$/.test(token)) throw new CockpitError('invalid', 'token');
+    const who = await new JenkinsClient({ url, username, token }, this.jenkinsTransportFor(url)).myself();
+    const conn: JenkinsConnection = { url, username, token, displayName: who.displayName };
+    this.store.saveConnection(userId, 'jenkins', conn);
+    this.forget(userId);
+    return conn;
+  }
+
+  disconnect(userId: string, provider: 'gitlab' | 'jira' | 'jenkins'): boolean {
     this.forget(userId);
     return this.store.removeConnection(userId, provider);
   }
@@ -209,18 +305,28 @@ export class CockpitService {
   }
 
   private async read(userId: string, kind: CockpitWidget['source']['kind'], params: CockpitWidget['source']['params'], fresh: boolean): Promise<{ rows: CockpitRow[]; partial: boolean }> {
-    if (COCKPIT_SOURCES[kind].provider === 'jira') {
+    if (PLUGIN_SOURCE_RE.test(kind)) {
+      if (!this.opts.pluginSources) throw new CockpitError('not_found', 'plugin');
+      return this.opts.pluginSources.fetch(userId, kind, params);
+    }
+    const def = COCKPIT_SOURCES[kind as keyof typeof COCKPIT_SOURCES];
+    if (def.provider === 'jira') {
       const conn = this.store.connection(userId, 'jira');
       if (!conn) throw new CockpitError('not_connected');
       const jql = typeof params.jql === 'string' ? params.jql.trim() : '';
       if (!jql) throw new CockpitError('invalid', 'jql');
       return { rows: await new JiraClient(conn, this.jiraTransportFor(conn.url)).search(jql.slice(0, 2000)), partial: false };
     }
+    if (def.provider === 'jenkins') {
+      const conn = this.store.connection(userId, 'jenkins');
+      if (!conn) throw new CockpitError('not_connected');
+      return { rows: await new JenkinsClient(conn, this.jenkinsTransportFor(conn.url)).builds(params), partial: false };
+    }
     const conn = this.store.connection(userId, 'gitlab');
     const host = conn && this.host(conn.instanceId);
     if (!conn || !host) throw new CockpitError('not_connected');
     const access: GitlabAccess = { fetcher: this.opts.fetcher, host, connection: conn, fresh };
-    if (kind === 'gitlab.jobs') return gitlabFailedJobs(access, params);
+    if (kind === 'gitlab.jobs') return gitlabJobs(access, params);
     if (kind === 'gitlab.compare') return gitlabCompare(access, params);
     if (kind === 'gitlab.projects') return { rows: await gitlabProjects(access, params), partial: false };
     if (kind === 'gitlab.groups') return { rows: await gitlabGroups(access, params), partial: false };
@@ -230,7 +336,7 @@ export class CockpitService {
 
   /** A widget's result as the client shows it: the rows after its filters, sort order and limit */
   async run(userId: string, w: CockpitWidget, vars: Record<string, string>, fresh = false): Promise<CockpitResult> {
-    const provider = COCKPIT_SOURCES[w.source.kind].provider;
+    const provider = sourceDef(w.source.kind, this.sourceDefsFor(userId))?.provider ?? (PLUGIN_SOURCE_RE.test(w.source.kind) ? 'plugin' : 'gitlab');
     try {
       const got = await this.rows(userId, w, vars, fresh);
       if ('missing' in got) return { problem: 'missing_var', missing: got.missing };
