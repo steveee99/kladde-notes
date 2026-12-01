@@ -45,7 +45,7 @@
     "concurrently": "^9.1.2",
     "deepmerge": "file:vendor/deepmerge",
     "esbuild": "^0.28.2",
-    "eslint": "^10.15.0",
+    "eslint": "^10.16.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.14.0",
     "postject": "^1.0.0-alpha.6",
