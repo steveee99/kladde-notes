@@ -12,6 +12,7 @@ All user-visible changes to Kladde.
 - Fixed: The title fields of the widget editor and the dashboard dialogs were labelled "Cockpit" instead of "Title".
 - New: A graphical process designer replaces the JSON editor as the way to edit a model: the model as a live graph next to a form for the selected stage. Stages are inserted behind the selected one, connected by clicking "Connect" and then the target (a decision gets an option, a loop its round, a way to an earlier stage becomes a way back), renamed with every reference, moved and removed; steps (checkbox, link, live check with its cockpit query, branch, merge request), options, ways, conditions, sub-workflows, loops and scripts are edited in forms. The JSON stays available in a tab, and saving checks the model as before.
 - Fixed: In the process graph long stage titles wrap onto two lines instead of being cut off, labels of ways have a halo so they stay readable where they cross a line, the columns make room for the labels and the labels of ways back no longer overlap or get cut off at the bottom; the full text shows on hover.
+- Changed: The serif (Newsreader) is gone: titles, headings, page titles and the wordmark are set in Inter, slightly heavier and tighter, like the rest of the interface.
 - Fixed: Jenkins build parameters whose names look secret (e.g. `DB_PASSWORD`, `DEPLOY_TOKEN`, `PRIVATE_KEY`) are now masked even when Jenkins sends them as plain string parameters.
 
 ## [2.35.0] – 2026-12-01

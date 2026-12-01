@@ -14,7 +14,7 @@ Kladde is a tool for people with large vaults who write, link and plan every day
 
 - **Dense, calm, dark.** Warm slate surfaces, small type, thin lines instead of filled surfaces and shadows. Much of
   the vault fits on the screen at once. The light scheme is paper and ink: a cream page, near-black text.
-- **A notebook, not a dashboard.** A "Kladde" is a rough notebook. Titles are set in a book serif, the home page reads
+- **A notebook, not a dashboard.** A "Kladde" is a rough notebook. Titles are set in a firm Inter, the home page reads
   like a day sheet, sections are open (a heading over a line, no boxes), and a few notebook marks (dot grid, margin
   line, the notebook logo) give it a face. They are used sparingly; the text stays the product.
 - **One accent, chosen by each user.** The accent color marks what matters right now: the selection, the primary
@@ -142,23 +142,22 @@ Rules:
 
 ## Typography
 
-Three families with fixed roles, all self-hosted through `@fontsource-variable` (the CSP allows no font CDN):
+Two families with fixed roles, both self-hosted through `@fontsource-variable` (the CSP allows no font CDN):
 
-- **Newsreader** (variable, with optical sizes; `--font-serif`, Tailwind `font-serif`, the classes `.font-display`,
-  `.panel-title`, `.note-title`) for the voice of the page: note titles, the editor's h1–h3, page titles, the date on
-  Home and the day sheet, section headings (`Panel`), empty states and the wordmark. Weight 520–560, slightly
-  tightened. h4–h6 stay in Inter: they mark structure, not voice.
-- **Inter** (variable) for the interface and running text: lists, tree, buttons, editor body.
+- **Inter** (variable, with optical sizes) for the interface, running text and the voice of the page. Titles and
+  headings (`--font-display`, Tailwind `font-display`, the classes `.font-display`, `.panel-title`, `.note-title`,
+  the editor's h1–h3, page titles, the date on Home, section headings, empty states and the wordmark) use Inter at
+  weight 600 with slightly tightened letter spacing; there is no serif. h4–h6 stay at the body weight.
 - **JetBrains Mono** for everything machine-like: counts, `seq`, dates and times in lists, the week number, tags,
   frontmatter values, queries, code, keyboard shortcuts, the status bar.
 
 | Style          | Family     | Size / line height | Weight | Use                                              |
 | -------------- | ---------- | ------------------ | ------ | ------------------------------------------------ |
-| note title     | Newsreader | 36 / 44 (30 phones)| 560    | Title of the open note                           |
-| display        | Newsreader | 38 / 44 (30 phones)| 560    | Home date (`PageHeader display`)                 |
-| page title     | Newsreader | 23 / 32            | 560    | `PageHeader` title (Tasks, Inbox, Settings …)    |
-| section        | Newsreader | 18 / 24            | 560    | `Panel` heading (Aufgaben, Inbox on Home)        |
-| h1 / h2 / h3   | Newsreader | 2 / 1.55 / 1.25 em | 560    | Headings in notes                                |
+| note title     | Inter      | 36 / 44 (30 phones)| 600    | Title of the open note                           |
+| display        | Inter      | 38 / 44 (30 phones)| 600    | Home date (`PageHeader display`)                 |
+| page title     | Inter      | 23 / 32            | 600    | `PageHeader` title (Tasks, Inbox, Settings …)    |
+| section        | Inter      | 18 / 24            | 560    | `Panel` heading (Aufgaben, Inbox on Home)        |
+| h1 / h2 / h3   | Inter      | 2 / 1.55 / 1.25 em | 600    | Headings in notes                                |
 | `body-l`       | Inter      | 15 / 26 (1.7)      | 400    | Editor text (15.5 on phones)                     |
 | `body-m`       | Inter      | 13 / 20            | 400    | Interface default: lists, tree, buttons          |
 | `body-s`       | Inter      | 12 / 18            | 400    | Meta lines below list entries                    |
@@ -173,11 +172,11 @@ spaced uppercase labels are not used.
 The notebook marks, each in one place only:
 
 - **Dot grid** (`.paper-dots`): behind the Home header, fading out towards the text. `.paper-grid` fills the knowledge
-  graph, `.empty-sheet` sits behind empty states (a serif line, a muted hint, the dots fading out at the edges).
+  graph, `.empty-sheet` sits behind empty states (a title line, a muted hint, the dots fading out at the edges).
 - **Margin line** (`.note-sheet`): two thin lines in `--acc-line` left of the note text on the desktop, like the ruled
   margin of an exercise book. Not on phones, not in focus mode, not in print.
 - **Logo** (`views/AppLogo.tsx`, `public/icons/icon.svg`): a notebook with a darker spine, an elastic band and a
-  label, drawn in the accent, next to the wordmark "Kladde" in Newsreader. The app icons (PNG) are the same drawing
+  label, drawn in the accent, next to the wordmark "Kladde" in Inter. The app icons (PNG) are the same drawing
   on a slate tile.
 - **One filled button per page.** Filled accent is reserved for the page's main action (on Home and lists: Capture).
   Buttons that are always there ("New note" in the side panel, "Open daily note") are tonal.
