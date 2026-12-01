@@ -15,6 +15,7 @@ All user-visible changes to Kladde.
 - Changed: The serif (Newsreader) is gone: titles, headings, page titles and the wordmark are set in Inter, slightly heavier and tighter, like the rest of the interface.
 - New: Permissions for plugins under Settings → Administration → Permissions: a general access management where admins (who always may) add people, groups (optionally from a role in the group on) or everyone signed in to each plugin. Others neither see the plugin nor reach its routes, MCP tools, cockpit sources, events or notifications.
 - Changed: Plugins without an own permission rule are now open to admins only. Set `PLUGIN_ACCESS_DEFAULT=everyone` to keep them open to every account, or grant them under Settings → Administration → Permissions.
+- Fixed: `npm run plugins` failed on Windows with current Node versions without any npm output (Node no longer starts `npm.cmd` without a shell).
 - Fixed: Jenkins build parameters whose names look secret (e.g. `DB_PASSWORD`, `DEPLOY_TOKEN`, `PRIVATE_KEY`) are now masked even when Jenkins sends them as plain string parameters.
 
 ## [2.35.0] – 2026-12-01
