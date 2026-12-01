@@ -61,6 +61,8 @@ services:
       - REMOTE_ALLOWED_PATHS=${REMOTE_ALLOWED_PATHS:-}
       # Default features for new accounts (comma-separated: name/+name to enable, -name to disable; e.g. "cockpit,-para")
       - DEFAULT_FEATURES=${DEFAULT_FEATURES:-}
+      # Who may use plugins without an own rule under Settings -> Administration -> Permissions: admins (default) or everyone
+      - PLUGIN_ACCESS_DEFAULT=${PLUGIN_ACCESS_DEFAULT:-admins}
       # Optional Atlassian Cloud or Data Center server users can pick under Settings -> Credentials without typing URLs
       # (admins can also configure servers in the app under Settings -> Administration -> Atlassian)
       - ATLASSIAN_URL=${ATLASSIAN_URL:-}

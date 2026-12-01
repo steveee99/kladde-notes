@@ -14,10 +14,8 @@ import {
   conditionText,
   fillQuery,
   assignedNames,
-  loopBody,
   modelVariables,
   parseScript,
-  SCRIPT_FUNCTIONS,
   fillRunVars,
   markSeen,
   modelFor,
@@ -25,7 +23,6 @@ import {
   newBranchUrl,
   newMergeRequestUrl,
   normalizeProcess,
-  processProblems,
   passedStages,
   pickOption,
   predictStages,
@@ -64,6 +61,8 @@ import { Dropdown } from './Dropdown';
 import { MenuButton, type MenuAction } from './ContextMenu';
 import { CockpitConnectionsView } from './CockpitConnections';
 import { problemText } from './CockpitWidget';
+import { GraphLegend, ProcessGraph } from './ProcessGraph';
+import { ProcessDesigner } from './ProcessDesigner';
 
 type Key = I18nKey extends infer K ? (K extends `proc.${infer R}` ? R : never) : never;
 const T = (lang: Lang, key: Key, vars?: Record<string, string | number>) => tl(lang, `proc.${key}` as I18nKey, vars);
@@ -835,210 +834,6 @@ function VarsPanel({ run, models }: { run: ProcessRun; models: Map<string, Proce
   );
 }
 
-// ------------------------------------------------------------------ the graph
-
-interface GraphNode {
-  id: string;
-  x: number;
-  y: number;
-}
-
-const GW = 150;
-const GH = 52;
-
-/** Stages in columns by their distance from the start along the ways forward; ways back are drawn as arcs below */
-function layout(m: ProcessModel): { nodes: Map<string, GraphNode>; width: number; height: number } {
-  const level = new Map<string, number>([[m.start, 0]]);
-  const queue = [m.start];
-  // A loop's round comes right after the loop (next to its way out), so its stages sit next to it, not at the end
-  const forward = (st: ProcessStage) => [...(st.kind === 'loop' && st.body ? [st.body] : []), ...st.options.map((o) => o.to), ...st.next.filter((t) => !t.back).map((t) => t.to)];
-  while (queue.length) {
-    const id = queue.shift()!;
-    const st = stageOf(m, id);
-    if (!st) continue;
-    for (const to of forward(st)) {
-      if (level.has(to)) continue;
-      level.set(to, level.get(id)! + 1);
-      queue.push(to);
-    }
-  }
-  let extra = Math.max(0, ...level.values()) + 1;
-  for (const st of m.stages) if (!level.has(st.id)) level.set(st.id, extra++);
-  const columns = new Map<number, string[]>();
-  for (const st of m.stages) {
-    const l = level.get(st.id)!;
-    columns.set(l, [...(columns.get(l) ?? []), st.id]);
-  }
-  const rows = Math.max(...[...columns.values()].map((c) => c.length));
-  const height = rows * (GH + 34) + 110;
-  const nodes = new Map<string, GraphNode>();
-  for (const [l, ids] of columns) {
-    const top = (height - 70 - ids.length * (GH + 34)) / 2 + 30;
-    ids.forEach((id, i) => nodes.set(id, { id, x: 20 + l * (GW + 40), y: top + i * (GH + 34) }));
-  }
-  return { nodes, width: 40 + columns.size * (GW + 40), height };
-}
-
-function ProcessGraph({ model, node, vars, selected, onSelect }: { model: ProcessModel; node?: ProcessRunNode; vars?: Record<string, string>; selected: string; onSelect: (id: string) => void }) {
-  const lang = useLang();
-  const { nodes, width, height } = useMemo(() => layout(model), [model]);
-  const done = node ? passedStages(node) : new Set<string>();
-  const skipped = new Set<string>();
-  if (node) {
-    for (const h of node.hist) if (h.skipped) skipped.add(h.stage);
-    if (node.state === 'running') for (const p of predictStages(model, node, vars ?? node.vars)) if ('id' in p && p.skipped) skipped.add(p.id);
-  }
-  const taken = new Set<string>();
-  if (node) {
-    const path = node.hist.map((h) => h.stage);
-    if (node.state === 'running') path.push(node.stage);
-    for (let i = 0; i < path.length - 1; i++) taken.add(`${path[i]}>${path[i + 1]}`);
-  }
-  const edges: { a: string; b: string; label: string; back: boolean; round?: boolean }[] = [];
-  const bodies = new Map(model.stages.filter((st) => st.kind === 'loop').map((st) => [st.id, loopBody(model, st)]));
-  for (const st of model.stages) {
-    if (st.kind === 'loop' && st.body) edges.push({ a: st.id, b: st.body, label: T(lang, 'legend.loop'), back: false });
-    const seen = new Set<string>();
-    for (const o of st.options) {
-      if (seen.has(o.to)) continue;
-      seen.add(o.to);
-      const same = st.options.filter((x) => x.to === o.to);
-      edges.push({ a: st.id, b: o.to, label: same.length > 1 ? T(lang, 'values', { n: same.length }) : o.label, back: false, round: bodies.get(o.to)?.has(st.id) });
-    }
-    for (const t of st.next) edges.push({ a: st.id, b: t.to, label: t.back ? t.label : t.end ? t.end : '', back: t.back, round: bodies.get(t.to)?.has(st.id) });
-  }
-  return (
-    <div className="overflow-x-auto rounded-lg border border-line bg-panel">
-      <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} role="group" aria-label={T(lang, 'graphLabel', { name: model.title })} className="block">
-        <defs>
-          {[
-            ['pa', 'rgb(var(--edge))'],
-            ['pb', 'rgb(var(--amber))'],
-            ['pt', 'rgb(var(--acc))'],
-            ['pr', 'rgb(var(--violet))'],
-          ].map(([id, fill]) => (
-            <marker key={id} id={id} viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
-              <path d="M0 0L10 5L0 10z" fill={fill} />
-            </marker>
-          ))}
-        </defs>
-        {edges.map((e, i) => {
-          const a = nodes.get(e.a);
-          const b = nodes.get(e.b);
-          if (!a || !b) return null;
-          const t = taken.has(`${e.a}>${e.b}`);
-          let d: string;
-          let lx: number;
-          let ly: number;
-          if (e.back || e.round || b.x <= a.x) {
-            const x1 = a.x + GW / 2;
-            const x2 = b.x + GW / 2;
-            const y = Math.max(a.y, b.y) + GH;
-            const depth = 26 + Math.abs(x1 - x2) / 8;
-            d = `M${x1} ${a.y + GH} C ${x1} ${y + depth}, ${x2} ${y + depth}, ${x2} ${b.y + GH + 6}`;
-            lx = (x1 + x2) / 2;
-            ly = y + depth * 0.75 + 10;
-          } else {
-            const x1 = a.x + GW;
-            const y1 = a.y + GH / 2;
-            const x2 = b.x;
-            const y2 = b.y + GH / 2;
-            const mx = (x1 + x2) / 2;
-            d = `M${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2 - 6} ${y2}`;
-            lx = mx;
-            ly = y1 === y2 ? y1 - 7 : (y1 + y2) / 2 - 5;
-          }
-          const stroke = e.back ? 'stroke-amber' : e.round ? 'stroke-violet' : t ? 'stroke-acc' : 'stroke-edge';
-          return (
-            <g key={i}>
-              <path d={d} fill="none" strokeWidth={t ? 1.8 : 1.4} className={stroke} strokeDasharray={e.back || e.round ? '4 4' : undefined} markerEnd={`url(#${e.back ? 'pb' : e.round ? 'pr' : t ? 'pt' : 'pa'})`} />
-              {e.label && (
-                <text x={lx} y={ly} textAnchor="middle" className={`font-mono text-[10.5px] ${e.back ? 'fill-amber' : 'fill-muted'}`}>
-                  {e.label.length > 24 ? `${e.label.slice(0, 23)}…` : e.label}
-                </text>
-              )}
-            </g>
-          );
-        })}
-        {model.stages.map((st) => {
-          const p = nodes.get(st.id)!;
-          const cur = node?.state === 'running' && node.stage === st.id;
-          const isDone = done.has(st.id) && !cur;
-          const sub = st.kind === 'choice' ? T(lang, 'graph.choice', { n: st.options.length }) : st.kind === 'end' ? T(lang, 'graph.end') : st.kind === 'sub' ? T(lang, 'graph.sub', { name: st.process }) : st.kind === 'loop' ? T(lang, 'graph.loop', { n: st.max }) : T(lang, st.steps.length === 1 ? 'graph.oneStep' : 'graph.steps', { n: st.steps.length });
-          const rx = st.kind === 'choice' ? 16 : st.kind === 'end' ? 26 : 6;
-          const fill = isDone ? 'fill-acc-bg' : st.kind === 'end' ? 'fill-raised' : 'fill-bg';
-          const stroke = selected === st.id ? 'stroke-amber' : cur ? 'stroke-acc' : isDone ? 'stroke-acc-line' : 'stroke-line2';
-          return (
-            <g
-              key={st.id}
-              role="button"
-              tabIndex={0}
-              aria-pressed={selected === st.id}
-              className={`cursor-pointer ${skipped.has(st.id) ? 'opacity-50' : ''}`}
-              onClick={() => onSelect(st.id)}
-              onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect(st.id))}
-              data-graph-stage={st.id}
-            >
-              {st.kind === 'sub' && <rect x={p.x - 4} y={p.y - 4} width={GW + 8} height={GH + 8} rx={9} fill="none" className="stroke-violet/60" strokeWidth={1.2} />}
-              {st.kind === 'loop' && <rect x={p.x - 4} y={p.y - 4} width={GW + 8} height={GH + 8} rx={10} fill="none" className="stroke-violet/60" strokeWidth={1.2} strokeDasharray="4 3" />}
-              {(st.onEnter || st.onExit) && (
-                <text x={p.x + GW - 10} y={p.y + 16} textAnchor="end" className="fill-muted font-mono text-[10px]">
-                  {'</>'}
-                  <title>{T(lang, 'script')}</title>
-                </text>
-              )}
-              <rect x={p.x} y={p.y} width={GW} height={GH} rx={rx} className={`${fill} ${stroke}`} strokeWidth={selected === st.id || cur ? 2 : 1.2} strokeDasharray={st.when ? '5 4' : undefined} />
-              <text x={p.x + 12} y={p.y + 21} className="fill-text text-[12.5px] font-medium">
-                {st.title.length > 19 ? `${st.title.slice(0, 18)}…` : st.title}
-              </text>
-              <text x={p.x + 12} y={p.y + 38} className={`font-mono text-[10.5px] ${st.kind === 'sub' || st.kind === 'loop' ? 'fill-violet' : 'fill-muted'}`}>
-                {sub}
-              </text>
-              {st.when && (
-                <text x={p.x + 4} y={p.y - 7} className="fill-amber font-mono text-[10.5px]">
-                  when {conditionText(st.when, lang)}
-                </text>
-              )}
-            </g>
-          );
-        })}
-      </svg>
-    </div>
-  );
-}
-
-function GraphLegend() {
-  const lang = useLang();
-  return (
-    <div className="mt-2.5 flex flex-wrap items-center gap-4 text-body-s text-muted">
-      <span className="flex items-center gap-1.5">
-        <i className="inline-block w-5 border-t-[1.5px] border-edge" />
-        {T(lang, 'legend.way')}
-      </span>
-      <span className="flex items-center gap-1.5">
-        <i className="inline-block w-5 border-t-2 border-acc" />
-        {T(lang, 'legend.taken')}
-      </span>
-      <span className="flex items-center gap-1.5">
-        <i className="inline-block w-5 border-t-[1.5px] border-dashed border-amber" />
-        {T(lang, 'legend.back')}
-      </span>
-      <span className="flex items-center gap-1.5">
-        <i className="inline-block h-3 w-4 rounded-[3px] border border-dashed border-line2" />
-        {T(lang, 'legend.when')}
-      </span>
-      <span className="flex items-center gap-1.5">
-        <i className="inline-block h-3 w-4 rounded-[3px] border border-line2 outline outline-1 outline-offset-2 outline-violet/60" />
-        {T(lang, 'legend.sub')}
-      </span>
-      <span className="flex items-center gap-1.5">
-        <i className="inline-block w-5 border-t-[1.5px] border-dashed border-violet" />
-        {T(lang, 'legend.loop')}
-      </span>
-    </div>
-  );
-}
-
 /** A stage's definition in words: what it holds, when it applies, where it leads */
 type ScriptSlot = 'onEnter' | 'onExit';
 
@@ -1488,81 +1283,6 @@ function StartRunSheet({ models, initial, onClose }: { models: ModelRef[]; initi
 
 // ------------------------------------------------------------------ model editing
 
-function ModelEditorSheet({ ref_, onClose }: { ref_: ModelRef; onClose: () => void }) {
-  const lang = useLang();
-  const [text, setText] = useState(() => JSON.stringify(ref_.model, null, 2));
-  const [error, setError] = useState('');
-  const [problems, setProblems] = useState<string[]>([]);
-  const save = async () => {
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(text);
-    } catch (err) {
-      setError(T(lang, 'jsonInvalid', { detail: (err as Error).message }));
-      return;
-    }
-    const m = normalizeProcess(parsed);
-    if (!m) return setError(T(lang, 'modelInvalid'));
-    // The same check as for assistants (MCP process_save): what would be dropped is shown once before saving
-    const found = processProblems(parsed, new Set([...modelsOfSpace(ref_.group).keys(), m.key]));
-    if (found.length && found.join('\n') !== problems.join('\n')) {
-      setProblems(found);
-      return;
-    }
-    try {
-      const saved = await saveModel(ref_.noteId, m);
-      showToast(saved.version > ref_.model.version ? T(lang, 'savedVersion', { v: saved.version }) : T(lang, 'savedSame'));
-      onClose();
-    } catch (err) {
-      setError((err as Error).message);
-    }
-  };
-  return (
-    <Sheet title={T(lang, 'editModel')} onClose={onClose}>
-      <p className="mb-2 text-body-s text-muted">{T(lang, 'editHint')}</p>
-      <details className="mb-2 rounded-md border border-line bg-bg px-3 py-2 text-body-s text-muted" data-process-script-help>
-        <summary className="cursor-pointer text-label-m text-text">
-          {T(lang, 'script')} · {T(lang, 'legend.loop')}
-        </summary>
-        <p className="mt-2">{T(lang, 'scriptHelp')}</p>
-        <ul className="mt-1 space-y-0.5">
-          {SCRIPT_FUNCTIONS.map((f) => (
-            <li key={f.name}>
-              <Mono className="text-soft">
-                {f.name}
-                {f.args}
-              </Mono>{' '}
-              – {lang === 'de' ? f.de : f.en}
-            </li>
-          ))}
-        </ul>
-        <p className="mt-1.5">{T(lang, 'scriptHelpMore')}</p>
-        <p className="mt-1.5">{T(lang, 'loopHelp')}</p>
-      </details>
-      <textarea className="input h-[55vh] w-full resize-y font-mono text-[11.5px] leading-5" value={text} onChange={(e) => (setText(e.target.value), setError(''), setProblems([]))} spellCheck={false} aria-label={T(lang, 'editModel')} data-process-json />
-      {error && <p className="mt-2 text-body-s text-red">{error}</p>}
-      {problems.length > 0 && (
-        <div className="mt-2 rounded-md border border-amber/40 bg-amber-bg px-3 py-2 text-body-s text-amber-hi" role="alert" data-process-problems>
-          <p>{T(lang, 'problemsHint')}</p>
-          <ul className="mt-1 list-disc pl-4">
-            {problems.map((p) => (
-              <li key={p}>{p}</li>
-            ))}
-          </ul>
-        </div>
-      )}
-      <div className="flex justify-end gap-2 py-3">
-        <button type="button" className="btn-text" onClick={onClose}>
-          {T(lang, 'cancel')}
-        </button>
-        <button type="button" className="btn-primary" onClick={() => void save()} data-process-json-save>
-          {problems.length ? T(lang, 'saveAnyway') : T(lang, 'save')}
-        </button>
-      </div>
-    </Sheet>
-  );
-}
-
 const blankModel = (lang: Lang): ProcessModel =>
   normalizeProcess({
     title: T(lang, 'newModelTitle'),
@@ -2004,7 +1724,7 @@ function ModelPage({ refModel, runs }: { refModel: ModelRef; runs: RunRef[] }) {
           </div>
         </div>
       </PageBody>
-      {edit && <ModelEditorSheet ref_={refModel} onClose={() => setEdit(false)} />}
+      {edit && <ProcessDesigner refModel={refModel} onClose={() => setEdit(false)} />}
       {start && <StartRunSheet models={[refModel]} initial={refModel.noteId} onClose={() => setStart(false)} />}
     </>
   );

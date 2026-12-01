@@ -29,6 +29,7 @@ Plugins bring your own apps into Kladde: their own navigation entries, pages, co
 - **Server part:** runs inside the Kladde process with a context: the SQLite database for own tables, encryption with Kladde's key, notes through the normal sync, users, feature switches and environment variables. Its routes live under `/api/p/<id>/…`, for signed-in users who switched the plugin on.
 - **Client part:** React components in Kladde's shell, with the same React and the Werkbank design. Pages live under `/p/<id>/…`; navigation entries, command palette entries (Ctrl/⌘+K) and a card under *Settings → Features* come from the plugin's definition.
 - **Activation:** every user switches plugins on under *Settings → Features*, like the built-in features (stored as `features.plugins.<id>`). `kladde.defaultEnabled: true` makes a plugin on for everyone who has not switched it off.
+- **Permissions:** before the switch counts, the person must be allowed to use the plugin. Admins always are; under *Settings → Administration → Permissions* they add people, groups (optionally from a role in the group on: editors, owners) or everyone signed in. Without an own rule a plugin is open to admins only, unless the server sets `PLUGIN_ACCESS_DEFAULT=everyone`. Others do not see the plugin at all (`Me.plugins` lists the allowed ids), and every way into it (routes answer 403 `plugin_forbidden`, MCP tools, cockpit sources, events, `ctx.notify`, `ctx.enabledFor`) is closed to them.
 - **Without a plugin list** Kladde builds exactly as before; the generated lists are empty.
 
 ## Writing a plugin
@@ -158,7 +159,7 @@ The context `ctx`:
 | `ctx.cipher.seal/open/sealJson/openJson(recordId, …)` | AES-GCM with Kladde's data key; plugin id and record id are the associated data (sealed values cannot be swapped between rows or plugins). **Always encrypt contents**; keep only ids, timestamps and states you sort or filter by in plain columns |
 | `ctx.notes.list/get/create/update/remove(userId, …)` | notes through the normal sync: rights (own notes, groups, readers), encryption, versions, live updates on all devices, activity, history. Conflicts throw `PluginError` 409 |
 | `ctx.userOf(req)`, `ctx.user(id)` | `{ id, username, displayName, isAdmin }` |
-| `ctx.enabledFor(userId)` | whether the user switched the plugin on |
+| `ctx.enabledFor(userId)` | whether the user may use the plugin (permissions) and switched it on |
 | `ctx.notify(userId, { title, text?, path?, noteId?, tag? })` | a notification in the bell and as Web Push ([details](#notifications)) · since 1.1 |
 | `ctx.env('TOKEN')` | reads `PLUGIN_<ID>_TOKEN`; other variables stay hidden |
 | `ctx.log.info/warn/error` | log lines prefixed `🧩 [<id>]` |

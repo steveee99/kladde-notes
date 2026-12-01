@@ -298,7 +298,7 @@ function RenameSheet({ dashboard, onClose, onSave }: { dashboard: CockpitDashboa
         }}
       >
         <label className="block">
-          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.title')}</span>
+          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fieldTitle')}</span>
           <input className="input" value={title} maxLength={120} required autoFocus onChange={(e) => setTitle(e.target.value)} />
         </label>
         <label className="block">
@@ -353,7 +353,7 @@ function NewDashboardSheet({ onClose, onCreate }: { onClose: () => void; onCreat
         }}
       >
         <label className="block">
-          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.title')}</span>
+          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fieldTitle')}</span>
           <input className="input" value={title} maxLength={120} autoFocus placeholder={template === 'default' ? defaultDashboard(lang).title : 'Dashboard'} onChange={(e) => setTitle(e.target.value)} />
         </label>
         <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.template')}>

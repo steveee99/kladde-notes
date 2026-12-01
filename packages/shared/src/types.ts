@@ -302,6 +302,8 @@ export interface Me {
   online?: boolean;
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) for new spaces / unset flags */
   defaultFeatures?: Record<string, boolean>;
+  /** Only when the build has plugins: the ids of those the person may use (admins: all; Settings → Administration → Permissions) */
+  plugins?: string[];
 }
 
 export const PASSWORD_MIN_LENGTH = 8;

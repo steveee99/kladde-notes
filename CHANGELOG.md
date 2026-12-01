@@ -8,6 +8,15 @@ All user-visible changes to Kladde.
 - New: Jenkins build widgets now include build `parameters` (shown as pills in a column/list) and robust links to jobs, folders, builds and triggering users.
 - New: Cockpit widget actions now allow choosing icon, label text and placement (`footer` or compact icon button in the widget `header` title bar) for both built-in and custom actions.
 - New: Cockpit TV view ("Fernseher-Ansicht" / "TV mode") accessible from the dashboard three-dots menu, fitting the entire dashboard to viewport width and height with no scrollbars, app menu or header.
+- Changed: The widget editor uses the whole width on the desktop: the type (source, heading or divider) and the view are dropdowns, the fields a multi-select dropdown, and the settings sit in two columns (three from 1280px) next to the preview, so widgets fit without scrolling.
+- Fixed: The title fields of the widget editor and the dashboard dialogs were labelled "Cockpit" instead of "Title".
+- New: A graphical process designer replaces the JSON editor as the way to edit a model: the model as a live graph next to a form for the selected stage. Stages are inserted behind the selected one, connected by clicking "Connect" and then the target (a decision gets an option, a loop its round, a way to an earlier stage becomes a way back), renamed with every reference, moved and removed; steps (checkbox, link, live check with its cockpit query, branch, merge request), options, ways, conditions, sub-workflows, loops and scripts are edited in forms. The JSON stays available in a tab, and saving checks the model as before.
+- Fixed: In the process graph long stage titles wrap onto two lines instead of being cut off, labels of ways have a halo so they stay readable where they cross a line, the columns make room for the labels and the labels of ways back no longer overlap or get cut off at the bottom; the full text shows on hover.
+- Changed: The serif (Newsreader) is gone: titles, headings, page titles and the wordmark are set in Inter, slightly heavier and tighter, like the rest of the interface.
+- New: Permissions for plugins under Settings → Administration → Permissions: a general access management where admins (who always may) add people, groups (optionally from a role in the group on) or everyone signed in to each plugin. Others neither see the plugin nor reach its routes, MCP tools, cockpit sources, events or notifications.
+- Changed: Plugins without an own permission rule are now open to admins only. Set `PLUGIN_ACCESS_DEFAULT=everyone` to keep them open to every account, or grant them under Settings → Administration → Permissions.
+- Fixed: `npm run plugins` failed on Windows with current Node versions without any npm output (Node no longer starts `npm.cmd` without a shell).
+- Fixed: Jenkins build parameters whose names look secret (e.g. `DB_PASSWORD`, `DEPLOY_TOKEN`, `PRIVATE_KEY`) are now masked even when Jenkins sends them as plain string parameters.
 
 ## [2.35.0] – 2026-12-01
 

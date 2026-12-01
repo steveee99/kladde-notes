@@ -687,7 +687,9 @@ function jenkinsParameters(actions: unknown): string[] {
       const name = text(po?.name, 80);
       if (!name) continue;
       const cls = typeof po?._class === 'string' ? po._class : '';
-      const secret = /password|credential|secret/i.test(cls) || /^(password|secret|token|api_key)$/i.test(name);
+      // Jenkins only marks password/credential parameters by class; names like DB_PASSWORD or DEPLOY_TOKEN in a plain
+      // string parameter are just as secret, so they are masked as well
+      const secret = /password|credential|secret/i.test(cls) || /passw(or)?d|pwd|secret|token|api[_-]?key|private[_-]?key|credential/i.test(name);
       let val: string | null = null;
       if (secret) val = '***';
       else if (typeof po?.value === 'string' || typeof po?.value === 'number' || typeof po?.value === 'boolean') val = text(String(po.value), 120) ?? '';

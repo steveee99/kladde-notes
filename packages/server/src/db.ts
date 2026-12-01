@@ -675,6 +675,20 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 35,
+    description: 'Access rules: who may use a protected area (a plugin) besides the admins',
+    up: (db) => {
+      db.exec(`
+        CREATE TABLE access_rules (
+          resource TEXT PRIMARY KEY,
+          grants TEXT NOT NULL,
+          updated_at INTEGER NOT NULL,
+          updated_by TEXT
+        );
+      `);
+    },
+  },
 ];
 
 /** The schema version this build migrates to */

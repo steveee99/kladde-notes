@@ -130,8 +130,8 @@
   --state-focus: 0.1;
   --state-press: 0.1;
   --font-sans: 'Inter Variable', Inter, system-ui, sans-serif;
-  /* Titles and headings: a reading serif with optical sizes; Inter for the interface, mono for numbers */
-  --font-serif: 'Newsreader Variable', Newsreader, 'Iowan Old Style', Georgia, serif;
+  /* Titles and headings: Inter as well, set heavier and tighter; mono for numbers */
+  --font-display: 'Inter Variable', Inter, system-ui, sans-serif;
   --font-mono: 'JetBrains Mono Variable', 'JetBrains Mono', ui-monospace, Menlo, monospace;
   /* Other people's cursors in the editor (one color per person) */
   --cursor-1: 111 214 207;
@@ -666,9 +666,9 @@ progress {
   .section-label {
     @apply text-label-m font-semibold text-muted;
   }
-  /* Heading of a page section (Panel): the serif at 18px, no box around the section */
+  /* Heading of a page section (Panel): Inter at 18px, no box around the section */
   .panel-title {
-    font-family: var(--font-serif);
+    font-family: var(--font-display);
     font-optical-sizing: auto;
     font-size: 18px;
     line-height: 24px;
@@ -2761,24 +2761,24 @@ span.cm-checkbox {
   }
 }
 /*
- * Headings: note titles, the editor's h1–h3 and page titles are set in the serif (Newsreader, optical sizes),
- * the interface stays in Inter. h4–h6 stay sans to mark structure rather than voice.
+ * Headings: note titles, the editor's h1–h3 and page titles are set in Inter (optical sizes) at a heavier weight
+ * with tighter spacing; h4–h6 stay at the body size to mark structure.
  */
 [data-theme='werkbank'] .note-title,
 [data-theme='werkbank'] .font-display {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
   font-optical-sizing: auto;
-  font-weight: 560;
-  letter-spacing: -0.012em;
+  font-weight: 600;
+  letter-spacing: -0.02em;
   color: rgb(var(--strong));
 }
 [data-theme='werkbank'] .cm-h1,
 [data-theme='werkbank'] .cm-h2,
 [data-theme='werkbank'] .cm-h3 {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
   font-optical-sizing: auto;
-  font-weight: 560;
-  letter-spacing: -0.01em;
+  font-weight: 600;
+  letter-spacing: -0.018em;
   color: rgb(var(--strong));
 }
 [data-theme='werkbank'] .cm-h1 { font-size: 2em; line-height: 1.2; }
@@ -3513,7 +3513,7 @@ span.cm-checkbox {
   mask-image: radial-gradient(ellipse at center, #000 0%, rgb(0 0 0 / 0.4) 45%, transparent 75%);
 }
 .empty-sheet .empty-title {
-  font-family: var(--font-serif);
+  font-family: var(--font-display);
   font-optical-sizing: auto;
   font-size: 19px;
   line-height: 26px;
@@ -3864,7 +3864,7 @@ span.cm-checkbox {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.28);
 }
 .link-preview-title {
-  font-family: 'Newsreader Variable', Georgia, serif;
+  font-family: var(--font-display);
   font-size: 1.05rem;
   font-weight: 600;
   color: rgb(var(--strong));

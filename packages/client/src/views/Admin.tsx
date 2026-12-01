@@ -12,6 +12,7 @@ import { BackupsTab } from './AdminBackups';
 import { AdminOverviewTab } from './AdminOverview';
 import { RemoteTab } from './AdminRemote';
 import { AtlassianTab } from './AdminAtlassian';
+import { AccessTab } from './AdminAccess';
 import { GroupsStorageTab, QuotaEditor } from './AdminStorage';
 import { StorageMeter } from './StorageMeter';
 import { PageBody, PageHeader } from './PageHeader';
@@ -393,6 +394,7 @@ export function AdminView({ me }: { me: Me }) {
         {section === 'overview' && <AdminOverviewTab onError={setError} />}
         {section === 'users' && <UsersTab me={me} onError={setError} />}
         {section === 'groups' && <GroupsStorageTab onError={setError} />}
+        {section === 'access' && <AccessTab onError={setError} />}
         {section === 'invites' && <InvitesTab onError={setError} />}
         {section === 'remote' && <RemoteTab onError={setError} />}
         {section === 'atlassian' && <AtlassianTab onError={setError} />}

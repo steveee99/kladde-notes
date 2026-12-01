@@ -2,7 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import type { DatabaseSync } from 'node:sqlite';
-import { APP_VERSION, parseFeatureDefaults, type AdminStatus, type Me } from '@kladde/shared';
+import { APP_VERSION, parseFeatureDefaults, pluginResource, type AdminStatus, type Me } from '@kladde/shared';
 import { rateLimit } from './http.js';
 import { DataCipher } from './crypto.js';
 import { AvatarStore } from './AvatarStore.js';
@@ -76,6 +76,7 @@ import { JobLog } from './admin/JobLog.js';
 import { overviewBuilder } from './admin/overview.js';
 import { backupDatabase } from './db.js';
 import { PluginHost } from './plugins/PluginHost.js';
+import { AccessControl, defaultGrantsFromEnv } from './access/AccessControl.js';
 import { appTitleFromEnv, brandIndexHtml, brandManifest } from './branding.js';
 import { installedPlugins } from './plugins/installed.js';
 import type { InstalledServerPlugin } from './plugins/types.js';
@@ -141,6 +142,8 @@ export interface KladdeAppContext {
   events: EventBus;
   /** Build-time plugins: their routes, note events, jobs (`tick()` every minute) */
   plugins: PluginHost;
+  /** Who may use protected areas (plugins) besides the admins */
+  access: AccessControl;
   /** Mentions, comments, plugin notifications */
   notifications: NotificationStore;
 }
@@ -242,6 +245,16 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   const avatars = new AvatarStore(opts.db, cipher, opts.dataDir);
   const standaloneUser = opts.standalone ? ensureStandaloneUser(users) : undefined;
   const groupStore = new GroupStore(opts.db);
+  // Permissions of protected areas (plugins): admins always, others by the rules admins set
+  const access = new AccessControl({
+    db: opts.db,
+    users,
+    roleIn: (groupId, userId) => groupStore.roleOf(groupId, userId),
+    groups: () => groupStore.all(),
+    areas: () => (plugins?.areas() ?? []).map((a) => ({ ...a, id: pluginResource(a.id), kind: 'plugin' as const })),
+    defaultGrants: defaultGrantsFromEnv(env),
+    standalone: !!opts.standalone,
+  });
   // Plugins migrate their own tables here (a backup first when a step is pending), before the first request
   const backupDir = opts.backup?.dir;
   plugins = new PluginHost({
@@ -256,6 +269,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     notifications,
     groupMembers: (groupId) => groupStore.memberIds(groupId),
     defaultFeatures,
+    access: (userId, pluginId) => access.allows(userId, pluginResource(pluginId)),
   });
   const push = opts.standalone ? undefined : new PushStore(opts.db, cipher, allowedPushHosts(env));
   const pushSubject = vapidSubject(env, opts.publicUrl);
@@ -422,6 +436,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
       transcription: !!transcriber,
       ...(online ? { online: true } : {}),
       ...defaultFeaturesPayload,
+      ...(plugins?.count ? { plugins: plugins.allowedIds(user.id) } : {}),
     };
   };
 
@@ -445,6 +460,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         transcription: !!transcriber,
         online,
         defaultFeatures,
+        pluginsFor: plugins.count ? (userId) => plugins!.allowedIds(userId) : undefined,
         avatars,
         publicUrl: opts.publicUrl,
         secureCookies: opts.isProduction && (opts.publicUrl?.startsWith('https://') ?? false),
@@ -542,6 +558,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         overview,
         remote: { instances: remoteInstances, fetcher: remoteFetcher },
         atlassian: atlassianInstances,
+        access,
         backups,
         onRestore: opts.onRestart,
         enterMaintenance: () => {
@@ -633,5 +650,5 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   });
 
   const sendReminders = push ? (now?: Date) => runReminders(push, notes, pushSubject, now) : undefined;
-  return { app, users, notes, files, avatars, attachmentIndexer, confluence, remoteSync, cockpitWatch, processActions, audit, live, standaloneUser, sendReminders, backups, metrics: metricsSources, jobs, events, plugins, notifications };
+  return { app, users, notes, files, avatars, attachmentIndexer, confluence, remoteSync, cockpitWatch, processActions, audit, live, standaloneUser, sendReminders, backups, metrics: metricsSources, jobs, events, plugins, access, notifications };
 }

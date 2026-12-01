@@ -132,7 +132,7 @@ function StateRow({ state, onChange, onRemove, lang }: { state: CockpitState; on
   );
 }
 
-function ParamField({
+export function ParamField({
   def,
   value,
   onChange,
@@ -205,7 +205,7 @@ function ParamField({
   );
 }
 
-function FilterRow({ kind, filter, onChange, onRemove, lang, tone, onTone, extraSources }: { kind: CockpitSourceKind; filter: CockpitFilter; onChange: (f: CockpitFilter) => void; onRemove: () => void; lang: Lang; tone?: CockpitTone; onTone?: (t: CockpitTone) => void; extraSources?: readonly CockpitSourceDef[] }) {
+export function FilterRow({ kind, filter, onChange, onRemove, lang, tone, onTone, extraSources }: { kind: CockpitSourceKind; filter: CockpitFilter; onChange: (f: CockpitFilter) => void; onRemove: () => void; lang: Lang; tone?: CockpitTone; onTone?: (t: CockpitTone) => void; extraSources?: readonly CockpitSourceDef[] }) {
   const fields = sourceDef(kind, extraSources)?.fields ?? [];
   return (
     <div className="flex flex-wrap items-center gap-1.5" data-cockpit-filter>
@@ -324,6 +324,39 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
       ...(layout ? { title: item.title || fresh.title, width: item.width, ...(kind === 'heading' && item.subtitle ? { subtitle: item.subtitle } : {}) } : {}),
     });
   };
+  const kindValue = layout ? `layout.${item.kind}` : (w?.source.kind ?? '');
+  const kindOptions = useMemo(
+    () => [
+      ...sources.map((s) => ({ value: s.kind, label: s.label[lang], description: s.description[lang] })),
+      ...(allowLayout
+        ? COCKPIT_LAYOUT_KINDS.map((kind) => ({ value: `layout.${kind}`, label: tl(lang, `cockpit.layout.${kind}` as I18nKey), description: tl(lang, `cockpit.layout.${kind}Desc` as I18nKey) }))
+        : []),
+    ],
+    [sources, allowLayout, lang]
+  );
+  const kindDescription = kindOptions.find((o) => o.value === kindValue)?.description;
+  const changeType = (value: string) => {
+    if (value.startsWith('layout.')) changeLayout(value.slice('layout.'.length) as CockpitLayoutKind);
+    else changeKind(value as CockpitSourceKind);
+  };
+  const setView = (v: CockpitWidget['view']) => {
+    if (!w || !def) return;
+    if (v === 'board') {
+      patch({ view: v, ...(!w.groupBy ? { groupBy: def.fields.find((f) => f.type === 'state')?.key } : {}) });
+    } else if (v === 'heatmap') {
+      const defaultGroup = def.fields.find((f) => f.key === 'job' || f.key === 'name' || f.key === 'project')?.key ?? def.titleField;
+      const nextParams = w.source.params.latestOnly === true ? { ...w.source.params, latestOnly: false } : w.source.params;
+      patch({
+        view: v,
+        groupBy: w.groupBy || defaultGroup,
+        heatmapRuns: w.heatmapRuns ?? COCKPIT_HEATMAP_RUNS.default,
+        limit: Math.max(w.limit, 100),
+        ...(nextParams !== w.source.params ? { source: { ...w.source, params: nextParams } } : {}),
+      });
+    } else {
+      patch({ view: v });
+    }
+  };
   const fieldOptions = useMemo(() => (def ? def.fields.map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
 
   const firstField = def?.fields[0]?.key ?? 'title';
@@ -351,10 +384,10 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className="relative flex max-h-[min(92vh,100%)] w-full max-w-[88rem] flex-col overflow-hidden rounded-t-xl border border-line2 bg-panel shadow-elevation-3 outline-none anim-sheet sm:rounded-xl"
+        className="relative flex max-h-[min(94vh,100%)] w-full max-w-[120rem] flex-col overflow-hidden rounded-t-xl border border-line2 bg-panel shadow-elevation-3 outline-none anim-sheet sm:rounded-xl"
         data-cockpit-editor
       >
-        <div className="flex items-center gap-2 border-b border-line px-5 py-3.5">
+        <div className="flex items-center gap-2 border-b border-line px-5 py-2.5">
           <h2 id={titleId} className="min-w-0 flex-1 truncate text-headline-s">
             {widget ? tl(lang, 'cockpit.editWidget') : tl(lang, 'cockpit.newWidget')}
           </h2>
@@ -364,389 +397,339 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
         </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
           <form
-            className="min-w-0 flex-1 space-y-3.5 px-5 py-4 lg:overflow-y-auto"
+            className={`flex min-w-0 flex-1 flex-col gap-3.5 px-5 py-4 lg:grid lg:content-start lg:gap-x-6 lg:overflow-y-auto ${w ? 'lg:grid-cols-2 xl:grid-cols-3 [&>*:first-child]:lg:row-span-2 [&>*:first-child]:xl:row-span-1' : 'lg:grid-cols-1'}`}
             onSubmit={(e) => {
               e.preventDefault();
               save();
             }}
           >
-            <label className="block">
-              <span className="mb-1 block text-label-m text-muted">{layout && item.kind === 'divider' ? tl(lang, 'cockpit.dividerLabel') : tl(lang, 'cockpit.title')}</span>
-              <input
-                className="input"
-                value={item.title}
-                maxLength={120}
-                required={!layout || item.kind === 'heading'}
-                onChange={(e) => (layout ? patchLayout({ title: e.target.value }) : patch({ title: e.target.value }))}
-                data-cockpit-title
-              />
-            </label>
-            <div>
-              <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.source')}</span>
-              <div className="grid gap-2 sm:grid-cols-3" role="radiogroup" aria-label={tl(lang, 'cockpit.source')}>
-                {sources.map((s) => {
-                  const on = !!w && s.kind === w.source.kind;
-                  return (
-                    <button
-                      key={s.kind}
-                      type="button"
-                      role="radio"
-                      aria-checked={on}
-                      onClick={() => changeKind(s.kind)}
-                      className={`rounded-md border px-3 py-2 text-left state-layer ${on ? 'border-acc-line bg-acc-bg text-acc-hi' : 'border-line2 text-soft'}`}
-                      data-cockpit-source={s.kind}
-                    >
-                      <span className="block text-label-l">{s.label[lang]}</span>
-                      <span className="mt-0.5 block text-caption text-muted">{s.description[lang]}</span>
-                    </button>
-                  );
-                })}
-              </div>
-              {allowLayout && (
-                <div className="mt-2.5">
-                  <span className="mb-1 block text-caption text-muted">{tl(lang, 'cockpit.grouping')}</span>
-                  <div className="grid gap-2 sm:grid-cols-2" role="radiogroup" aria-label={tl(lang, 'cockpit.grouping')}>
-                    {COCKPIT_LAYOUT_KINDS.map((kind) => {
-                      const on = layout && item.kind === kind;
-                      return (
-                        <button
-                          key={kind}
-                          type="button"
-                          role="radio"
-                          aria-checked={on}
-                          onClick={() => changeLayout(kind)}
-                          className={`rounded-md border px-3 py-2 text-left state-layer ${on ? 'border-acc-line bg-acc-bg text-acc-hi' : 'border-line2 text-soft'}`}
-                          data-cockpit-source={`layout.${kind}`}
-                        >
-                          <span className="block text-label-l">{tl(lang, `cockpit.layout.${kind}` as I18nKey)}</span>
-                          <span className="mt-0.5 block text-caption text-muted">{tl(lang, `cockpit.layout.${kind}Desc` as I18nKey)}</span>
-                        </button>
-                      );
-                    })}
-                  </div>
+            <div className="flex flex-col gap-3.5">
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
+                <label className="block">
+                  <span className="mb-1 block text-label-m text-muted">{layout && item.kind === 'divider' ? tl(lang, 'cockpit.dividerLabel') : tl(lang, 'cockpit.fieldTitle')}</span>
+                  <input
+                    className="input"
+                    value={item.title}
+                    maxLength={120}
+                    required={!layout || item.kind === 'heading'}
+                    onChange={(e) => (layout ? patchLayout({ title: e.target.value }) : patch({ title: e.target.value }))}
+                    data-cockpit-title
+                  />
+                </label>
+                <div className="block min-w-0" data-cockpit-kind={kindValue}>
+                  <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.type')}</span>
+                  <Dropdown aria-label={tl(lang, 'cockpit.type')} className="w-full" value={kindValue} options={kindOptions} onChange={changeType} menuClassName="max-w-md" />
                 </div>
-              )}
-            </div>
+              </div>
+              {kindDescription && <p className="-mt-1.5 text-caption text-faint">{kindDescription}</p>}
 
-            {layout && (
-              <Section title={tl(lang, 'cockpit.display')}>
-                {item.kind === 'heading' && (
-                  <label className="block">
-                    <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.headingSubtitle')}</span>
-                    <input className="input" value={item.subtitle ?? ''} maxLength={240} onChange={(e) => patchLayout({ subtitle: e.target.value || undefined })} />
-                  </label>
-                )}
-                {columns !== undefined && columns > 1 && (
-                  <label className="block">
-                    <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.width')}</span>
-                    <Dropdown
-                      aria-label={tl(lang, 'cockpit.width')}
-                      value={String(Math.min(item.width, columns))}
-                      options={Array.from({ length: columns }, (_, i) => ({ value: String(i + 1), label: i + 1 === columns ? tl(lang, 'cockpit.wide') : tl(lang, 'cockpit.columnsN', { n: i + 1 }) }))}
-                      onChange={(v) => patchLayout({ width: Number(v) === columns ? COCKPIT_MAX_COLUMNS : Number(v) })}
-                    />
-                  </label>
-                )}
-              </Section>
-            )}
-
-            {w && def && (
-              <>
-                <Section title={tl(lang, 'cockpit.params')}>
-                  {def.params.map((p) => (
-                    <ParamField
-                      key={p.key}
-                      def={p}
-                      value={w.source.params[p.key]}
-                      lang={lang}
-                      jenkinsInstances={def.provider === 'jenkins' && p.key === 'instance' ? connections?.jenkinsInstances ?? (connections?.jenkins ? [connections.jenkins] : []) : undefined}
-                      onChange={(v) => setParam(p.key, v)}
-                    />
-                  ))}
-                  <p className="text-caption text-faint">{tl(lang, 'cockpit.varsHint')}</p>
-                </Section>
-
-                <Section title={tl(lang, 'cockpit.filters')}>
-                  {w.filters.map((f, i) => (
-                    <FilterRow key={i} kind={w.source.kind} filter={f} lang={lang} extraSources={pluginSources} onChange={(nf) => patch({ filters: w.filters.map((x, j) => (j === i ? nf : x)) })} onRemove={() => patch({ filters: w.filters.filter((_, j) => j !== i) })} />
-                  ))}
-                  <button type="button" className="btn-text" onClick={() => patch({ filters: [...w.filters, { field: firstField, op: 'contains', value: '' }] })} data-cockpit-add-filter>
-                    <Plus size={16} /> {tl(lang, 'cockpit.addFilter')}
-                  </button>
-                </Section>
-
+              {layout && (
                 <Section title={tl(lang, 'cockpit.display')}>
-                  <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.display')}>
-                    {COCKPIT_VIEWS.map((v) => (
-                      <button
-                        key={v}
-                        type="button"
-                        aria-pressed={w.view === v}
-                        onClick={() => {
-                          if (v === 'board') {
-                            patch({ view: v, ...(!w.groupBy ? { groupBy: def.fields.find((f) => f.type === 'state')?.key } : {}) });
-                          } else if (v === 'heatmap') {
-                            const defaultGroup = def.fields.find((f) => f.key === 'job' || f.key === 'name' || f.key === 'project')?.key ?? def.titleField;
-                            const nextParams = w.source.params.latestOnly === true ? { ...w.source.params, latestOnly: false } : w.source.params;
-                            patch({
-                              view: v,
-                              groupBy: w.groupBy || defaultGroup,
-                              heatmapRuns: w.heatmapRuns ?? COCKPIT_HEATMAP_RUNS.default,
-                              limit: Math.max(w.limit, 100),
-                              ...(nextParams !== w.source.params ? { source: { ...w.source, params: nextParams } } : {}),
-                            });
-                          } else {
-                            patch({ view: v });
-                          }
-                        }}
-                      >
-                        {tl(lang, VIEW_KEYS[v])}
-                      </button>
-                    ))}
-                  </div>
-                  {(w.view === 'board' || w.view === 'heatmap') && (
-                    <div className={w.view === 'heatmap' ? 'grid gap-2.5 sm:grid-cols-2' : ''}>
-                      <label className="block">
-                        <span className="mb-1 block text-label-m text-muted">{tl(lang, w.view === 'heatmap' ? 'cockpit.rowsBy' : 'cockpit.groupBy')}</span>
-                        <Dropdown aria-label={tl(lang, w.view === 'heatmap' ? 'cockpit.rowsBy' : 'cockpit.groupBy')} value={w.groupBy ?? ''} options={fieldOptions} onChange={(groupBy) => patch({ groupBy })} />
-                      </label>
-                      {w.view === 'heatmap' && (
-                        <label className="block">
-                          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.heatmapRuns')}</span>
-                          <input
-                            className="input"
-                            type="number"
-                            min={COCKPIT_HEATMAP_RUNS.min}
-                            max={COCKPIT_HEATMAP_RUNS.max}
-                            value={w.heatmapRuns ?? COCKPIT_HEATMAP_RUNS.default}
-                            onChange={(e) => patch({ heatmapRuns: Math.max(COCKPIT_HEATMAP_RUNS.min, Math.min(COCKPIT_HEATMAP_RUNS.max, Number(e.target.value) || COCKPIT_HEATMAP_RUNS.default)) })}
-                          />
-                        </label>
-                      )}
-                    </div>
+                  {item.kind === 'heading' && (
+                    <label className="block">
+                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.headingSubtitle')}</span>
+                      <input className="input" value={item.subtitle ?? ''} maxLength={240} onChange={(e) => patchLayout({ subtitle: e.target.value || undefined })} />
+                    </label>
                   )}
-                  {w.view !== 'count' && (
-                    <div>
-                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fields')}</span>
-                      <div className="flex flex-wrap gap-1.5">
-                        {def.fields.map((f) => {
-                          const on = w.fields.includes(f.key);
-                          return (
-                            <button key={f.key} type="button" className="chip" aria-pressed={on} onClick={() => patch({ fields: on ? w.fields.filter((x) => x !== f.key) : [...w.fields, f.key] })}>
-                              {f.label[lang]}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-                  <div className="grid gap-2.5 sm:grid-cols-3">
-                    <label className="block">
-                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortBy')}</span>
-                      <Dropdown aria-label={tl(lang, 'cockpit.sortBy')} value={w.sort?.field ?? ''} options={[{ value: '', label: tl(lang, 'cockpit.sortNone') }, ...fieldOptions]} onChange={(field) => patch({ sort: field ? { field, dir: w.sort?.dir ?? 'desc' } : undefined })} />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortDir')}</span>
-                      <Dropdown
-                        aria-label={tl(lang, 'cockpit.sortDir')}
-                        disabled={!w.sort}
-                        value={w.sort?.dir ?? 'desc'}
-                        options={[
-                          { value: 'desc', label: tl(lang, 'cockpit.desc') },
-                          { value: 'asc', label: tl(lang, 'cockpit.asc') },
-                        ]}
-                        onChange={(dir) => w.sort && patch({ sort: { ...w.sort, dir: dir === 'asc' ? 'asc' : 'desc' } })}
-                      />
-                    </label>
-                    <label className="block">
-                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.limit')}</span>
-                      <input className="input" type="number" min={1} max={COCKPIT_LIMIT.max} value={w.limit} onChange={(e) => patch({ limit: Math.max(1, Math.min(COCKPIT_LIMIT.max, Number(e.target.value) || 1)) })} />
-                    </label>
-                  </div>
                   {columns !== undefined && columns > 1 && (
                     <label className="block">
                       <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.width')}</span>
                       <Dropdown
                         aria-label={tl(lang, 'cockpit.width')}
-                        value={String(Math.min(w.width, columns))}
+                        value={String(Math.min(item.width, columns))}
                         options={Array.from({ length: columns }, (_, i) => ({ value: String(i + 1), label: i + 1 === columns ? tl(lang, 'cockpit.wide') : tl(lang, 'cockpit.columnsN', { n: i + 1 }) }))}
-                        onChange={(v) => patch({ width: Number(v) })}
+                        onChange={(v) => patchLayout({ width: Number(v) === columns ? COCKPIT_MAX_COLUMNS : Number(v) })}
                       />
                     </label>
                   )}
                 </Section>
+              )}
 
-                {w.view === 'count' && (
-                  <Section title={tl(lang, 'cockpit.states')}>
-                    <p className="text-caption text-faint">{tl(lang, 'cockpit.statesHint')}</p>
-                    {w.states.map((st, i) => (
-                      <StateRow key={i} state={st} lang={lang} onChange={(next) => patch({ states: w.states.map((x, j) => (j === i ? next : x)) })} onRemove={() => patch({ states: w.states.filter((_, j) => j !== i) })} />
+              {w && def && def.params.length > 0 && (
+                <Section title={tl(lang, 'cockpit.params')}>
+                  <div className="grid gap-2.5 sm:grid-cols-2">
+                    {def.params.map((p) => (
+                      <div key={p.key} className={`min-w-0 ${p.type === 'bool' || p.key === 'jql' ? 'sm:col-span-2' : ''}`}>
+                        <ParamField
+                          def={p}
+                          value={w.source.params[p.key]}
+                          lang={lang}
+                          jenkinsInstances={def.provider === 'jenkins' && p.key === 'instance' ? connections?.jenkinsInstances ?? (connections?.jenkins ? [connections.jenkins] : []) : undefined}
+                          onChange={(v) => setParam(p.key, v)}
+                        />
+                      </div>
                     ))}
-                    <div className="flex flex-wrap gap-1">
-                      <button type="button" className="btn-text" onClick={() => patch({ states: [...w.states, { op: 'eq', value: 0, label: '', icon: 'check', tone: 'green' }] })} data-cockpit-add-state>
-                        <Plus size={16} /> {tl(lang, 'cockpit.addState')}
-                      </button>
-                      {w.states.length === 0 && (
-                        <button type="button" className="btn-text" onClick={() => patch({ states: TRAFFIC_LIGHT(lang) })} data-cockpit-traffic-light>
-                          {tl(lang, 'cockpit.trafficLight')}
-                        </button>
+                  </div>
+                  <p className="text-caption text-faint">{tl(lang, 'cockpit.varsHint')}</p>
+                </Section>
+              )}
+            </div>
+
+            {w && def && (
+              <>
+                <div className="flex flex-col gap-3.5">
+                  <Section title={tl(lang, 'cockpit.display')}>
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.view')}</span>
+                        <Dropdown aria-label={tl(lang, 'cockpit.view')} value={w.view} options={COCKPIT_VIEWS.map((v) => ({ value: v, label: tl(lang, VIEW_KEYS[v]) }))} onChange={(v) => setView(v as CockpitWidget['view'])} />
+                      </label>
+                      {w.view !== 'count' && (
+                        <label className="block min-w-0" data-cockpit-fields>
+                          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fields')}</span>
+                          <Dropdown
+                            aria-label={tl(lang, 'cockpit.fields')}
+                            value=""
+                            values={w.fields}
+                            placeholder={tl(lang, 'cockpit.noFields')}
+                            options={fieldOptions}
+                            onToggle={(key) => patch({ fields: w.fields.includes(key) ? w.fields.filter((x) => x !== key) : [...w.fields, key] })}
+                          />
+                        </label>
+                      )}
+                    </div>
+                    {(w.view === 'board' || w.view === 'heatmap') && (
+                      <div className={w.view === 'heatmap' ? 'grid gap-2.5 sm:grid-cols-2' : ''}>
+                        <label className="block">
+                          <span className="mb-1 block text-label-m text-muted">{tl(lang, w.view === 'heatmap' ? 'cockpit.rowsBy' : 'cockpit.groupBy')}</span>
+                          <Dropdown aria-label={tl(lang, w.view === 'heatmap' ? 'cockpit.rowsBy' : 'cockpit.groupBy')} value={w.groupBy ?? ''} options={fieldOptions} onChange={(groupBy) => patch({ groupBy })} />
+                        </label>
+                        {w.view === 'heatmap' && (
+                          <label className="block">
+                            <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.heatmapRuns')}</span>
+                            <input
+                              className="input"
+                              type="number"
+                              min={COCKPIT_HEATMAP_RUNS.min}
+                              max={COCKPIT_HEATMAP_RUNS.max}
+                              value={w.heatmapRuns ?? COCKPIT_HEATMAP_RUNS.default}
+                              onChange={(e) => patch({ heatmapRuns: Math.max(COCKPIT_HEATMAP_RUNS.min, Math.min(COCKPIT_HEATMAP_RUNS.max, Number(e.target.value) || COCKPIT_HEATMAP_RUNS.default)) })}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    )}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortBy')}</span>
+                        <Dropdown aria-label={tl(lang, 'cockpit.sortBy')} value={w.sort?.field ?? ''} options={[{ value: '', label: tl(lang, 'cockpit.sortNone') }, ...fieldOptions]} onChange={(field) => patch({ sort: field ? { field, dir: w.sort?.dir ?? 'desc' } : undefined })} />
+                      </label>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortDir')}</span>
+                        <Dropdown
+                          aria-label={tl(lang, 'cockpit.sortDir')}
+                          disabled={!w.sort}
+                          value={w.sort?.dir ?? 'desc'}
+                          options={[
+                            { value: 'desc', label: tl(lang, 'cockpit.desc') },
+                            { value: 'asc', label: tl(lang, 'cockpit.asc') },
+                          ]}
+                          onChange={(dir) => w.sort && patch({ sort: { ...w.sort, dir: dir === 'asc' ? 'asc' : 'desc' } })}
+                        />
+                      </label>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.limit')}</span>
+                        <input className="input" type="number" min={1} max={COCKPIT_LIMIT.max} value={w.limit} onChange={(e) => patch({ limit: Math.max(1, Math.min(COCKPIT_LIMIT.max, Number(e.target.value) || 1)) })} />
+                      </label>
+                      {columns !== undefined && columns > 1 && (
+                        <label className="block min-w-0">
+                          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.width')}</span>
+                          <Dropdown
+                            aria-label={tl(lang, 'cockpit.width')}
+                            value={String(Math.min(w.width, columns))}
+                            options={Array.from({ length: columns }, (_, i) => ({ value: String(i + 1), label: i + 1 === columns ? tl(lang, 'cockpit.wide') : tl(lang, 'cockpit.columnsN', { n: i + 1 }) }))}
+                            onChange={(v) => patch({ width: Number(v) })}
+                          />
+                        </label>
                       )}
                     </div>
                   </Section>
-                )}
 
-                <Section title={tl(lang, 'cockpit.highlight')}>
-                  {w.highlight.map((h, i) => (
-                    <FilterRow
-                      key={i}
-                      kind={w.source.kind}
-                      filter={h.when}
-                      lang={lang}
-                      extraSources={pluginSources}
-                      tone={h.tone}
-                      onTone={(tone) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, tone } : x)) })}
-                      onChange={(when) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, when } : x)) })}
-                      onRemove={() => patch({ highlight: w.highlight.filter((_, j) => j !== i) })}
-                    />
-                  ))}
-                  <button type="button" className="btn-text" onClick={() => patch({ highlight: [...w.highlight, { when: { field: firstField, op: 'contains', value: '' }, tone: 'amber' }] })}>
-                    <Plus size={16} /> {tl(lang, 'cockpit.addHighlight')}
-                  </button>
-                </Section>
-
-                <Section title={tl(lang, 'cockpit.actions')}>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-body-m text-body">{tl(lang, 'cockpit.showBuiltInActions')}</span>
-                    <Switch
-                      label={tl(lang, 'cockpit.showBuiltInActions')}
-                      checked={!w.hideBuiltInActions}
-                      onChange={(on) => {
-                        if (on) {
-                          const { hideBuiltInActions: _h, ...rest } = w;
-                          update(rest);
-                        } else {
-                          patch({ hideBuiltInActions: true });
-                        }
-                      }}
-                    />
-                  </div>
-                  {!w.hideBuiltInActions && (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-body-s text-muted">{tl(lang, 'cockpit.actionPosition')}</span>
-                      <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.actionPosition')}>
-                        {COCKPIT_ACTION_POSITIONS.map((pos) => (
-                          <button
-                            key={pos}
-                            type="button"
-                            aria-pressed={(w.builtInActionsPosition ?? 'footer') === pos}
-                            onClick={() => {
-                              if (pos === 'footer') {
-                                const { builtInActionsPosition: _p, ...rest } = w;
-                                update(rest);
-                              } else {
-                                patch({ builtInActionsPosition: pos });
-                              }
-                            }}
-                            data-cockpit-builtin-pos={pos}
-                          >
-                            {tl(lang, ACTION_POS_KEYS[pos])}
+                  {w.view === 'count' && (
+                    <Section title={tl(lang, 'cockpit.states')}>
+                      <p className="text-caption text-faint">{tl(lang, 'cockpit.statesHint')}</p>
+                      {w.states.map((st, i) => (
+                        <StateRow key={i} state={st} lang={lang} onChange={(next) => patch({ states: w.states.map((x, j) => (j === i ? next : x)) })} onRemove={() => patch({ states: w.states.filter((_, j) => j !== i) })} />
+                      ))}
+                      <div className="flex flex-wrap gap-1">
+                        <button type="button" className="btn-text" onClick={() => patch({ states: [...w.states, { op: 'eq', value: 0, label: '', icon: 'check', tone: 'green' }] })} data-cockpit-add-state>
+                          <Plus size={16} /> {tl(lang, 'cockpit.addState')}
+                        </button>
+                        {w.states.length === 0 && (
+                          <button type="button" className="btn-text" onClick={() => patch({ states: TRAFFIC_LIGHT(lang) })} data-cockpit-traffic-light>
+                            {tl(lang, 'cockpit.trafficLight')}
                           </button>
-                        ))}
+                        )}
                       </div>
-                    </div>
+                    </Section>
                   )}
-                  <p className="text-caption text-faint">{tl(lang, 'cockpit.showBuiltInActionsHint')}</p>
-                  {(w.actions ?? []).map((act, i) => {
-                    const iconKey: CockpitActionIcon = act.icon && act.icon in ACTION_ICONS ? act.icon : 'link';
-                    const ActIcon = ACTION_ICONS[iconKey];
-                    const pos: CockpitActionPosition = act.position === 'header' ? 'header' : 'footer';
-                    const updateAct = (next: CockpitWidgetAction) => setActions((w.actions ?? []).map((x, j) => (j === i ? next : x)));
-                    return (
-                      <div key={act.id} className="space-y-1.5 rounded-md border border-line bg-bg/50 p-2" data-cockpit-custom-action>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Dropdown
-                            aria-label={tl(lang, 'cockpit.actionIcon')}
-                            className="w-36"
-                            leadingIcon={<ActIcon size={15} />}
-                            value={iconKey}
-                            options={COCKPIT_ACTION_ICONS.map((k) => ({ value: k, label: tl(lang, ACTION_ICON_KEYS[k]) }))}
-                            onChange={(v) => {
-                              const nextIcon = v as CockpitActionIcon;
-                              if (nextIcon === 'link') {
-                                const { icon: _i, ...rest } = act;
-                                updateAct(rest);
-                              } else {
-                                updateAct({ ...act, icon: nextIcon });
-                              }
-                            }}
-                          />
-                          <input
-                            className="input min-w-0 flex-1 basis-28"
-                            aria-label={tl(lang, 'cockpit.actionLabel')}
-                            placeholder={tl(lang, 'cockpit.actionLabel')}
-                            maxLength={80}
-                            value={act.label}
-                            onChange={(e) => updateAct({ ...act, label: e.target.value })}
-                          />
-                          <Dropdown
-                            aria-label={tl(lang, 'cockpit.actionPosition')}
-                            className="w-40"
-                            value={pos}
-                            options={COCKPIT_ACTION_POSITIONS.map((p) => ({ value: p, label: tl(lang, ACTION_POS_KEYS[p]) }))}
-                            onChange={(v) => {
-                              if (v === 'footer') {
-                                const { position: _p, ...rest } = act;
-                                updateAct(rest);
-                              } else {
-                                updateAct({ ...act, position: 'header' });
-                              }
-                            }}
-                          />
-                          <button
-                            type="button"
-                            className="btn-icon h-8 w-8"
-                            onClick={() => setActions((w.actions ?? []).filter((_, j) => j !== i))}
-                            title={tl(lang, 'common.delete')}
-                            aria-label={tl(lang, 'common.delete')}
-                          >
-                            <Trash2 size={15} />
-                          </button>
-                        </div>
-                        <input
-                          className="input w-full font-mono text-body-s"
-                          aria-label={tl(lang, 'cockpit.actionUrl')}
-                          placeholder="https://…"
-                          maxLength={1000}
-                          value={act.url}
-                          onChange={(e) => updateAct({ ...act, url: e.target.value })}
-                        />
-                      </div>
-                    );
-                  })}
-                  <button
-                    type="button"
-                    className="btn-text"
-                    onClick={() => setActions([...(w.actions ?? []), { id: newWidgetId(), label: '', url: '' }])}
-                    data-cockpit-add-action
-                  >
-                    <Plus size={16} /> {tl(lang, 'cockpit.addAction')}
-                  </button>
-                  <p className="text-caption text-faint">{tl(lang, 'cockpit.actionUrlHint')}</p>
-                </Section>
 
-                <Section title={tl(lang, 'cockpit.notifyTitle')}>
-                  <div className="flex items-center justify-between gap-3">
-                    <span className="text-body-m text-body">{tl(lang, 'cockpit.notify')}</span>
-                    <Switch label={tl(lang, 'cockpit.notify')} checked={w.notify} onChange={(notify) => patch({ notify })} />
-                  </div>
-                  <p className="text-caption text-faint">{tl(lang, 'cockpit.notifyHint')}</p>
-                </Section>
+                  <Section title={tl(lang, 'cockpit.filters')}>
+                    {w.filters.map((f, i) => (
+                      <FilterRow key={i} kind={w.source.kind} filter={f} lang={lang} extraSources={pluginSources} onChange={(nf) => patch({ filters: w.filters.map((x, j) => (j === i ? nf : x)) })} onRemove={() => patch({ filters: w.filters.filter((_, j) => j !== i) })} />
+                    ))}
+                    <button type="button" className="btn-text" onClick={() => patch({ filters: [...w.filters, { field: firstField, op: 'contains', value: '' }] })} data-cockpit-add-filter>
+                      <Plus size={16} /> {tl(lang, 'cockpit.addFilter')}
+                    </button>
+                  </Section>
+                </div>
+
+                <div className="flex flex-col gap-3.5 xl:col-start-3 xl:row-start-1">
+                  <Section title={tl(lang, 'cockpit.highlight')}>
+                    {w.highlight.map((h, i) => (
+                      <FilterRow
+                        key={i}
+                        kind={w.source.kind}
+                        filter={h.when}
+                        lang={lang}
+                        extraSources={pluginSources}
+                        tone={h.tone}
+                        onTone={(tone) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, tone } : x)) })}
+                        onChange={(when) => patch({ highlight: w.highlight.map((x, j) => (j === i ? { ...x, when } : x)) })}
+                        onRemove={() => patch({ highlight: w.highlight.filter((_, j) => j !== i) })}
+                      />
+                    ))}
+                    <button type="button" className="btn-text" onClick={() => patch({ highlight: [...w.highlight, { when: { field: firstField, op: 'contains', value: '' }, tone: 'amber' }] })}>
+                      <Plus size={16} /> {tl(lang, 'cockpit.addHighlight')}
+                    </button>
+                  </Section>
+
+                  <Section title={tl(lang, 'cockpit.actions')}>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+                      <Switch
+                        label={tl(lang, 'cockpit.showBuiltInActions')}
+                        checked={!w.hideBuiltInActions}
+                        onChange={(on) => {
+                          if (on) {
+                            const { hideBuiltInActions: _h, ...rest } = w;
+                            update(rest);
+                          } else {
+                            patch({ hideBuiltInActions: true });
+                          }
+                        }}
+                      />
+                      <span className="min-w-0 flex-1 text-body-m text-body" title={tl(lang, 'cockpit.showBuiltInActionsHint')}>
+                        {tl(lang, 'cockpit.showBuiltInActions')}
+                      </span>
+                      {!w.hideBuiltInActions && (
+                        <div className="segmented basis-full sm:basis-auto xl:basis-full" role="group" aria-label={tl(lang, 'cockpit.actionPosition')}>
+                          {COCKPIT_ACTION_POSITIONS.map((pos) => (
+                            <button
+                              key={pos}
+                              type="button"
+                              aria-pressed={(w.builtInActionsPosition ?? 'footer') === pos}
+                              onClick={() => {
+                                if (pos === 'footer') {
+                                  const { builtInActionsPosition: _p, ...rest } = w;
+                                  update(rest);
+                                } else {
+                                  patch({ builtInActionsPosition: pos });
+                                }
+                              }}
+                              data-cockpit-builtin-pos={pos}
+                            >
+                              {tl(lang, ACTION_POS_KEYS[pos])}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                    {(w.actions ?? []).map((act, i) => {
+                      const iconKey: CockpitActionIcon = act.icon && act.icon in ACTION_ICONS ? act.icon : 'link';
+                      const ActIcon = ACTION_ICONS[iconKey];
+                      const pos: CockpitActionPosition = act.position === 'header' ? 'header' : 'footer';
+                      const updateAct = (next: CockpitWidgetAction) => setActions((w.actions ?? []).map((x, j) => (j === i ? next : x)));
+                      return (
+                        <div key={act.id} className="space-y-1.5 rounded-md border border-line bg-bg/50 p-2" data-cockpit-custom-action>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Dropdown
+                              aria-label={tl(lang, 'cockpit.actionIcon')}
+                              className="w-32"
+                              leadingIcon={<ActIcon size={15} />}
+                              value={iconKey}
+                              options={COCKPIT_ACTION_ICONS.map((k) => ({ value: k, label: tl(lang, ACTION_ICON_KEYS[k]) }))}
+                              onChange={(v) => {
+                                const nextIcon = v as CockpitActionIcon;
+                                if (nextIcon === 'link') {
+                                  const { icon: _i, ...rest } = act;
+                                  updateAct(rest);
+                                } else {
+                                  updateAct({ ...act, icon: nextIcon });
+                                }
+                              }}
+                            />
+                            <input
+                              className="input min-w-0 flex-1 basis-24"
+                              aria-label={tl(lang, 'cockpit.actionLabel')}
+                              placeholder={tl(lang, 'cockpit.actionLabel')}
+                              maxLength={80}
+                              value={act.label}
+                              onChange={(e) => updateAct({ ...act, label: e.target.value })}
+                            />
+                            <Dropdown
+                              aria-label={tl(lang, 'cockpit.actionPosition')}
+                              className="w-32"
+                              value={pos}
+                              options={COCKPIT_ACTION_POSITIONS.map((p) => ({ value: p, label: tl(lang, ACTION_POS_KEYS[p]) }))}
+                              onChange={(v) => {
+                                if (v === 'footer') {
+                                  const { position: _p, ...rest } = act;
+                                  updateAct(rest);
+                                } else {
+                                  updateAct({ ...act, position: 'header' });
+                                }
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn-icon h-8 w-8"
+                              onClick={() => setActions((w.actions ?? []).filter((_, j) => j !== i))}
+                              title={tl(lang, 'common.delete')}
+                              aria-label={tl(lang, 'common.delete')}
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          </div>
+                          <input
+                            className="input w-full font-mono text-body-s"
+                            aria-label={tl(lang, 'cockpit.actionUrl')}
+                            placeholder="https://…"
+                            maxLength={1000}
+                            value={act.url}
+                            onChange={(e) => updateAct({ ...act, url: e.target.value })}
+                          />
+                        </div>
+                      );
+                    })}
+                    <div className="flex flex-wrap items-center gap-x-2">
+                      <button
+                        type="button"
+                        className="btn-text"
+                        onClick={() => setActions([...(w.actions ?? []), { id: newWidgetId(), label: '', url: '' }])}
+                        data-cockpit-add-action
+                      >
+                        <Plus size={16} /> {tl(lang, 'cockpit.addAction')}
+                      </button>
+                      <span className="min-w-0 flex-1 text-caption text-faint">{tl(lang, 'cockpit.actionUrlHint')}</span>
+                    </div>
+                  </Section>
+
+                  <Section title={tl(lang, 'cockpit.notifyTitle')}>
+                    <div className="flex items-start gap-3">
+                      <Switch label={tl(lang, 'cockpit.notify')} checked={w.notify} onChange={(notify) => patch({ notify })} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-body-m text-body">{tl(lang, 'cockpit.notify')}</span>
+                        <span className="block text-caption text-faint">{tl(lang, 'cockpit.notifyHint')}</span>
+                      </span>
+                    </div>
+                  </Section>
+                </div>
               </>
             )}
             <button type="submit" className="hidden" />
           </form>
 
-          <div className="flex min-w-0 flex-1 flex-col gap-3 border-t border-line bg-bg px-5 py-4 lg:max-w-[48%] lg:overflow-y-auto lg:border-l lg:border-t-0">
+          <div className="flex min-w-0 flex-col gap-3 border-t border-line bg-bg px-5 py-4 lg:w-[34%] lg:shrink-0 lg:overflow-y-auto lg:border-l lg:border-t-0 xl:w-[25%]">
             {paste !== null && (
               <div className="space-y-2 rounded-lg border border-line2 bg-panel p-3" data-cockpit-from-json>
                 <p className="text-body-s text-muted">{tl(lang, 'cockpit.fromJsonHint')}</p>
@@ -775,7 +758,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
             {isLayoutWidget(preview) ? <LayoutCard widget={preview} /> : <WidgetCard widget={preview} vars={vars} />}
           </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-3">
+        <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-2.5">
           <button type="button" className="btn-outlined" onClick={() => copy(shareWidget(item), 'cockpit.copied')} data-cockpit-copy-json>
             <Copy size={16} /> {tl(lang, 'cockpit.copyJson')}
           </button>

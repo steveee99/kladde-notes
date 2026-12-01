@@ -21,7 +21,7 @@
 //   packages/server/src/plugins/installed.ts    the list the server loads
 //   packages/client/src/plugins/installed.ts    the list the client bundles (Vite imports the packages)
 //   packages/client/src/plugins/tailwind-content.json   the plugins' files, so Tailwind sees their classes
-import { execFileSync } from 'node:child_process';
+import { execFileSync, execSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,7 +112,12 @@ if (entries.length && !flag('check') && !flag('skip-install')) {
   // --legacy-peer-deps: a plugin for another plugin API is reported below with the matrix, not as npm's ERESOLVE
   console.log(`Installing ${specs.join(', ')} …`);
   try {
-    execFileSync(process.platform === 'win32' ? 'npm.cmd' : 'npm', ['install', '--no-save', '--no-audit', '--no-fund', '--legacy-peer-deps', ...specs], { cwd: root, stdio: 'inherit' });
+    // Windows: Node refuses to start a .cmd without a shell (CVE-2024-27980), so npm goes through cmd.exe there; the
+    // specs come from kladde.plugins.json and are quoted
+    const win = process.platform === 'win32';
+    const args = ['install', '--no-save', '--no-audit', '--no-fund', '--legacy-peer-deps', ...specs];
+    if (win) execSync(`npm ${args.map((a) => `"${a.replace(/"/g, '')}"`).join(' ')}`, { cwd: root, stdio: 'inherit' });
+    else execFileSync('npm', args, { cwd: root, stdio: 'inherit' });
   } catch {
     fail('npm install of the plugins failed (see above); a private registry needs its .npmrc');
   }

@@ -153,8 +153,21 @@ describe('the example plugin in a running Kladde', () => {
     const raw = db.prepare('SELECT payload FROM p_logbook_entries WHERE id = ?').get(e.id) as { payload: Uint8Array };
     expect(Buffer.from(raw.payload).toString('latin1')).not.toContain('Geheimer');
     expect(await (await call('GET', '/api/p/logbook/entries')).json()).toEqual([expect.objectContaining({ id: e.id, text: 'Geheimer Gedanke' })]);
-    // Ben has his own (empty) logbook once he switches it on, and cannot delete Anna's entry
+    // Ben is no admin: without a permission the plugin stays closed to him, even switched on
     switchOn(ben.id, true);
+    const forbidden = await call('GET', '/api/p/logbook/entries', undefined, benCookie);
+    expect(forbidden.status).toBe(403);
+    expect(await forbidden.json()).toMatchObject({ code: 'plugin_forbidden' });
+    expect(((await (await call('GET', '/api/auth/me', undefined, benCookie)).json()) as { plugins?: string[] }).plugins).toEqual([]);
+    expect(((await (await call('GET', '/api/auth/me')).json()) as { plugins?: string[] }).plugins).toEqual(['logbook']);
+    // An admin lets him in through the permissions page
+    const granted = await call('PUT', '/api/admin/access/plugin:logbook', { grants: [{ kind: 'user', id: ben.id }, { kind: 'user', id: 'nobody' }] });
+    expect(granted.status).toBe(200);
+    expect(((await granted.json()) as { resources: { id: string; grants: unknown[]; isDefault: boolean }[] }).resources).toEqual([
+      expect.objectContaining({ id: 'plugin:logbook', grants: [{ kind: 'user', id: ben.id }], isDefault: false }),
+    ]);
+    expect((await call('PUT', '/api/admin/access/plugin:logbook', { grants: [] }, benCookie)).status).toBe(403);
+    // Ben has his own (empty) logbook once he may and switched it on, and cannot delete Anna's entry
     expect(await (await call('GET', '/api/p/logbook/entries', undefined, benCookie)).json()).toEqual([]);
     expect((await call('DELETE', `/api/p/logbook/entries/${e.id}`, undefined, benCookie)).status).toBe(404);
   });

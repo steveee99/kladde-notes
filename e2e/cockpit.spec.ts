@@ -4,6 +4,18 @@ import { test, expect, createNote, editor, enableFeature, serverNotes, uid } fro
 
 const axe = async (page: Page) => (await new AxeBuilder({ page }).withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze()).violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(' ')).slice(0, 3).join(' | ')}`);
 
+/** Picks a widget type (source or layout) in the editor's type menu */
+/** Picks the view (list, table, …) in the editor's view menu */
+const pickView = async (page: Page, scope: ReturnType<Page['locator']>, label: string) => {
+  await scope.getByRole('combobox', { name: 'View' }).click();
+  await page.getByRole('option', { name: label, exact: true }).click();
+};
+
+const pickType = async (page: Page, scope: ReturnType<Page['locator']>, kind: string) => {
+  await scope.getByRole('combobox', { name: 'Type' }).click();
+  await page.locator(`[role="listbox"] [data-value="${kind}"]`).click();
+};
+
 // Development cockpit (opt-in): dashboards of live GitLab/Jira widgets. The test server has no GitLab or Jira, so the
 // widgets explain what is missing; the data paths are covered by packages/server/tests/cockpit.test.ts.
 
@@ -50,9 +62,9 @@ test('switching the cockpit on creates "My day", widgets travel as JSON and work
   await dialog.locator('[data-cockpit-paste-widget]').fill('```cockpit\nsource: jira.issues\ntitle: From a block\n```');
   await dialog.locator('[data-cockpit-apply-json]').click();
   await expect(dialog.locator('[data-cockpit-title]')).toHaveValue('From a block');
-  await expect(dialog.locator('[data-cockpit-source="jira.issues"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(dialog.locator('[data-cockpit-kind]')).toHaveAttribute('data-cockpit-kind', 'jira.issues');
   await expect(dialog.locator('[data-cockpit-from-json]')).toBeHidden();
-  await dialog.locator('[data-cockpit-source="gitlab.jobs"]').click();
+  await pickType(page, dialog, 'gitlab.jobs');
   await dialog.locator('[data-cockpit-title]').fill('Red deploys');
   await dialog.locator('[data-cockpit-save]').click();
   await expect(dialog).toBeHidden();
@@ -60,12 +72,12 @@ test('switching the cockpit on creates "My day", widgets travel as JSON and work
 
   // A release comparison as a status tile: missing commits counted, 0 green, more red
   await page.locator('[data-cockpit-add]').click();
-  await dialog.locator('[data-cockpit-source="gitlab.compare"]').click();
+  await pickType(page, dialog, 'gitlab.compare');
   await dialog.getByRole('textbox', { name: 'Repository' }).fill('team/repo-a');
   await dialog.getByRole('textbox', { name: 'Source (branch or tag)' }).fill('10.100');
   await dialog.getByRole('textbox', { name: 'Target (branch or tag)' }).fill('10.101');
   await dialog.locator('[data-cockpit-title]').fill('Repo A 10.100 → 10.101');
-  await dialog.getByRole('button', { name: 'Count', exact: true }).click();
+  await pickView(page, dialog, 'Count');
   await dialog.locator('[data-cockpit-traffic-light]').click();
   await expect(dialog.locator('[data-cockpit-state-rule]')).toHaveCount(2);
   await page.waitForTimeout(400);
@@ -101,7 +113,7 @@ test('switching the cockpit on creates "My day", widgets travel as JSON and work
   await page.locator('.cm-tooltip-autocomplete').getByText('Cockpit widget').click();
   const blockEditor = page.locator('[data-cockpit-editor]');
   await expect(blockEditor).toBeVisible();
-  await blockEditor.locator('[data-cockpit-source="jira.issues"]').click();
+  await pickType(page, blockEditor, 'jira.issues');
   await blockEditor.locator('[data-cockpit-title]').fill('Jira in the note');
   await blockEditor.locator('[data-cockpit-save]').click();
   await expect(blockEditor).toBeHidden();
@@ -176,9 +188,9 @@ test('vertical heatmap renders last runs as status bars and table cells link pro
   // Add a Jenkins Builds widget in Vertical Heatmap view
   await page.locator('[data-cockpit-add]').click();
   const dialog = page.locator('[data-cockpit-editor]');
-  await dialog.locator('[data-cockpit-source="jenkins.builds"]').click();
+  await pickType(page, dialog, 'jenkins.builds');
   await dialog.locator('[data-cockpit-title]').fill('Jenkins History');
-  await dialog.getByRole('button', { name: 'Heatmap', exact: true }).click();
+  await pickView(page, dialog, 'Heatmap');
   await dialog.locator('[data-cockpit-save]').click();
   await expect(dialog).toBeHidden();
 
@@ -190,9 +202,9 @@ test('vertical heatmap renders last runs as status bars and table cells link pro
 
   // Add a Jenkins Table widget with header action icon & parameters column, then enter TV mode
   await page.locator('[data-cockpit-add]').click();
-  await dialog.locator('[data-cockpit-source="jenkins.builds"]').click();
+  await pickType(page, dialog, 'jenkins.builds');
   await dialog.locator('[data-cockpit-title]').fill('Jenkins Builds');
-  await dialog.getByRole('button', { name: 'Table', exact: true }).click();
+  await pickView(page, dialog, 'Table');
   await dialog.locator('[data-cockpit-builtin-pos="header"]').click();
   await dialog.locator('[data-cockpit-add-action]').click();
   await dialog.getByLabel('Label').fill('Logs');
