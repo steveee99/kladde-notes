@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+## [2.36.0] – 2026-12-01
+
 - New: The local dev simulator (`npm run dev`) also simulates Jenkins (folders, jobs, views, running and finished builds with parameters); "Connect Jenkins simulator" and "Connect all" sit next to the GitLab and Jira buttons.
 - Changed: "Connections" in the cockpit (menu, hint and widgets without a connection) opens Settings → Credentials instead of a long sheet to scroll through.
 - New: Groups can get an icon or logo (PNG, JPEG, SVG, WebP or GIF) under the group's settings; it shows in the sidebar, the group list and on group notes. SVGs are checked for scripts and external references and served sandboxed.
