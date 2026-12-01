@@ -3,11 +3,12 @@
  * list, a table, a count or a board, keeps the last rows while offline and explains what is missing (a connection,
  * a variable, access). Values are text only; links go through `safeUrl`.
  */
-import { useEffect, useMemo, type ReactNode } from 'react';
+import { useEffect, useMemo, type CSSProperties, type ReactNode } from 'react';
 import {
   builtInWidgetActions,
   COCKPIT_HEATMAP_RUNS,
   highlightOf,
+  resolveJenkinsInstance,
   resolveWidgetActionUrl,
   safeUrl,
   sourceDef,
@@ -15,6 +16,7 @@ import {
   stateOf,
   trimChar,
   type CockpitActionIcon,
+  type CockpitActionPosition,
   type CockpitFieldType,
   type CockpitLayoutWidget,
   type CockpitResult,
@@ -27,7 +29,33 @@ import {
   type CockpitWidget,
 } from '@kladde/shared';
 import { ensureConnections, runWidget, useConnections, useResults, widgetState } from '../data/cockpit';
-import { Activity, AlertTriangle, Ban, BugReport, CheckCircle2, Clock, CloudOff, Extension, ExternalLink, GitBranch, Info, Merge, RefreshCw, SwapHoriz, Ticket, Users } from '../lib/icons';
+import {
+  Activity,
+  AlertTriangle,
+  Ban,
+  Bookmark,
+  BugReport,
+  CheckCircle2,
+  Clock,
+  CloudOff,
+  Code,
+  Dashboard,
+  Database,
+  Extension,
+  ExternalLink,
+  FileText,
+  GitBranch,
+  Globe,
+  Info,
+  Merge,
+  RefreshCw,
+  SlidersHorizontal,
+  Star,
+  SwapHoriz,
+  Ticket,
+  Users,
+  Zap,
+} from '../lib/icons';
 import { compareText, locale, tl, useLang, type Lang } from '../lib/i18n';
 
 const TONE: Record<CockpitTone, string> = {
@@ -176,19 +204,19 @@ function CellLink({ href, field, children, className = '' }: { href: string; fie
   );
 }
 
-type ViewProps = { w: CockpitWidget; rows: CockpitRow[]; lang: Lang; def?: CockpitSourceDef; jiraUrl?: string };
+type ViewProps = { w: CockpitWidget; rows: CockpitRow[]; lang: Lang; def?: CockpitSourceDef; jiraUrl?: string; tv?: boolean };
 
-function ListView({ w, rows, lang, def, jiraUrl }: ViewProps) {
+function ListView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
   const titleField = def?.titleField ?? w.fields[0] ?? 'title';
   const rest = w.fields.filter((f) => f !== titleField);
   return (
-    <ul className="divide-y divide-line" data-cockpit-rows>
+    <ul className={`divide-y divide-line ${tv ? 'min-h-0 flex-1 overflow-hidden' : ''}`} data-cockpit-rows>
       {rows.map((r) => {
         const tone = highlightOf(r, w);
         return (
-          <li key={r.id} className={`flex items-start gap-3 px-3.5 py-2.5 ${tone ? ROW_TONE[tone] : ''}`} data-tone={tone ?? undefined}>
+          <li key={r.id} className={`flex items-start gap-3 ${tv ? 'px-2.5 py-1.5' : 'px-3.5 py-2.5'} ${tone ? ROW_TONE[tone] : ''}`} data-tone={tone ?? undefined}>
             <div className="min-w-0 flex-1">
-              <RowLink row={r} className="block truncate text-body-m text-text">
+              <RowLink row={r} className={`block truncate ${tv ? 'text-body-s' : 'text-body-m'} text-text`}>
                 {String(r.values[titleField] ?? r.id)}
               </RowLink>
               {rest.length > 0 && (
@@ -213,15 +241,15 @@ function ListView({ w, rows, lang, def, jiraUrl }: ViewProps) {
   );
 }
 
-function TableView({ w, rows, lang, def, jiraUrl }: ViewProps) {
+function TableView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
   const titleField = def?.titleField ?? w.fields[0] ?? 'title';
   return (
-    <div className="overflow-x-auto">
-      <table className="w-full min-w-[560px] border-collapse text-body-s" data-cockpit-rows>
+    <div className={tv ? 'min-h-0 flex-1 overflow-hidden' : 'overflow-x-auto'}>
+      <table className={`w-full border-collapse text-body-s ${tv ? 'table-fixed' : 'min-w-[560px]'}`} data-cockpit-rows>
         <thead>
           <tr className="text-left text-caption text-muted">
             {w.fields.map((f) => (
-              <th key={f} scope="col" className="px-3.5 py-2 font-medium">
+              <th key={f} scope="col" className={`${tv ? 'truncate px-2 py-1' : 'px-3.5 py-2'} font-medium`}>
                 {def?.fields.find((x) => x.key === f)?.label[lang] ?? f}
               </th>
             ))}
@@ -237,7 +265,7 @@ function TableView({ w, rows, lang, def, jiraUrl }: ViewProps) {
                   const cell = fd ? <FieldValue type={fd.type} value={r.values[f]} lang={lang} /> : <span>{String(r.values[f] ?? '–')}</span>;
                   const href = resolveFieldHref(r, f, fd?.type, titleField, jiraUrl);
                   return (
-                    <td key={f} className="px-3.5 py-2 align-top text-body">
+                    <td key={f} className={`${tv ? 'truncate px-2 py-1' : 'px-3.5 py-2'} align-top text-body`}>
                       <CellLink href={href} field={f}>
                         {cell}
                       </CellLink>
@@ -253,7 +281,7 @@ function TableView({ w, rows, lang, def, jiraUrl }: ViewProps) {
   );
 }
 
-function BoardView({ w, rows, lang, def, jiraUrl }: ViewProps) {
+function BoardView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
   const titleField = def?.titleField ?? w.fields[0] ?? 'title';
   const group = w.groupBy ?? 'status';
   const lanes = useMemo(() => {
@@ -269,9 +297,9 @@ function BoardView({ w, rows, lang, def, jiraUrl }: ViewProps) {
   }, [rows, group, lang]);
   const rest = w.fields.filter((f) => f !== titleField);
   return (
-    <div className="flex gap-3 overflow-x-auto p-3" data-cockpit-rows>
+    <div className={`flex ${tv ? 'min-h-0 flex-1 gap-2 overflow-hidden p-2' : 'gap-3 overflow-x-auto p-3'}`} data-cockpit-rows>
       {lanes.map(([lane, items]) => (
-        <div key={lane} className="flex w-60 shrink-0 flex-col gap-2">
+        <div key={lane} className={`flex flex-col ${tv ? 'min-w-0 flex-1 gap-1.5 overflow-hidden' : 'w-60 shrink-0 gap-2'}`}>
           <div className="flex items-center gap-1.5 text-caption text-muted">
             <span className="truncate">{lane || tl(lang, 'cockpit.noValue')}</span>
             <span className="font-mono">{items.length}</span>
@@ -279,8 +307,8 @@ function BoardView({ w, rows, lang, def, jiraUrl }: ViewProps) {
           {items.map((r) => {
             const tone = highlightOf(r, w);
             return (
-              <div key={r.id} className={`rounded-md border border-line bg-raised px-2.5 py-2 ${tone ? ROW_TONE[tone] : ''}`}>
-                <RowLink row={r} className="block text-body-s text-text">
+              <div key={r.id} className={`rounded-md border border-line bg-raised ${tv ? 'px-2 py-1.5' : 'px-2.5 py-2'} ${tone ? ROW_TONE[tone] : ''}`}>
+                <RowLink row={r} className={`block text-body-s text-text ${tv ? 'truncate' : ''}`}>
                   {String(r.values[titleField] ?? r.id)}
                 </RowLink>
                 {rest.length > 0 && (
@@ -310,7 +338,7 @@ function BoardView({ w, rows, lang, def, jiraUrl }: ViewProps) {
  * Vertical uptime-style heatmap: one row per item (`groupBy`, or job/project/title), showing a strip of
  * status bars for the most recent N runs (oldest left, newest right) with tooltips and links to each run.
  */
-function HeatmapView({ w, rows, lang, def, jiraUrl }: ViewProps) {
+function HeatmapView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
   const titleField = def?.titleField ?? w.fields[0] ?? 'title';
   const group = w.groupBy || def?.fields.find((f) => f.key === 'job' || f.key === 'name' || f.key === 'project')?.key || titleField;
   const groupDef = def?.fields.find((f) => f.key === group);
@@ -340,7 +368,7 @@ function HeatmapView({ w, rows, lang, def, jiraUrl }: ViewProps) {
   }, [rows, group, titleField, timeKey, maxRuns, lang]);
 
   return (
-    <ul className="divide-y divide-line" data-cockpit-rows data-cockpit-heatmap>
+    <ul className={`divide-y divide-line ${tv ? 'min-h-0 flex-1 overflow-hidden' : ''}`} data-cockpit-rows data-cockpit-heatmap>
       {entries.map(({ label, runs }) => {
         const latest = runs[runs.length - 1];
         const groupHref =
@@ -352,7 +380,7 @@ function HeatmapView({ w, rows, lang, def, jiraUrl }: ViewProps) {
         const okCount = tones.filter((t) => t === 'green').length;
         const latestTime = typeof latest.values[timeKey] === 'number' ? (latest.values[timeKey] as number) : null;
         return (
-          <li key={label} className="px-3.5 py-2.5" data-heatmap-row={label}>
+          <li key={label} className={tv ? 'px-2.5 py-1.5' : 'px-3.5 py-2.5'} data-heatmap-row={label}>
             <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
               <div className="min-w-0 flex-1 truncate text-body-s font-medium text-text">
                 {groupHref ? (
@@ -379,7 +407,7 @@ function HeatmapView({ w, rows, lang, def, jiraUrl }: ViewProps) {
               <span className="font-mono text-caption text-muted">{tl(lang, 'cockpit.heatmapPassRate', { ok: okCount, total: runs.length })}</span>
               {latestTime !== null && <FieldValue type="date" value={latestTime} lang={lang} />}
             </div>
-            <div className="mt-1.5 flex items-center gap-1" role="list" aria-label={label}>
+            <div className={`${tv ? 'mt-1' : 'mt-1.5'} flex items-center gap-1`} role="list" aria-label={label}>
               {runs.map((r, i) => {
                 const tone = tones[i];
                 const href = r.url ? safeUrl(r.url) : '';
@@ -390,7 +418,7 @@ function HeatmapView({ w, rows, lang, def, jiraUrl }: ViewProps) {
                 ]
                   .filter(Boolean)
                   .join(' · ');
-                const cls = `h-5 min-w-2 flex-1 max-w-4 rounded-[3px] transition-opacity hover:opacity-80 ${HEATMAP_BOX[tone]} ${i === runs.length - 1 ? 'ring-1 ring-inset ring-black/20 dark:ring-white/25' : 'opacity-90'}`;
+                const cls = `${tv ? 'h-4' : 'h-5'} min-w-2 flex-1 max-w-4 rounded-[3px] transition-opacity hover:opacity-80 ${HEATMAP_BOX[tone]} ${i === runs.length - 1 ? 'ring-1 ring-inset ring-black/20 dark:ring-white/25' : 'opacity-90'}`;
                 return href ? (
                   <a key={r.id} role="listitem" href={href} target="_blank" rel="noopener noreferrer" className={cls} title={tip} aria-label={tip} data-heatmap-run={r.id} data-tone={tone} />
                 ) : (
@@ -442,10 +470,13 @@ export interface WidgetCardProps {
   onSetVar?: (name: string) => void;
   /** In a note: a slimmer frame */
   embedded?: boolean;
+  /** Fullscreen TV wallboard mode: compact, fitted to container height/width, no scrollbars */
+  tv?: boolean;
   className?: string;
+  style?: CSSProperties;
 }
 
-const ACTION_ICONS: Record<CockpitActionIcon, typeof ExternalLink> = {
+export const ACTION_ICONS: Record<CockpitActionIcon, typeof ExternalLink> = {
   compare: SwapHoriz,
   mr: Merge,
   branch: GitBranch,
@@ -454,16 +485,29 @@ const ACTION_ICONS: Record<CockpitActionIcon, typeof ExternalLink> = {
   group: Users,
   jira: Ticket,
   link: ExternalLink,
+  globe: Globe,
+  activity: Activity,
+  code: Code,
+  doc: FileText,
+  zap: Zap,
+  clock: Clock,
+  settings: SlidersHorizontal,
+  dashboard: Dashboard,
+  database: Database,
+  check: CheckCircle2,
+  star: Star,
+  bookmark: Bookmark,
 };
 
 /** A visual grouping or separator card in a cockpit dashboard */
-export function LayoutCard({ widget: w, actions, className = '' }: { widget: CockpitLayoutWidget; actions?: ReactNode; className?: string }) {
+export function LayoutCard({ widget: w, actions, className = '', style }: { widget: CockpitLayoutWidget; actions?: ReactNode; className?: string; style?: CSSProperties }) {
   if (w.kind === 'divider') {
     return (
       <div
         role="separator"
         aria-label={w.title || undefined}
         className={`flex min-w-0 items-center gap-3 py-1.5 ${className}`}
+        style={style}
         data-cockpit-layout="divider"
       >
         <hr className="flex-1 border-0 border-t border-line" />
@@ -477,6 +521,7 @@ export function LayoutCard({ widget: w, actions, className = '' }: { widget: Coc
     <section
       aria-label={w.title}
       className={`flex min-w-0 items-end justify-between gap-2 border-b border-line pb-2 pt-2 ${className}`}
+      style={style}
       data-cockpit-layout="heading"
     >
       <div className="min-w-0 flex-1">
@@ -489,7 +534,7 @@ export function LayoutCard({ widget: w, actions, className = '' }: { widget: Coc
 }
 
 /** A widget with its header, its rows and its state */
-export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onConnect, onSetVar, embedded, className = '' }: WidgetCardProps) {
+export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onConnect, onSetVar, embedded, tv, className = '', style }: WidgetCardProps) {
   const lang = useLang();
   useResults();
   const { connections } = useConnections();
@@ -518,17 +563,24 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
   const count = shown ? shown.total : null;
 
   const def = sourceDef(w.source.kind, connections?.pluginSources);
-  const footerActions = useMemo(() => {
+  const jenkinsInstance = useMemo(
+    () => (def?.provider === 'jenkins' ? resolveJenkinsInstance(connections?.jenkinsInstances, w.source.params.instance, connections?.jenkins) : connections?.jenkins ?? null),
+    [def?.provider, connections?.jenkinsInstances, connections?.jenkins, w.source.params.instance]
+  );
+
+  const { headerActions, footerActions } = useMemo(() => {
+    const builtInPos: CockpitActionPosition = w.builtInActionsPosition === 'header' ? 'header' : 'footer';
     const builtIn = builtInWidgetActions(w, vars, {
       gitlabUrl: connections?.gitlab?.url,
       gitlabUser: connections?.gitlab?.username,
       jiraUrl: connections?.jira?.url,
-      jenkinsUrl: connections?.jenkins?.url,
+      jenkinsUrl: jenkinsInstance?.url,
     }).map((a) => ({
       id: a.id,
       label: typeof a.label === 'string' ? a.label : a.label[lang],
       href: safeUrl(a.url),
       icon: a.icon,
+      position: builtInPos,
     }));
     const custom = (w.actions ?? []).map((a) => {
       const resolved = resolveWidgetActionUrl(a.url, vars, connections?.gitlab?.username);
@@ -536,11 +588,18 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         id: a.id,
         label: a.label,
         href: resolved ? safeUrl(resolved) : '',
-        icon: 'link' as CockpitActionIcon,
+        icon: (a.icon && a.icon in ACTION_ICONS ? a.icon : 'link') as CockpitActionIcon,
+        position: (a.position === 'header' ? 'header' : 'footer') as CockpitActionPosition,
       };
     });
-    return [...builtIn, ...custom].filter((a): a is { id: string; label: string; href: string; icon: CockpitActionIcon } => typeof a.href === 'string' && a.href.length > 0);
-  }, [w, vars, connections?.gitlab?.url, connections?.gitlab?.username, connections?.jira?.url, connections?.jenkins?.url, lang]);
+    const valid = [...builtIn, ...custom].filter(
+      (a): a is { id: string; label: string; href: string; icon: CockpitActionIcon; position: CockpitActionPosition } => typeof a.href === 'string' && a.href.length > 0
+    );
+    return {
+      headerActions: valid.filter((a) => a.position === 'header'),
+      footerActions: valid.filter((a) => a.position !== 'header'),
+    };
+  }, [w, vars, connections?.gitlab?.url, connections?.gitlab?.username, connections?.jira?.url, jenkinsInstance?.url, lang]);
 
   const hasFooter = footerActions.length > 0 || !!embedded;
 
@@ -556,16 +615,16 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         {label && !st.label.includes('{{') && <span className="font-mono text-body-m opacity-80">{shown.total}</span>}
       </div>
     ) : (
-      <div className="px-3.5 pb-3 pt-1">
+      <div className={tv ? 'flex flex-1 items-center px-3 py-2' : 'px-3.5 pb-3 pt-1'}>
         <span className="font-mono text-[30px] leading-10 text-strong" data-cockpit-count={shown.total}>
           {shown.total}
         </span>
       </div>
     );
   } else if (shown && shown.rows.length === 0) {
-    body = <p className="px-3.5 py-4 text-body-s text-muted">{tl(lang, 'cockpit.empty')}</p>;
+    body = <p className={`${tv ? 'px-2.5 py-2' : 'px-3.5 py-4'} text-body-s text-muted`}>{tl(lang, 'cockpit.empty')}</p>;
   } else if (shown) {
-    const viewProps: ViewProps = { w, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url };
+    const viewProps: ViewProps = { w, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url, tv };
     body =
       w.view === 'table' ? (
         <TableView {...viewProps} />
@@ -588,7 +647,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
   }
 
   const problemBox = problem && (problem.problem !== 'offline' || !shown) && (
-    <div className={`flex flex-wrap items-center gap-2 px-3.5 py-3 text-body-s ${problem.problem === 'offline' ? 'text-muted' : 'text-amber'}`} role="status" data-cockpit-problem={problem.problem}>
+    <div className={`flex flex-wrap items-center gap-2 ${tv ? 'px-2.5 py-2' : 'px-3.5 py-3'} text-body-s ${problem.problem === 'offline' ? 'text-muted' : 'text-amber'}`} role="status" data-cockpit-problem={problem.problem}>
       {problem.problem === 'offline' ? <CloudOff size={16} /> : <AlertTriangle size={16} />}
       <span className="min-w-0 flex-1">{problemText(problem, lang)}</span>
       {problem.problem === 'not_connected' && onConnect && (
@@ -609,12 +668,13 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
   const offline = problem?.problem === 'offline' && shown;
   return (
     <section
-      className={`flex min-w-0 flex-col rounded-lg border bg-panel ${embedded ? 'border-acc-line' : 'border-line'} ${className}`}
+      className={`flex min-w-0 flex-col rounded-lg border bg-panel ${embedded ? 'border-acc-line' : 'border-line'} ${tv ? 'h-full min-h-0 overflow-hidden' : ''} ${className}`}
+      style={style}
       aria-label={w.title}
       data-cockpit-widget={w.id}
       aria-busy={state.loading}
     >
-      <div className="flex items-center gap-2 border-b border-line px-3.5 py-2">
+      <div className={`flex items-center gap-1.5 border-b border-line ${tv ? 'px-2.5 py-1.5' : 'px-3.5 py-2'}`}>
         <span className="text-muted">
           <SourceIcon w={w} />
         </span>
@@ -623,6 +683,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         {offline ? (
           <span className="pill bg-amber-bg text-amber">{tl(lang, 'cockpit.offlineSince', { time: state.at ? new Date(state.at).toLocaleTimeString(locale(lang), { timeStyle: 'short' }) : '–' })}</span>
         ) : (
+          !tv &&
           state.at && (
             <span className="hidden font-mono text-caption text-faint sm:inline" title={tl(lang, 'cockpit.fetchedAt')}>
               {new Date(state.at).toLocaleTimeString(locale(lang), { timeStyle: 'short' })}
@@ -634,6 +695,24 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
             <AlertTriangle size={14} />
           </span>
         )}
+        {headerActions.map((a) => {
+          const Icon = ACTION_ICONS[a.icon];
+          return (
+            <a
+              key={a.id}
+              href={a.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="btn-icon h-7 w-7 shrink-0"
+              title={a.label}
+              aria-label={a.label}
+              data-cockpit-action={a.id}
+              data-cockpit-action-pos="header"
+            >
+              <Icon size={15} />
+            </a>
+          );
+        })}
         <button
           type="button"
           className="btn-icon h-7 w-7"
@@ -649,7 +728,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
       {problemBox}
       {body}
       {hasFooter && (
-        <div className="flex flex-wrap items-center gap-1.5 border-t border-line px-3.5 py-1.5" data-cockpit-actions>
+        <div className={`flex flex-wrap items-center gap-1.5 border-t border-line ${tv ? 'px-2.5 py-1' : 'px-3.5 py-1.5'}`} data-cockpit-actions>
           {footerActions.map((a) => {
             const Icon = ACTION_ICONS[a.icon];
             return (
@@ -660,6 +739,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
                 rel="noopener noreferrer"
                 className="btn-text !h-7 !px-2 text-caption text-acc-hi"
                 data-cockpit-action={a.id}
+                data-cockpit-action-pos="footer"
               >
                 <Icon size={13} />
                 <span>{a.label}</span>

@@ -19,6 +19,7 @@ import {
   parseDashboardNote,
   parseSpan,
   readShared,
+  resolveJenkinsInstance,
   resolveParams,
   resolveWidgetActionUrl,
   serializeDashboard,
@@ -273,5 +274,43 @@ describe('cockpit model', () => {
     expect(plugin.filters).toEqual([{ field: 'mood', op: 'eq', value: 'good' }]);
     const dash = serializeDashboard({ title: 'T', refreshMinutes: 5, vars: {}, columns: 2, widgets: [plugin] });
     expect(parseDashboardNote(dash)?.widgets).toHaveLength(1);
+  });
+
+  it('normalizes action icons and header positions, jenkins job links and instance matching', () => {
+    const w = normalizeWidget({
+      title: 'Jenkins Prod',
+      source: { kind: 'jenkins.builds', params: { instance: 'jk-prod', folder: 'team', job: 'api-deploy' } },
+      fields: ['job', 'number', 'status', 'parameters'],
+      builtInActionsPosition: 'header',
+      actions: [
+        { id: 'logs', label: 'Logs', url: 'https://logs.example.com', icon: 'code', position: 'header' },
+        { id: 'docs', label: 'Docs', url: 'https://docs.example.com', icon: 'invalid-icon', position: 'footer' },
+      ],
+    })!;
+    expect(w.builtInActionsPosition).toBe('header');
+    expect(w.fields).toContain('parameters');
+    expect(w.actions).toEqual([
+      { id: 'logs', label: 'Logs', url: 'https://logs.example.com', icon: 'code', position: 'header' },
+      { id: 'docs', label: 'Docs', url: 'https://docs.example.com' },
+    ]);
+    const round = parseCockpitBlock(cockpitBlockMarkdown(w).slice('```cockpit\n'.length, -'\n```'.length))!;
+    expect(round.builtInActionsPosition).toBe('header');
+    expect(round.actions).toEqual(w.actions);
+
+    const jobActions = builtInWidgetActions(w, {}, { jenkinsUrl: 'https://jenkins.example.com/' });
+    expect(jobActions.map((a) => [a.id, a.url])).toEqual([
+      ['open-jenkins-job', 'https://jenkins.example.com/job/team/job/api-deploy/'],
+      ['open-jenkins', 'https://jenkins.example.com/job/team'],
+    ]);
+
+    const list = [
+      { id: 'jk-1', name: 'Dev Jenkins', url: 'https://ci-dev.example.com' },
+      { id: 'jk-2', name: 'Prod Jenkins', url: 'https://ci-prod.example.com' },
+    ];
+    expect(resolveJenkinsInstance(list, '')?.id).toBe('jk-1');
+    expect(resolveJenkinsInstance(list, 'jk-2')?.id).toBe('jk-2');
+    expect(resolveJenkinsInstance(list, 'prod jenkins')?.id).toBe('jk-2');
+    expect(resolveJenkinsInstance(list, 'ci-prod.example.com')?.id).toBe('jk-2');
+    expect(resolveJenkinsInstance(list, 'missing')).toBeNull();
   });
 });

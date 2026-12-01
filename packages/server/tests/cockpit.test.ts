@@ -139,7 +139,25 @@ const jenkinsUpstream = http.createServer((req, res) => {
         fullName: 'team/api-deploy',
         url: `${jenkinsUrl}/job/team/job/api-deploy/`,
         builds: [
-          { number: 12, result: 'SUCCESS', building: false, timestamp: now - 300_000, duration: 45_000, url: `${jenkinsUrl}/job/team/job/api-deploy/12/`, displayName: '#12 release', actions: [{ causes: [{ userName: 'anna' }] }] },
+          {
+            number: 12,
+            result: 'SUCCESS',
+            building: false,
+            timestamp: now - 300_000,
+            duration: 45_000,
+            url: `${jenkinsUrl}/job/team/job/api-deploy/12/`,
+            displayName: '#12 release',
+            actions: [
+              { causes: [{ userName: 'anna', userId: 'anna' }] },
+              {
+                parameters: [
+                  { name: 'BRANCH', value: 'main' },
+                  { name: 'DRY_RUN', value: true },
+                  { name: 'API_KEY', value: 'secret-value', _class: 'hudson.model.PasswordParameterValue' },
+                ],
+              },
+            ],
+          },
           { number: 11, result: 'FAILURE', building: false, timestamp: now - 600_000, duration: 12_000, url: `${jenkinsUrl}/job/team/job/api-deploy/11/` },
           { number: 10, result: 'UNSTABLE', building: false, timestamp: now - 900_000, duration: 20_000, url: `${jenkinsUrl}/job/team/job/api-deploy/10/` },
         ],
@@ -435,8 +453,9 @@ describe('cockpit queries', () => {
         number: `${jenkinsUrl}/job/team/job/api-deploy/12/`,
         job: `${jenkinsUrl}/job/team/job/api-deploy/`,
         folder: `${jenkinsUrl}/job/team`,
+        triggeredBy: `${jenkinsUrl}/user/anna/`,
       },
-      values: { job: 'team/api-deploy', folder: 'team', triggeredBy: 'anna', duration: 45 },
+      values: { job: 'team/api-deploy', folder: 'team', triggeredBy: 'anna', duration: 45, parameters: ['BRANCH=main', 'DRY_RUN=true', 'API_KEY=***'] },
     });
 
     const all = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'jenkins.builds', params: { perJob: 10, latestOnly: true } } }) });
@@ -445,8 +464,49 @@ describe('cockpit queries', () => {
       ['team/api-deploy', 'success'],
     ]);
 
+    // Second Jenkins instance can be added and queried selectively
+    const jenkins2 = http.createServer((req, res) => {
+      const json = (status: number, body: unknown) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+      if (req.url === '/me/api/json') return json(200, { id: 'ben', fullName: 'Ben Ops' });
+      if (req.url?.startsWith('/api/json')) {
+        return json(200, {
+          jobs: [{ name: 'nightlies', fullName: 'nightlies', url: 'https://other-origin.example/job/nightlies/', builds: [{ number: 3, result: 'SUCCESS', building: false, timestamp: Date.now() - 10_000, duration: 15_000 }] }],
+        });
+      }
+      return json(404, {});
+    });
+    jenkins2.listen(0, '127.0.0.1');
+    await new Promise((r) => jenkins2.once('listening', r));
+    const jenkins2Url = `http://127.0.0.1:${(jenkins2.address() as AddressInfo).port}`;
+    try {
+      const added = await call<CockpitConnections>('PUT', '/connections/jenkins', { name: 'Ops Jenkins', url: jenkins2Url, username: 'ben', token: 'token-ops-2' });
+      expect(added.status).toBe(200);
+      expect(added.data.jenkinsInstances).toHaveLength(2);
+      const opsId = added.data.jenkinsInstances!.find((i) => i.name === 'Ops Jenkins')!.id;
+
+      const opsRes = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'jenkins.builds', params: { instance: opsId } } }) });
+      expect('rows' in opsRes.data && opsRes.data.rows).toHaveLength(1);
+      if ('rows' in opsRes.data) {
+        // Fallback links work even when upstream omits or rewrites build/job URL origin
+        expect(opsRes.data.rows[0].values.job).toBe('nightlies');
+        expect(opsRes.data.rows[0].links?.job).toBe(`${jenkins2Url}/job/nightlies/`);
+        expect(opsRes.data.rows[0].url).toBe(`${jenkins2Url}/job/nightlies/3/`);
+      }
+
+      const byName = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'jenkins.builds', params: { instance: 'ops jenkins' } } }) });
+      expect('rows' in byName.data && byName.data.rows[0].values.job).toBe('nightlies');
+
+      expect((await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'jenkins.builds', params: { instance: 'non-existent' } } }) })).data).toMatchObject({ problem: 'not_connected', provider: 'jenkins' });
+
+      const removedOne = await call<CockpitConnections>('DELETE', `/connections/jenkins/${opsId}`);
+      expect(removedOne.data.jenkinsInstances).toHaveLength(1);
+    } finally {
+      jenkins2.close();
+    }
+
     const del = await call<CockpitConnections>('DELETE', '/connections/jenkins');
     expect(del.data.jenkins).toBeNull();
+    expect(del.data.jenkinsInstances).toBeUndefined();
   });
 
   it('says when a connection is missing and refuses unknown sources', async () => {

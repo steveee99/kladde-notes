@@ -1,9 +1,11 @@
+import crypto from 'node:crypto';
 import net from 'node:net';
 import {
   applyWidget,
   COCKPIT_SOURCES,
   normalizeRemoteHost,
   PLUGIN_SOURCE_RE,
+  resolveJenkinsInstance,
   resolveParams,
   sourceDef,
   trimChar,
@@ -14,6 +16,7 @@ import {
   type CockpitRow,
   type CockpitSourceDef,
   type CockpitWidget,
+  type JenkinsCredentialInfo,
 } from '@kladde/shared';
 import type { RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
@@ -61,6 +64,25 @@ export interface CockpitServiceOptions {
   /** Local dev-only GitLab/Jira simulator */
   simulator?: CockpitSimulator;
 }
+
+const MAX_JENKINS_INSTANCES = 20;
+
+const jenkinsHostLabel = (url: string): string => {
+  try {
+    return new URL(url).host;
+  } catch {
+    return url;
+  }
+};
+
+const toJenkinsInfo = (j: JenkinsConnection & { updatedAt: number }): JenkinsCredentialInfo => ({
+  id: j.id,
+  name: j.name || jenkinsHostLabel(j.url),
+  url: j.url,
+  username: j.username,
+  displayName: j.displayName,
+  updatedAt: j.updatedAt,
+});
 
 const isPrivateHost = (host: string): boolean => (net.isIP(host) && isPrivateAddress(host)) || host === 'localhost' || /\.(localhost|local|internal)$/.test(host);
 
@@ -196,14 +218,15 @@ export class CockpitService {
   connections(userId: string): CockpitConnections {
     const gl = this.store.connection(userId, 'gitlab');
     const jira = this.store.connection(userId, 'jira');
-    const jenkins = this.store.connection(userId, 'jenkins');
+    const jenkinsList = this.store.jenkinsList(userId).map(toJenkinsInfo);
     const host = gl ? this.hosts().find((h) => h.id === gl.instanceId) : undefined;
     const atlassian = this.atlassianInstances();
     const pluginSources = this.sourceDefsFor(userId);
     return {
       gitlab: gl && host ? { instanceId: gl.instanceId, url: host.url, username: gl.username, name: gl.name, updatedAt: gl.updatedAt } : null,
       jira: jira ? { ...(jira.instanceId ? { instanceId: jira.instanceId } : {}), url: jira.url, kind: jira.kind, email: jira.email, accountName: jira.accountName, updatedAt: jira.updatedAt } : null,
-      jenkins: jenkins ? { url: jenkins.url, username: jenkins.username, displayName: jenkins.displayName, updatedAt: jenkins.updatedAt } : null,
+      jenkins: jenkinsList[0] ?? null,
+      ...(jenkinsList.length ? { jenkinsInstances: jenkinsList } : {}),
       ...(this.jenkinsDefaultUrl ? { jenkinsDefaultUrl: this.jenkinsDefaultUrl } : {}),
       instances: this.hosts().map((h) => ({ id: h.id, url: h.url })),
       ...(atlassian.length ? { atlassianInstances: atlassian } : {}),
@@ -256,22 +279,41 @@ export class CockpitService {
     return conn;
   }
 
-  async connectJenkins(userId: string, input: { url?: unknown; username?: unknown; token?: unknown }): Promise<JenkinsConnection> {
+  async connectJenkins(userId: string, input: { id?: unknown; name?: unknown; url?: unknown; username?: unknown; token?: unknown }): Promise<JenkinsConnection> {
+    const rawId = typeof input.id === 'string' && /^[A-Za-z0-9_-]{1,60}$/.test(input.id.trim()) ? input.id.trim() : '';
+    const hasName = input.name !== undefined;
+    const rawName = hasName ? String(input.name ?? '').trim().slice(0, 80) : undefined;
     const rawUrl = String(input.url ?? '').trim() || this.jenkinsDefaultUrl;
     if (!rawUrl) throw new CockpitError('invalid', 'url');
     const allowPrivate = !!this.opts.jenkinsAllowPrivate || this.isDefaultJenkinsUrl(rawUrl);
     const url = normalizeJenkinsUrl(rawUrl, allowPrivate);
     const username = String(input.username ?? '').trim().slice(0, 120);
     if (!username || /[\r\n:]/.test(username)) throw new CockpitError('invalid', 'username');
-    const saved = this.store.connection(userId, 'jenkins');
+    const list = this.store.jenkinsList(userId);
+    const existing = rawId ? list.find((c) => c.id === rawId) : list.find((c) => c.url === url && c.username === username);
+    if (!existing && list.length >= MAX_JENKINS_INSTANCES) throw new CockpitError('invalid', 'limit');
     const typed = typeof input.token === 'string' ? input.token.trim() : '';
-    const token = typed || (saved && saved.url === url && saved.username === username ? saved.token : '');
+    const token = typed || (existing && existing.url === url && existing.username === username ? existing.token : '');
     if (!/^[\x21-\x7e]{6,2000}$/.test(token)) throw new CockpitError('invalid', 'token');
     const who = await new JenkinsClient({ url, username, token }, this.jenkinsTransportFor(url)).myself();
-    const conn: JenkinsConnection = { url, username, token, displayName: who.displayName };
-    this.store.saveConnection(userId, 'jenkins', conn);
+    const id = rawId || existing?.id || crypto.randomUUID().slice(0, 12);
+    const name = hasName ? rawName || undefined : existing?.name;
+    const now = Date.now();
+    const conn: JenkinsConnection = { id, ...(name ? { name } : {}), url, username, token, displayName: who.displayName, updatedAt: now };
+    const nextList = existing ? list.map((c) => (c.id === existing.id ? conn : c)) : [...list, conn];
+    this.store.saveJenkinsList(userId, nextList, now);
     this.forget(userId);
     return conn;
+  }
+
+  disconnectJenkins(userId: string, id?: string): boolean {
+    if (!id) return this.disconnect(userId, 'jenkins');
+    const list = this.store.jenkinsList(userId);
+    const next = list.filter((c) => c.id !== id);
+    if (next.length === list.length) return false;
+    this.store.saveJenkinsList(userId, next);
+    this.forget(userId);
+    return true;
   }
 
   disconnect(userId: string, provider: 'gitlab' | 'jira' | 'jenkins'): boolean {
@@ -318,8 +360,10 @@ export class CockpitService {
       return { rows: await new JiraClient(conn, this.jiraTransportFor(conn.url)).search(jql.slice(0, 2000)), partial: false };
     }
     if (def.provider === 'jenkins') {
-      const conn = this.store.connection(userId, 'jenkins');
-      if (!conn) throw new CockpitError('not_connected');
+      const list = this.store.jenkinsList(userId);
+      if (!list.length) throw new CockpitError('not_connected');
+      const conn = resolveJenkinsInstance(list, params.instance);
+      if (!conn) throw new CockpitError('not_connected', typeof params.instance === 'string' ? params.instance : undefined);
       return { rows: await new JenkinsClient(conn, this.jenkinsTransportFor(conn.url)).builds(params), partial: false };
     }
     const conn = this.store.connection(userId, 'gitlab');

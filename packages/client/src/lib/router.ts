@@ -48,6 +48,17 @@ export function usePath(): string {
   );
 }
 
+/** The current query string (`?…`), updated on `navigate` and `popstate` */
+export function useSearch(): string {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => location.search
+  );
+}
+
 export function match(path: string, pattern: string): Record<string, string> | null {
   const p = pattern.split('/');
   const a = path.split('/');

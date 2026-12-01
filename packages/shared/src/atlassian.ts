@@ -49,6 +49,8 @@ export interface SimulatorCredentialsInfo {
 }
 
 export interface JenkinsCredentialInfo {
+  id: string;
+  name: string;
   url: string;
   username: string;
   displayName: string;
@@ -60,6 +62,7 @@ export interface UserCredentials {
   gitlab: GitlabCredentialInfo | null;
   atlassian: AtlassianCredentialInfo | null;
   jenkins?: JenkinsCredentialInfo | null;
+  jenkinsInstances?: JenkinsCredentialInfo[];
   gitlabInstances: { id: string; url: string }[];
   atlassianInstances: AtlassianInstanceInfo[];
   jenkinsDefaultUrl?: string;

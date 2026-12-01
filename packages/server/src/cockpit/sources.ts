@@ -661,18 +661,41 @@ function jenkinsBuildStatus(building: unknown, result: unknown): string {
   }
 }
 
-function jenkinsTriggeredBy(actions: unknown): string | null {
-  if (!Array.isArray(actions)) return null;
+function jenkinsTrigger(actions: unknown): { user: string | null; userId: string | null } {
+  if (!Array.isArray(actions)) return { user: null, userId: null };
   for (const act of actions) {
     const causes = obj(act)?.causes;
     if (!Array.isArray(causes)) continue;
     for (const c of causes) {
       const co = obj(c);
       const user = text(co?.userName, 100) ?? text(co?.shortDescription, 120);
-      if (user) return user;
+      const userId = text(co?.userId, 100);
+      if (user) return { user, userId };
     }
   }
-  return null;
+  return { user: null, userId: null };
+}
+
+function jenkinsParameters(actions: unknown): string[] {
+  if (!Array.isArray(actions)) return [];
+  const out: string[] = [];
+  for (const act of actions) {
+    const params = obj(act)?.parameters;
+    if (!Array.isArray(params)) continue;
+    for (const p of params) {
+      const po = obj(p);
+      const name = text(po?.name, 80);
+      if (!name) continue;
+      const cls = typeof po?._class === 'string' ? po._class : '';
+      const secret = /password|credential|secret/i.test(cls) || /^(password|secret|token|api_key)$/i.test(name);
+      let val: string | null = null;
+      if (secret) val = '***';
+      else if (typeof po?.value === 'string' || typeof po?.value === 'number' || typeof po?.value === 'boolean') val = text(String(po.value), 120) ?? '';
+      out.push(val !== null ? `${name}=${val}` : name);
+      if (out.length >= 20) return out;
+    }
+  }
+  return out;
 }
 
 function jenkinsChangeSummary(b: Json): string | null {
@@ -751,7 +774,7 @@ export class JenkinsClient {
 
     const perJob = Math.min(30, Math.max(1, Math.round(Number(p.perJob) || 10)));
     const latestOnly = p.latestOnly === true;
-    const buildTree = 'number,result,building,timestamp,duration,url,displayName,actions[causes[userName,shortDescription]],changeSet[items[msg]],changeSets[items[msg]]';
+    const buildTree = 'number,result,building,timestamp,duration,url,displayName,actions[causes[userName,userId,shortDescription],parameters[name,value,_class]],changeSet[items[msg]],changeSets[items[msg]]';
     const jobLeaf = `name,fullName,url,builds[${buildTree}]{0,${perJob}}`;
     const tree = `name,fullName,url,builds[${buildTree}]{0,${perJob}},jobs[${jobLeaf},jobs[${jobLeaf},jobs[${jobLeaf}]]]`;
 
@@ -776,7 +799,8 @@ export class JenkinsClient {
       if (Array.isArray(o.builds) && fullName && !seen.has(fullName)) {
         seen.add(fullName);
         const builds = o.builds.map(obj).filter((b): b is Json => !!b && num(b.number) !== null);
-        if (builds.length) jobsList.push({ fullName, jobUrl: pageUrl(o.url, this.origin), builds });
+        const jobUrl = pageUrl(o.url, this.origin) ?? pageUrl(`${this.base}${jenkinsJobSegments(fullName)}/`, this.origin);
+        if (builds.length) jobsList.push({ fullName, jobUrl, builds });
       }
       if (Array.isArray(o.jobs)) {
         for (const child of o.jobs) walk(child, fullName, depth + 1);
@@ -806,8 +830,9 @@ export class JenkinsClient {
         const durMs = num(b.duration);
         const building = b.building === true;
         const finished = ts !== null ? (!building && durMs !== null ? ts + durMs : ts) : null;
-        const fallbackUrl = j.jobUrl ? `${trimChar(j.jobUrl, '/')}/${bNum}/` : undefined;
+        const fallbackUrl = j.jobUrl ? `${trimChar(j.jobUrl, '/')}/${bNum}/` : `${this.base}${jenkinsJobSegments(j.fullName)}/${bNum}/`;
         const buildUrl = pageUrl(b.url, this.origin) ?? pageUrl(fallbackUrl, this.origin);
+        const trigger = jenkinsTrigger(b.actions);
         rows.push({
           id: `jenkins:${j.fullName}#${bNum}`,
           url: buildUrl,
@@ -816,6 +841,7 @@ export class JenkinsClient {
             ['title', buildUrl],
             ['job', j.jobUrl],
             ['folder', folderUrl],
+            ['triggeredBy', trigger.userId ? pageUrl(`${this.base}/user/${enc(trigger.userId)}/`, this.origin) : undefined],
           ]),
           values: {
             job: j.fullName,
@@ -823,7 +849,8 @@ export class JenkinsClient {
             title: text(b.displayName, 200) ?? `${j.fullName} #${bNum}`,
             status: jenkinsBuildStatus(building, b.result),
             folder: parentFolder,
-            triggeredBy: jenkinsTriggeredBy(b.actions),
+            parameters: jenkinsParameters(b.actions),
+            triggeredBy: trigger.user,
             commit: jenkinsChangeSummary(b),
             duration: durMs !== null && durMs >= 0 ? Math.round(durMs / 1000) : null,
             finished,

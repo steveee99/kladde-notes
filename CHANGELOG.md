@@ -4,6 +4,11 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: Multiple Jenkins instances can now be configured under Settings → Credentials / Cockpit connections and selected per Jenkins widget.
+- New: Jenkins build widgets now include build `parameters` (shown as pills in a column/list) and robust links to jobs, folders, builds and triggering users.
+- New: Cockpit widget actions now allow choosing icon, label text and placement (`footer` or compact icon button in the widget `header` title bar) for both built-in and custom actions.
+- New: Cockpit TV view ("Fernseher-Ansicht" / "TV mode") accessible from the dashboard three-dots menu, fitting the entire dashboard to viewport width and height with no scrollbars, app menu or header.
+
 ## [2.35.0] – 2026-12-01
 
 - New: Default features for new accounts can now be configured on the server/Docker container via `DEFAULT_FEATURES` (e.g. `DEFAULT_FEATURES=cockpit,-para` to enable Cockpit and disable PARA by default).
