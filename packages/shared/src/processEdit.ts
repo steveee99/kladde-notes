@@ -23,7 +23,13 @@ const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
 /** A free stage id: `base`, else `base-2`, `base-3`, … */
 export function freeStageId(m: ProcessModel, base = 'stage'): string {
-  const clean = base.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 50) || 'stage';
+  // Dashes at both ends are cut in a loop: a regex like /-+$/ backtracks on long runs of dashes
+  const dashed = base.slice(0, 200).replace(/[^A-Za-z0-9_-]+/g, '-');
+  let a = 0;
+  let b = dashed.length;
+  while (a < b && dashed[a] === '-') a++;
+  while (b > a && dashed[b - 1] === '-') b--;
+  const clean = dashed.slice(a, b).slice(0, 50) || 'stage';
   const taken = new Set(m.stages.map((s) => s.id));
   if (!taken.has(clean)) return clean;
   for (let i = 2; ; i++) if (!taken.has(`${clean}-${i}`)) return `${clean}-${i}`;

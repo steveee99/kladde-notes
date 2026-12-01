@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addStage, blankStage, changeStageKind, connectStages, disconnectStages, freeStepId, moveStage, normalizeProcess, processProblems, removeStage, renameStage, type ProcessModel } from '../src/index';
+import { addStage, blankStage, freeStageId, changeStageKind, connectStages, disconnectStages, freeStepId, moveStage, normalizeProcess, processProblems, removeStage, renameStage, type ProcessModel } from '../src/index';
 
 const model = (): ProcessModel =>
   normalizeProcess({
@@ -78,6 +78,12 @@ describe('process designer edits', () => {
     expect(st.var).toBe('a');
     expect(st.next[0].to).toBe('b');
     expect(changeStageKind(blankStage('x', 'steps', 'X'), 'end').next).toEqual([]);
+  });
+
+  it('makes stage ids from any text, also long runs of dashes', () => {
+    expect(freeStageId(model(), '--Neue Stufe!--')).toBe('Neue-Stufe');
+    expect(freeStageId(model(), 'a')).toBe('a-2');
+    expect(freeStageId(model(), '-'.repeat(50000))).toBe('stage');
   });
 
   it('finds free step ids across the model and moves stages', () => {
