@@ -28,6 +28,8 @@ function looksLikeSvg(data: Buffer): boolean {
  * the file (only `#fragment` links and `data:image/…` pictures). The file is also served with a sandboxing CSP.
  */
 export function isSafeSvg(data: Buffer): boolean {
+  // A request body may be a string or an array instead of the raw bytes
+  if (typeof data === 'string' || Array.isArray(data) || !Buffer.isBuffer(data)) return false;
   if (data.length > MAX_SVG_BYTES || !looksLikeSvg(data)) return false;
   const text = data.toString('utf8');
   if (/<\s*(script|foreignObject|iframe|embed|object|audio|video|animate|set|handler|listener)\b/i.test(text)) return false;
@@ -82,7 +84,7 @@ export class AvatarStore {
     if (!ALLOWED_AVATAR_MIMES.has(mime) && !svg) {
       throw new Error(opts.allowSvg ? 'Nur PNG-, JPEG-, SVG-, WebP-, GIF- oder AVIF-Bilder sind erlaubt.' : 'Nur PNG-, JPEG-, WebP-, GIF- oder AVIF-Bilder sind erlaubt.');
     }
-    if (!Buffer.isBuffer(data) || data.length === 0) {
+    if (typeof data === 'string' || Array.isArray(data) || !Buffer.isBuffer(data) || data.length === 0) {
       throw new Error('Bilddatei ist leer.');
     }
     if (data.length > (svg ? MAX_SVG_BYTES : MAX_AVATAR_BYTES)) {
