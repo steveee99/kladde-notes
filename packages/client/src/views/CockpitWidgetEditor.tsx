@@ -132,7 +132,7 @@ function StateRow({ state, onChange, onRemove, lang }: { state: CockpitState; on
   );
 }
 
-function ParamField({
+export function ParamField({
   def,
   value,
   onChange,
@@ -205,7 +205,7 @@ function ParamField({
   );
 }
 
-function FilterRow({ kind, filter, onChange, onRemove, lang, tone, onTone, extraSources }: { kind: CockpitSourceKind; filter: CockpitFilter; onChange: (f: CockpitFilter) => void; onRemove: () => void; lang: Lang; tone?: CockpitTone; onTone?: (t: CockpitTone) => void; extraSources?: readonly CockpitSourceDef[] }) {
+export function FilterRow({ kind, filter, onChange, onRemove, lang, tone, onTone, extraSources }: { kind: CockpitSourceKind; filter: CockpitFilter; onChange: (f: CockpitFilter) => void; onRemove: () => void; lang: Lang; tone?: CockpitTone; onTone?: (t: CockpitTone) => void; extraSources?: readonly CockpitSourceDef[] }) {
   const fields = sourceDef(kind, extraSources)?.fields ?? [];
   return (
     <div className="flex flex-wrap items-center gap-1.5" data-cockpit-filter>
@@ -339,6 +339,24 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
     if (value.startsWith('layout.')) changeLayout(value.slice('layout.'.length) as CockpitLayoutKind);
     else changeKind(value as CockpitSourceKind);
   };
+  const setView = (v: CockpitWidget['view']) => {
+    if (!w || !def) return;
+    if (v === 'board') {
+      patch({ view: v, ...(!w.groupBy ? { groupBy: def.fields.find((f) => f.type === 'state')?.key } : {}) });
+    } else if (v === 'heatmap') {
+      const defaultGroup = def.fields.find((f) => f.key === 'job' || f.key === 'name' || f.key === 'project')?.key ?? def.titleField;
+      const nextParams = w.source.params.latestOnly === true ? { ...w.source.params, latestOnly: false } : w.source.params;
+      patch({
+        view: v,
+        groupBy: w.groupBy || defaultGroup,
+        heatmapRuns: w.heatmapRuns ?? COCKPIT_HEATMAP_RUNS.default,
+        limit: Math.max(w.limit, 100),
+        ...(nextParams !== w.source.params ? { source: { ...w.source, params: nextParams } } : {}),
+      });
+    } else {
+      patch({ view: v });
+    }
+  };
   const fieldOptions = useMemo(() => (def ? def.fields.map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
 
   const firstField = def?.fields[0]?.key ?? 'title';
@@ -379,16 +397,16 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
         </div>
         <div className="flex min-h-0 flex-1 flex-col overflow-y-auto lg:flex-row lg:overflow-hidden">
           <form
-            className={`flex min-w-0 flex-1 flex-col gap-3.5 px-5 py-4 lg:grid lg:content-start lg:gap-x-6 lg:overflow-y-auto ${w ? 'lg:grid-cols-2 2xl:grid-cols-3 [&>*:first-child]:lg:row-span-2 [&>*:first-child]:2xl:row-span-1' : 'lg:grid-cols-1'}`}
+            className={`flex min-w-0 flex-1 flex-col gap-3.5 px-5 py-4 lg:grid lg:content-start lg:gap-x-6 lg:overflow-y-auto ${w ? 'lg:grid-cols-2 xl:grid-cols-3 [&>*:first-child]:lg:row-span-2 [&>*:first-child]:xl:row-span-1' : 'lg:grid-cols-1'}`}
             onSubmit={(e) => {
               e.preventDefault();
               save();
             }}
           >
             <div className="flex flex-col gap-3.5">
-              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+              <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-1">
                 <label className="block">
-                  <span className="mb-1 block text-label-m text-muted">{layout && item.kind === 'divider' ? tl(lang, 'cockpit.dividerLabel') : tl(lang, 'cockpit.title')}</span>
+                  <span className="mb-1 block text-label-m text-muted">{layout && item.kind === 'divider' ? tl(lang, 'cockpit.dividerLabel') : tl(lang, 'cockpit.fieldTitle')}</span>
                   <input
                     className="input"
                     value={item.title}
@@ -429,9 +447,9 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
 
               {w && def && def.params.length > 0 && (
                 <Section title={tl(lang, 'cockpit.params')}>
-                  <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-1 xl:grid-cols-2">
+                  <div className="grid gap-2.5 sm:grid-cols-2">
                     {def.params.map((p) => (
-                      <div key={p.key} className={`min-w-0 ${p.type === 'bool' || p.key === 'jql' ? 'sm:col-span-2 lg:col-span-1 xl:col-span-2' : ''}`}>
+                      <div key={p.key} className={`min-w-0 ${p.type === 'bool' || p.key === 'jql' ? 'sm:col-span-2' : ''}`}>
                         <ParamField
                           def={p}
                           value={w.source.params[p.key]}
@@ -451,33 +469,24 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
               <>
                 <div className="flex flex-col gap-3.5">
                   <Section title={tl(lang, 'cockpit.display')}>
-                    <div className="segmented flex-wrap" role="group" aria-label={tl(lang, 'cockpit.display')}>
-                      {COCKPIT_VIEWS.map((v) => (
-                        <button
-                          key={v}
-                          type="button"
-                          aria-pressed={w.view === v}
-                          onClick={() => {
-                            if (v === 'board') {
-                              patch({ view: v, ...(!w.groupBy ? { groupBy: def.fields.find((f) => f.type === 'state')?.key } : {}) });
-                            } else if (v === 'heatmap') {
-                              const defaultGroup = def.fields.find((f) => f.key === 'job' || f.key === 'name' || f.key === 'project')?.key ?? def.titleField;
-                              const nextParams = w.source.params.latestOnly === true ? { ...w.source.params, latestOnly: false } : w.source.params;
-                              patch({
-                                view: v,
-                                groupBy: w.groupBy || defaultGroup,
-                                heatmapRuns: w.heatmapRuns ?? COCKPIT_HEATMAP_RUNS.default,
-                                limit: Math.max(w.limit, 100),
-                                ...(nextParams !== w.source.params ? { source: { ...w.source, params: nextParams } } : {}),
-                              });
-                            } else {
-                              patch({ view: v });
-                            }
-                          }}
-                        >
-                          {tl(lang, VIEW_KEYS[v])}
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-2 gap-2.5">
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.view')}</span>
+                        <Dropdown aria-label={tl(lang, 'cockpit.view')} value={w.view} options={COCKPIT_VIEWS.map((v) => ({ value: v, label: tl(lang, VIEW_KEYS[v]) }))} onChange={(v) => setView(v as CockpitWidget['view'])} />
+                      </label>
+                      {w.view !== 'count' && (
+                        <label className="block min-w-0" data-cockpit-fields>
+                          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fields')}</span>
+                          <Dropdown
+                            aria-label={tl(lang, 'cockpit.fields')}
+                            value=""
+                            values={w.fields}
+                            placeholder={tl(lang, 'cockpit.noFields')}
+                            options={fieldOptions}
+                            onToggle={(key) => patch({ fields: w.fields.includes(key) ? w.fields.filter((x) => x !== key) : [...w.fields, key] })}
+                          />
+                        </label>
+                      )}
                     </div>
                     {(w.view === 'board' || w.view === 'heatmap') && (
                       <div className={w.view === 'heatmap' ? 'grid gap-2.5 sm:grid-cols-2' : ''}>
@@ -500,22 +509,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                         )}
                       </div>
                     )}
-                    {w.view !== 'count' && (
-                      <div>
-                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fields')}</span>
-                        <div className="flex flex-wrap gap-1.5">
-                          {def.fields.map((f) => {
-                            const on = w.fields.includes(f.key);
-                            return (
-                              <button key={f.key} type="button" className="chip" aria-pressed={on} onClick={() => patch({ fields: on ? w.fields.filter((x) => x !== f.key) : [...w.fields, f.key] })}>
-                                {f.label[lang]}
-                              </button>
-                            );
-                          })}
-                        </div>
-                      </div>
-                    )}
-                    <div className={`grid grid-cols-2 gap-2.5 ${columns !== undefined && columns > 1 ? 'sm:grid-cols-4' : 'sm:grid-cols-3'}`}>
+                    <div className="grid grid-cols-2 gap-2.5">
                       <label className="block min-w-0">
                         <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortBy')}</span>
                         <Dropdown aria-label={tl(lang, 'cockpit.sortBy')} value={w.sort?.field ?? ''} options={[{ value: '', label: tl(lang, 'cockpit.sortNone') }, ...fieldOptions]} onChange={(field) => patch({ sort: field ? { field, dir: w.sort?.dir ?? 'desc' } : undefined })} />
@@ -580,7 +574,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                   </Section>
                 </div>
 
-                <div className="flex flex-col gap-3.5 2xl:col-start-3 2xl:row-start-1">
+                <div className="flex flex-col gap-3.5 xl:col-start-3 xl:row-start-1">
                   <Section title={tl(lang, 'cockpit.highlight')}>
                     {w.highlight.map((h, i) => (
                       <FilterRow
@@ -618,7 +612,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                         {tl(lang, 'cockpit.showBuiltInActions')}
                       </span>
                       {!w.hideBuiltInActions && (
-                        <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.actionPosition')}>
+                        <div className="segmented basis-full sm:basis-auto xl:basis-full" role="group" aria-label={tl(lang, 'cockpit.actionPosition')}>
                           {COCKPIT_ACTION_POSITIONS.map((pos) => (
                             <button
                               key={pos}
@@ -735,7 +729,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
             <button type="submit" className="hidden" />
           </form>
 
-          <div className="flex min-w-0 flex-col gap-3 border-t border-line bg-bg px-5 py-4 lg:w-[34%] lg:shrink-0 lg:overflow-y-auto lg:border-l lg:border-t-0 2xl:w-[28%]">
+          <div className="flex min-w-0 flex-col gap-3 border-t border-line bg-bg px-5 py-4 lg:w-[34%] lg:shrink-0 lg:overflow-y-auto lg:border-l lg:border-t-0 xl:w-[25%]">
             {paste !== null && (
               <div className="space-y-2 rounded-lg border border-line2 bg-panel p-3" data-cockpit-from-json>
                 <p className="text-body-s text-muted">{tl(lang, 'cockpit.fromJsonHint')}</p>

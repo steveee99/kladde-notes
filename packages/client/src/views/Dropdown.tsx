@@ -15,7 +15,7 @@ export interface DropdownProps {
   id?: string;
   value: string;
   options: DropdownOption[];
-  onChange: (value: string) => void;
+  onChange?: (value: string) => void;
   variant?: 'field' | 'chip' | 'ghost';
   placeholder?: string;
   leadingIcon?: React.ReactNode;
@@ -25,6 +25,9 @@ export interface DropdownProps {
   title?: string;
   'aria-label'?: string;
   onClick?: (e: React.MouseEvent) => void;
+  /** Multiple selection: the chosen values; a click toggles one through `onToggle` and the menu stays open */
+  values?: string[];
+  onToggle?: (value: string) => void;
 }
 
 interface MenuCoords {
@@ -51,7 +54,11 @@ export function Dropdown({
   title,
   'aria-label': ariaLabel,
   onClick,
+  values,
+  onToggle,
 }: DropdownProps) {
+  const multi = values !== undefined;
+  const isChosen = (v: string) => (multi ? values.includes(v) : v === value);
   const lang = useLang();
   const [open, setOpen] = useState(false);
   const [coords, setCoords] = useState<MenuCoords | null>(null);
@@ -62,7 +69,12 @@ export function Dropdown({
 
   const resolvedPlaceholder = placeholder ?? tl(lang, 'common.selectPlaceholder');
   const selected = options.find((o) => o.value === value);
-  const displayLabel = selected?.label ?? resolvedPlaceholder;
+  const displayLabel = multi
+    ? options
+        .filter((o) => values.includes(o.value))
+        .map((o) => o.label)
+        .join(', ') || resolvedPlaceholder
+    : (selected?.label ?? resolvedPlaceholder);
 
   const updatePosition = () => {
     const el = triggerRef.current;
@@ -168,8 +180,12 @@ export function Dropdown({
 
   const selectOption = (opt: DropdownOption) => {
     if (opt.disabled) return;
+    if (multi) {
+      onToggle?.(opt.value);
+      return;
+    }
     setOpen(false);
-    if (opt.value !== value) onChange(opt.value);
+    if (opt.value !== value) onChange?.(opt.value);
     triggerRef.current?.focus();
   };
 
@@ -265,6 +281,7 @@ export function Dropdown({
             ref={menuRef}
             id={listId}
             role="listbox"
+            aria-multiselectable={multi || undefined}
             data-m3-menu="true"
             aria-label={ariaLabel}
             style={
@@ -284,7 +301,7 @@ export function Dropdown({
             className={`m3-menu z-[100] overflow-y-auto scrollbar-thin ${coords ? 'anim-m3-menu' : 'opacity-0'} ${menuClassName}`}
           >
             {options.map((opt, idx) => {
-              const isSelected = opt.value === value;
+              const isSelected = isChosen(opt.value);
               const isHighlighted = idx === activeIndex;
               return (
                 <li
