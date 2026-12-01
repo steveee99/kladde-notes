@@ -153,6 +153,7 @@ const jenkinsUpstream = http.createServer((req, res) => {
                 parameters: [
                   { name: 'BRANCH', value: 'main' },
                   { name: 'DRY_RUN', value: true },
+                  { name: 'DB_PASSWORD', value: 'plain-string-secret' },
                   { name: 'API_KEY', value: 'secret-value', _class: 'hudson.model.PasswordParameterValue' },
                 ],
               },
@@ -455,7 +456,7 @@ describe('cockpit queries', () => {
         folder: `${jenkinsUrl}/job/team`,
         triggeredBy: `${jenkinsUrl}/user/anna/`,
       },
-      values: { job: 'team/api-deploy', folder: 'team', triggeredBy: 'anna', duration: 45, parameters: ['BRANCH=main', 'DRY_RUN=true', 'API_KEY=***'] },
+      values: { job: 'team/api-deploy', folder: 'team', triggeredBy: 'anna', duration: 45, parameters: ['BRANCH=main', 'DRY_RUN=true', 'DB_PASSWORD=***', 'API_KEY=***'] },
     });
 
     const all = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'jenkins.builds', params: { perJob: 10, latestOnly: true } } }) });
