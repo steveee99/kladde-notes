@@ -6,13 +6,13 @@
 import { toastDeleted } from '../lib/undoDelete';
 import { useCallback, useEffect, useState } from 'react';
 import { GROUP_ROLES, ISSUES_FOLDER, canWriteInGroup, findDatabaseNote, isHiddenPath, splitPath, type GroupDetails, type GroupInfo, type GroupRole } from '@kladde/shared';
-import { Activity as ActivityIcon, ArrowLeft, ChevronRight, CornerLeftUp, Folder, FolderInput, FolderPlus, Kanban, Loader2, Plus, Settings, Star, Trash2, Users, Variables } from '../lib/icons';
+import { Activity as ActivityIcon, ArrowLeft, ChevronRight, CornerLeftUp, Folder, FolderInput, FolderPlus, Kanban, Loader2, Plus, Settings, Star, Trash2, Upload, Users, Variables } from '../lib/icons';
 import { projectAt } from '../data/tickets';
 import { MakeProjectSheet, ProjectView } from './ProjectView';
 import { MenuButton, type MenuAction } from './ContextMenu';
 import { isReadOnly } from '../lib/readOnly';
 import { Switch } from './Switch';
-import { api, ApiError } from '../lib/api';
+import { api, ApiError, deleteGroupLogo, uploadGroupLogo } from '../lib/api';
 import { useVault, vault } from '../data/vault';
 import { activityPath } from './ActivityView';
 import { openDialog } from '../lib/dialogs';
@@ -20,6 +20,7 @@ import { folderDisplayName, t, useLang, type I18nKey } from '../lib/i18n';
 import { navigate } from '../lib/router';
 import { isCoarsePointer } from '../lib/viewport';
 import { Avatar } from './Avatar';
+import { GroupIcon } from './GroupIcon';
 import { Sheet } from './Dialogs';
 import { Dropdown } from './Dropdown';
 import { NoteCollection } from './NoteList';
@@ -69,7 +70,7 @@ export function GroupsView() {
                 className="flex w-full items-center gap-3 px-3.5 py-2.5 text-left text-body-m transition-colors hover:bg-raised"
                 onClick={() => navigate(groupPath(g.id))}
               >
-                <Users size={18} className="shrink-0 text-primary" />
+                <GroupIcon group={g} size={20} className="text-primary" />
                 <span className="min-w-0 flex-1 truncate font-medium">{g.name}</span>
                 <span className="chip shrink-0">{groupRoleLabel(g.role)}</span>
                 <span className="text-xs text-on-surface-variant">{vault.groupNotes(g.id).filter((n) => !isHiddenPath(n.path)).length}</span>
@@ -131,7 +132,7 @@ export function GroupView({ groupId, folder = '' }: { groupId: string; folder?: 
         title={folder ? folder.split('/').pop() : group.name}
         subtitle={
           <span className="flex items-center gap-1.5 truncate">
-            <Users size={14} /> {[group.name, ...folder.split('/').slice(0, -1)].join('/')} · {groupRoleLabel(group.role)}
+            <GroupIcon group={group} size={14} /> {[group.name, ...folder.split('/').slice(0, -1)].join('/')} · {groupRoleLabel(group.role)}
           </span>
         }
         actions={
@@ -326,12 +327,44 @@ export function GroupManageView({ groupId }: { groupId: string }) {
         }
         subtitle={
           <span className="flex items-center gap-1.5 truncate">
-            <Users size={14} /> {details.name} · {groupRoleLabel(details.role)}
+            <GroupIcon group={details} size={14} /> {details.name} · {groupRoleLabel(details.role)}
           </span>
         }
       />
       <PageBody className="max-w-[960px] !mx-0">
       <div className="space-y-5">
+        {owner && (
+          <section className="card p-4 anim-fade-up" data-group-logo-settings>
+            <h2 className="mb-1 text-title-m">{t('groups.logoTitle')}</h2>
+            <p className="mb-3 text-body-m text-muted">{t('groups.logoIntro')}</p>
+            <div className="flex flex-wrap items-center gap-3">
+              <span className="flex h-14 w-14 shrink-0 items-center justify-center rounded-lg border border-line bg-raised text-muted">
+                <GroupIcon group={details} size={40} />
+              </span>
+              <label className={`btn-tonal cursor-pointer ${busy ? 'pointer-events-none opacity-60' : ''}`}>
+                <Upload size={16} /> {details.logoUrl ? t('groups.logoReplace') : t('groups.logoUpload')}
+                <input
+                  type="file"
+                  accept="image/png,image/jpeg,image/svg+xml,image/webp,image/gif,.svg"
+                  className="sr-only"
+                  disabled={busy}
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    e.target.value = '';
+                    if (file) void run(() => uploadGroupLogo(groupId, file));
+                  }}
+                  data-group-logo-input
+                />
+              </label>
+              {details.logoUrl && (
+                <button type="button" className="btn-text" disabled={busy} onClick={() => void run(() => deleteGroupLogo(groupId))} data-group-logo-remove>
+                  <Trash2 size={16} /> {t('groups.logoRemove')}
+                </button>
+              )}
+            </div>
+            <p className="mt-2 text-caption text-faint">{t('groups.logoHint')}</p>
+          </section>
+        )}
         {owner && (
           <section className="card p-4 anim-fade-up">
             <label className="mb-1.5 block text-title-s" htmlFor="group-name">

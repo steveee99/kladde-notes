@@ -6,6 +6,7 @@ export interface CockpitSimulator {
   port: number;
   gitlabUrl: string;
   jiraUrl: string;
+  jenkinsUrl: string;
   credentials: {
     gitlabInstanceId: string;
     gitlabUrl: string;
@@ -14,6 +15,9 @@ export interface CockpitSimulator {
     jiraKind: 'cloud' | 'datacenter';
     jiraEmail: string;
     jiraToken: string;
+    jenkinsUrl: string;
+    jenkinsUser: string;
+    jenkinsToken: string;
   };
   /** HTTP transport only for the simulator's own local Jira endpoint */
   jiraTransport: HttpTransport;
@@ -157,6 +161,78 @@ const ISSUES: SimIssue[] = [
   { key: 'PAY-398', summary: 'Buchungstabelle nach Quartal partitionieren', status: 'Erledigt', category: 'done', type: 'Task', priority: 'Medium', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', labels: ['db'], createdAgoHours: 300, updatedAgoHours: 150 },
 ];
 
+interface SimBuild {
+  number: number;
+  result: 'SUCCESS' | 'FAILURE' | 'UNSTABLE' | 'ABORTED' | null;
+  agoMinutes: number;
+  durationSec: number;
+  user?: string;
+  cause?: string;
+  params?: Record<string, string>;
+  changes?: string[];
+}
+
+interface SimJob {
+  /** Full name with folders, e.g. `team/api/main` */
+  path: string;
+  views: string[];
+  builds: SimBuild[];
+}
+
+/** Folders of the Jenkins simulator (jobs live below them) */
+const JENKINS_FOLDERS = ['team', 'team/api', 'team/web', 'infra'];
+
+const JENKINS_JOBS: SimJob[] = [
+  {
+    path: 'team/api/main',
+    views: ['Release', 'Team'],
+    builds: [
+      { number: 482, result: null, agoMinutes: 3, durationSec: 0, user: 'anna', cause: 'Started by user Anna Berg', params: { BRANCH: 'main', DEPLOY_TOKEN: 'sim-secret' }, changes: ['chore: release v10.101'] },
+      { number: 481, result: 'SUCCESS', agoMinutes: 95, durationSec: 412, cause: 'Started by GitLab push by Ben Weber', params: { BRANCH: 'main' }, changes: ['feat: Rechnungsnummern pro Mandant'] },
+      { number: 480, result: 'FAILURE', agoMinutes: 260, durationSec: 188, cause: 'Started by GitLab push by Anna Berg', params: { BRANCH: 'main' }, changes: ['fix(PAY-412): Rundung korrigiert'] },
+    ],
+  },
+  {
+    path: 'team/api/release-10.101',
+    views: ['Release'],
+    builds: [
+      { number: 14, result: 'UNSTABLE', agoMinutes: 40, durationSec: 655, user: 'ben', cause: 'Started by user Ben Weber', params: { VERSION: '10.101', SKIP_TESTS: 'false' }, changes: ['chore: release branch 10.101'] },
+      { number: 13, result: 'SUCCESS', agoMinutes: 1440, durationSec: 640, user: 'ben', cause: 'Started by user Ben Weber', params: { VERSION: '10.101', SKIP_TESTS: 'false' } },
+    ],
+  },
+  {
+    path: 'team/web/main',
+    views: ['Team'],
+    builds: [
+      { number: 233, result: 'SUCCESS', agoMinutes: 22, durationSec: 241, cause: 'Started by GitLab push by Ben Weber', changes: ['feat: neue Filterleiste'] },
+      { number: 232, result: 'ABORTED', agoMinutes: 300, durationSec: 31, user: 'cara', cause: 'Started by user Cara Lind' },
+    ],
+  },
+  {
+    path: 'team/web/e2e-nightly',
+    views: ['Team', 'Nightly'],
+    builds: [
+      { number: 71, result: 'FAILURE', agoMinutes: 420, durationSec: 1820, cause: 'Started by timer', params: { BROWSER: 'chromium' } },
+      { number: 70, result: 'SUCCESS', agoMinutes: 1860, durationSec: 1754, cause: 'Started by timer', params: { BROWSER: 'chromium' } },
+    ],
+  },
+  {
+    path: 'infra/deploy-staging',
+    views: ['Release'],
+    builds: [
+      { number: 918, result: 'SUCCESS', agoMinutes: 12, durationSec: 96, user: 'cara', cause: 'Started by user Cara Lind', params: { TARGET: 'staging', IMAGE_TAG: '10.101.3', REGISTRY_PASSWORD: 'sim-secret' }, changes: ['ci: cache node_modules'] },
+      { number: 917, result: 'FAILURE', agoMinutes: 140, durationSec: 64, user: 'ben', cause: 'Started by user Ben Weber', params: { TARGET: 'staging', IMAGE_TAG: '10.101.2' } },
+    ],
+  },
+  {
+    path: 'infra/nightly-backup',
+    views: ['Nightly'],
+    builds: [{ number: 365, result: 'SUCCESS', agoMinutes: 380, durationSec: 902, cause: 'Started by timer' }],
+  },
+];
+
+const JENKINS_USERS: Record<string, string> = { anna: 'Anna Berg', ben: 'Ben Weber', cara: 'Cara Lind' };
+
 const sha = (seed: string): string => {
   let h = '';
   for (let i = 0; h.length < 40; i++) {
@@ -216,8 +292,8 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
 }
 
 /**
- * Local in-memory GitLab + Jira simulator for `npm run dev` (never active in production or tests).
- * Serves both the REST APIs (`/gitlab/api/v4`, `/jira/rest/api/{2,3}`) and lightweight HTML views so
+ * Local in-memory GitLab + Jira + Jenkins simulator for `npm run dev` (never active in production or tests).
+ * Serves the REST APIs (`/gitlab/api/v4`, `/jira/rest/api/{2,3}`, Jenkins' `/jenkins/…/api/json`) and lightweight HTML views so
  * widget links, Compare/Create-MR actions, and Process branch/MR steps work end-to-end locally.
  */
 export async function startCockpitSimulator(opts: { port?: number } = {}): Promise<CockpitSimulator> {
@@ -547,6 +623,123 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
     return sendJson(res, 404, {});
   };
 
+  const jenkinsJobPath = (full: string): string => full.split('/').map((s) => `/job/${encodeURIComponent(s)}`).join('');
+
+  const jenkinsAuth = (req: IncomingMessage): string | null => {
+    const auth = String(req.headers.authorization ?? '');
+    if (!auth.startsWith('Basic ')) return null;
+    const decoded = Buffer.from(auth.slice(6), 'base64').toString('utf8');
+    const idx = decoded.indexOf(':');
+    const user = decoded.slice(0, idx);
+    return idx > 0 && decoded.slice(idx + 1).startsWith('sim-') && JENKINS_USERS[user] ? user : null;
+  };
+
+  const jenkinsBuildJson = (job: SimJob, b: SimBuild, base: string, now: number) => ({
+    _class: 'org.jenkinsci.plugins.workflow.job.WorkflowRun',
+    number: b.number,
+    displayName: `#${b.number}`,
+    result: b.result,
+    building: b.result === null,
+    timestamp: now - b.agoMinutes * 60_000,
+    duration: b.result === null ? 0 : b.durationSec * 1000,
+    url: `${base}${jenkinsJobPath(job.path)}/${b.number}/`,
+    actions: [
+      { _class: 'hudson.model.CauseAction', causes: [{ shortDescription: b.cause ?? 'Started', ...(b.user ? { userId: b.user, userName: JENKINS_USERS[b.user] } : {}) }] },
+      ...(b.params
+        ? [{ _class: 'hudson.model.ParametersAction', parameters: Object.entries(b.params).map(([name, value]) => ({ _class: 'hudson.model.StringParameterValue', name, value })) }]
+        : []),
+    ],
+    changeSets: b.changes ? [{ items: b.changes.map((msg) => ({ msg })) }] : [],
+  });
+
+  /** A folder or job node as Jenkins' `api/json` returns it, with nested `jobs` (the client walks the tree) */
+  const jenkinsNode = (full: string, base: string, now: number, view?: string): Record<string, unknown> => {
+    const job = JENKINS_JOBS.find((j) => j.path === full);
+    const name = full.split('/').pop() ?? full;
+    const url = full ? `${base}${jenkinsJobPath(full)}/` : `${base}/`;
+    if (job) {
+      return { _class: 'org.jenkinsci.plugins.workflow.job.WorkflowJob', name, fullName: full, url, builds: job.builds.map((b) => jenkinsBuildJson(job, b, base, now)) };
+    }
+    const prefix = full ? `${full}/` : '';
+    const children = new Set<string>();
+    for (const p of [...JENKINS_FOLDERS, ...JENKINS_JOBS.map((j) => j.path)]) {
+      if (!p.startsWith(prefix) || p === full) continue;
+      const child = prefix + p.slice(prefix.length).split('/')[0];
+      // A view only shows folders that still hold one of its jobs
+      if (view && !JENKINS_JOBS.some((j) => j.views.includes(view) && (j.path === child || j.path.startsWith(`${child}/`)))) continue;
+      children.add(child);
+    }
+    return {
+      _class: full ? 'com.cloudbees.hudson.plugins.folder.Folder' : 'hudson.model.Hudson',
+      ...(full ? { name, fullName: full } : {}),
+      url,
+      jobs: [...children].sort().map((c) => jenkinsNode(c, base, now, view)),
+    };
+  };
+
+  const handleJenkinsApi = (req: IncomingMessage, res: ServerResponse, pathname: string, now: number) => {
+    const user = jenkinsAuth(req);
+    if (!user) return sendJson(res, 401, { message: 'Unauthorized (Simulator erwartet anna/ben/cara mit Token sim-*)' });
+    const jkBase = `${baseOrigin}/jenkins`;
+    const sub = pathname.slice('/jenkins'.length).replace(/\/api\/json$/, '');
+    if (sub === '/me') return sendJson(res, 200, { id: user, fullName: JENKINS_USERS[user] });
+    if (sub === '/whoAmI') return sendJson(res, 200, { name: user, authenticated: true });
+    const viewMatch = /^\/view\/([^/]+)$/.exec(sub);
+    if (viewMatch) {
+      const view = decodeURIComponent(viewMatch[1]);
+      if (!JENKINS_JOBS.some((j) => j.views.includes(view))) return sendJson(res, 404, {});
+      return sendJson(res, 200, { ...jenkinsNode('', jkBase, now, view), name: view });
+    }
+    if (sub === '') return sendJson(res, 200, jenkinsNode('', jkBase, now));
+    const segs = sub.split('/').filter(Boolean);
+    if (segs.length % 2 !== 0 || segs.some((s, i) => i % 2 === 0 && s !== 'job')) return sendJson(res, 404, {});
+    const full = segs.filter((_, i) => i % 2 === 1).map((s) => decodeURIComponent(s)).join('/');
+    if (!JENKINS_FOLDERS.includes(full) && !JENKINS_JOBS.some((j) => j.path === full)) return sendJson(res, 404, {});
+    return sendJson(res, 200, jenkinsNode(full, jkBase, now));
+  };
+
+  const jenkinsHtml = (pathname: string): { status: number; title: string; body: string } => {
+    const jkBase = `${baseOrigin}/jenkins`;
+    const segs = pathname.slice('/jenkins'.length).split('/').filter(Boolean);
+    const jobSegs: string[] = [];
+    let i = 0;
+    while (segs[i] === 'job' && segs[i + 1]) {
+      jobSegs.push(decodeURIComponent(segs[i + 1]));
+      i += 2;
+    }
+    const full = jobSegs.join('/');
+    const job = JENKINS_JOBS.find((j) => j.path === full);
+    const build = job && /^\d+$/.test(segs[i] ?? '') ? job.builds.find((b) => b.number === Number(segs[i])) : undefined;
+    const pill = (b: SimBuild) => `<span class="pill">${escHtml(b.result ?? 'BUILDING')}</span>`;
+    if (job && build) {
+      return {
+        status: 200,
+        title: `${full} #${build.number}`,
+        body: `<h1>${escHtml(full)} <code>#${build.number}</code></h1>
+          <div class="card"><p>${pill(build)} · ${escHtml(build.cause ?? '')}</p>
+          ${build.params ? `<p class="muted">Parameter: ${Object.keys(build.params).map((k) => `<code>${escHtml(k)}</code>`).join(' ')}</p>` : ''}
+          ${build.changes ? `<ul>${build.changes.map((c) => `<li>${escHtml(c)}</li>`).join('')}</ul>` : ''}</div>
+          <p><a href="${escHtml(`${jkBase}${jenkinsJobPath(full)}/`)}">Alle Builds von ${escHtml(full)}</a></p>`,
+      };
+    }
+    if (job) {
+      return {
+        status: 200,
+        title: full,
+        body: `<h1>Job <code>${escHtml(full)}</code></h1>
+          <div class="card"><ul>${job.builds.map((b) => `<li><a href="${escHtml(`${jkBase}${jenkinsJobPath(full)}/${b.number}/`)}">#${b.number}</a> ${pill(b)} <span class="muted">vor ${b.agoMinutes} min</span></li>`).join('')}</ul></div>`,
+      };
+    }
+    const shown = full ? JENKINS_JOBS.filter((j) => j.path.startsWith(`${full}/`)) : JENKINS_JOBS;
+    return {
+      status: full && !JENKINS_FOLDERS.includes(full) ? 404 : 200,
+      title: 'Jenkins Simulator',
+      body: `<h1>Jenkins Simulator</h1>
+        <p class="muted">Benutzer <code>anna</code>, <code>ben</code> oder <code>cara</code> mit einem API-Token, das mit <code>sim-</code> beginnt (z. B. <code>sim-jenkins-token</code>). Views: Release, Team, Nightly.</p>
+        <div class="card"><ul>${shown.map((j) => `<li><a href="${escHtml(`${jkBase}${jenkinsJobPath(j.path)}/`)}"><code>${escHtml(j.path)}</code></a> ${j.builds[0] ? pill(j.builds[0]) : ''}</li>`).join('')}</ul></div>`,
+    };
+  };
+
   const handleHtml = async (req: IncomingMessage, res: ServerResponse, pathname: string, q: URLSearchParams, now: number) => {
     const glBase = `${baseOrigin}/gitlab`;
     const jrBase = `${baseOrigin}/jira`;
@@ -672,6 +865,11 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
       `);
     }
 
+    if (pathname === '/jenkins' || pathname.startsWith('/jenkins/')) {
+      const page = jenkinsHtml(pathname);
+      return sendHtml(res, page.status, page.title, page.body);
+    }
+
     if (pathname.startsWith('/jira/browse/')) {
       const key = decodeURIComponent(pathname.slice('/jira/browse/'.length));
       const issue = ISSUES.find((i) => i.key === key);
@@ -710,6 +908,10 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
       void handleJiraApi(req, res, sub, now).catch(() => sendJson(res, 500, {}));
       return;
     }
+    if (pathname.startsWith('/jenkins/') && pathname.endsWith('/api/json')) {
+      handleJenkinsApi(req, res, pathname, now);
+      return;
+    }
     void handleHtml(req, res, pathname, url.searchParams, now).catch(() => sendHtml(res, 500, 'Fehler', '<p>Interner Fehler</p>'));
   });
 
@@ -740,6 +942,7 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
   baseOrigin = `http://127.0.0.1:${boundPort}`;
   const gitlabUrl = `${baseOrigin}/gitlab`;
   const jiraUrl = `${baseOrigin}/jira`;
+  const jenkinsUrl = `${baseOrigin}/jenkins`;
 
   const jiraTransport: HttpTransport = (req: HttpRequest): Promise<HttpResponse> =>
     new Promise((resolve, reject) => {
@@ -766,6 +969,7 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
     port: boundPort,
     gitlabUrl,
     jiraUrl,
+    jenkinsUrl,
     credentials: {
       gitlabInstanceId: 'dev-simulator',
       gitlabUrl,
@@ -774,6 +978,9 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
       jiraKind: 'cloud',
       jiraEmail: 'anna@example.local',
       jiraToken: 'sim-jira-token',
+      jenkinsUrl,
+      jenkinsUser: 'anna',
+      jenkinsToken: 'sim-jenkins-token',
     },
     jiraTransport,
     close: () => new Promise<void>((resolve) => server.close(() => resolve())),

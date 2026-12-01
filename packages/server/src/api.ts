@@ -649,6 +649,42 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
       }
     });
 
+    // The group's icon or logo (owners): the raw picture as the body, SVG drawings are checked
+    if (opts.avatars) {
+      const avatars = opts.avatars;
+      router.post(
+        '/groups/:id/logo',
+        express.raw({ type: () => true, limit: MAX_AVATAR_BYTES + 1024 }),
+        (req, res) => {
+          try {
+            const mime = String(req.headers['content-type'] ?? '').split(';')[0].trim().toLowerCase();
+            const groupId = String(req.params.id);
+            groups.changeLogo(req.user!.id, groupId, () => {
+              try {
+                avatars.save(groupId, mime, req.body as Buffer, { allowSvg: true });
+              } catch (err) {
+                throw new GroupError((err as Error).message);
+              }
+            });
+            live.notify(groups.memberIds(groupId));
+            res.json(groups.details(req.user!.id, groupId));
+          } catch (err) {
+            groupError(res, err);
+          }
+        }
+      );
+      router.delete('/groups/:id/logo', (req, res) => {
+        try {
+          const groupId = String(req.params.id);
+          groups.changeLogo(req.user!.id, groupId, () => void avatars.remove(groupId));
+          live.notify(groups.memberIds(groupId));
+          res.json(groups.details(req.user!.id, groupId));
+        } catch (err) {
+          groupError(res, err);
+        }
+      });
+    }
+
     // Features the owners switch on for every member (tickets and milestones)
     router.put('/groups/:id/features', (req, res) => {
       try {

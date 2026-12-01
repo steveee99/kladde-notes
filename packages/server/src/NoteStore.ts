@@ -242,10 +242,12 @@ export class NoteStore {
   /** Groups the user is a member of, by name */
   groupsOf(userId: string): GroupInfo[] {
     const rows = this.db
-      .prepare('SELECT users.id, users.username, users.group_features, group_members.role FROM group_members JOIN users ON users.id = group_members.group_id WHERE group_members.user_id = ?')
-      .all(userId) as { id: string; username: string; group_features: string | null; role: GroupRole }[];
+      .prepare(
+        'SELECT users.id, users.username, users.group_features, users.avatar_id, group_members.role FROM group_members JOIN users ON users.id = group_members.group_id WHERE group_members.user_id = ?'
+      )
+      .all(userId) as { id: string; username: string; group_features: string | null; avatar_id: string | null; role: GroupRole }[];
     return rows
-      .map((r) => ({ id: r.id, name: r.username, role: r.role, features: parseGroupFeatures(r.group_features) }))
+      .map((r) => ({ id: r.id, name: r.username, role: r.role, features: parseGroupFeatures(r.group_features), ...(r.avatar_id ? { logoUrl: `/api/avatars/${r.avatar_id}` } : {}) }))
       .sort((a, b) => a.name.localeCompare(b.name, 'de') || a.id.localeCompare(b.id));
   }
 

@@ -8,6 +8,7 @@ import {
   builtInWidgetActions,
   COCKPIT_HEATMAP_RUNS,
   highlightOf,
+  highlightRuleOf,
   resolveJenkinsInstance,
   resolveWidgetActionUrl,
   safeUrl,
@@ -18,6 +19,7 @@ import {
   type CockpitActionIcon,
   type CockpitActionPosition,
   type CockpitFieldType,
+  type CockpitHighlight,
   type CockpitLayoutWidget,
   type CockpitResult,
   type CockpitRow,
@@ -60,23 +62,49 @@ import { compareText, locale, tl, useLang, type Lang } from '../lib/i18n';
 
 const TONE: Record<CockpitTone, string> = {
   amber: 'bg-amber-bg text-amber',
+  orange: 'bg-orange-bg text-orange',
   red: 'bg-red-bg text-red',
+  pink: 'bg-pink-bg text-pink',
+  violet: 'bg-violet-bg text-violet',
+  blue: 'bg-blue-bg text-blue',
+  teal: 'bg-teal-bg text-teal',
   green: 'bg-green-bg text-green',
   accent: 'bg-acc-bg text-acc-hi',
-  violet: 'bg-violet-bg text-violet',
 };
-const ROW_TONE: Record<CockpitTone, string> = {
-  amber: 'shadow-[inset_3px_0_0_rgb(var(--amber))]',
-  red: 'shadow-[inset_3px_0_0_rgb(var(--red))]',
-  green: 'shadow-[inset_3px_0_0_rgb(var(--green))]',
-  accent: 'shadow-[inset_3px_0_0_rgb(var(--acc))]',
-  violet: 'shadow-[inset_3px_0_0_rgb(var(--violet))]',
+/** The token of each tone, for the edge mark and the tint of highlighted rows */
+const TONE_VAR: Record<CockpitTone, string> = {
+  amber: '--amber',
+  orange: '--orange',
+  red: '--red',
+  pink: '--pink',
+  violet: '--violet',
+  blue: '--blue',
+  teal: '--teal',
+  green: '--green',
+  accent: '--acc',
 };
+
+/**
+ * How a highlighted row looks: a mark on its left edge, or with `fill` also a soft background in the color. The tint is
+ * the color at low strength over the surface, so it fits the dark, light and Mocha schemes alike.
+ */
+export function rowHighlightStyle(h: CockpitHighlight | null): CSSProperties | undefined {
+  if (!h) return undefined;
+  const color = h.color ?? `rgb(var(${TONE_VAR[h.tone]}))`;
+  return {
+    boxShadow: `inset 3px 0 0 ${color}`,
+    ...(h.fill ? { backgroundColor: `color-mix(in srgb, ${color} 14%, transparent)` } : {}),
+  };
+}
 
 const HEATMAP_BOX: Record<CockpitStateTone, string> = {
   green: 'bg-green',
   red: 'bg-red',
   amber: 'bg-amber',
+  orange: 'bg-orange',
+  pink: 'bg-pink',
+  blue: 'bg-blue',
+  teal: 'bg-teal',
   accent: 'bg-acc',
   violet: 'bg-violet',
   neutral: 'bg-line2',
@@ -212,9 +240,9 @@ function ListView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
   return (
     <ul className={`divide-y divide-line ${tv ? 'min-h-0 flex-1 overflow-hidden' : ''}`} data-cockpit-rows>
       {rows.map((r) => {
-        const tone = highlightOf(r, w);
+        const hl = highlightRuleOf(r, w);
         return (
-          <li key={r.id} className={`flex items-start gap-3 ${tv ? 'px-2.5 py-1.5' : 'px-3.5 py-2.5'} ${tone ? ROW_TONE[tone] : ''}`} data-tone={tone ?? undefined}>
+          <li key={r.id} className={`flex items-start gap-3 ${tv ? 'px-2.5 py-1.5' : 'px-3.5 py-2.5'}`} style={rowHighlightStyle(hl)} data-tone={hl?.tone} data-fill={hl?.fill ? 'true' : undefined}>
             <div className="min-w-0 flex-1">
               <RowLink row={r} className={`block truncate ${tv ? 'text-body-s' : 'text-body-m'} text-text`}>
                 {String(r.values[titleField] ?? r.id)}
@@ -257,9 +285,9 @@ function TableView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
         </thead>
         <tbody>
           {rows.map((r) => {
-            const tone = highlightOf(r, w);
+            const hl = highlightRuleOf(r, w);
             return (
-              <tr key={r.id} className={`border-t border-line ${tone ? ROW_TONE[tone] : ''}`} data-tone={tone ?? undefined}>
+              <tr key={r.id} className="border-t border-line" style={rowHighlightStyle(hl)} data-tone={hl?.tone} data-fill={hl?.fill ? 'true' : undefined}>
                 {w.fields.map((f) => {
                   const fd = def?.fields.find((x) => x.key === f);
                   const cell = fd ? <FieldValue type={fd.type} value={r.values[f]} lang={lang} /> : <span>{String(r.values[f] ?? '–')}</span>;
@@ -305,9 +333,9 @@ function BoardView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
             <span className="font-mono">{items.length}</span>
           </div>
           {items.map((r) => {
-            const tone = highlightOf(r, w);
+            const hl = highlightRuleOf(r, w);
             return (
-              <div key={r.id} className={`rounded-md border border-line bg-raised ${tv ? 'px-2 py-1.5' : 'px-2.5 py-2'} ${tone ? ROW_TONE[tone] : ''}`}>
+              <div key={r.id} className={`rounded-md border border-line bg-raised ${tv ? 'px-2 py-1.5' : 'px-2.5 py-2'}`} style={rowHighlightStyle(hl)} data-tone={hl?.tone} data-fill={hl?.fill ? 'true' : undefined}>
                 <RowLink row={r} className={`block text-body-s text-text ${tv ? 'truncate' : ''}`}>
                   {String(r.values[titleField] ?? r.id)}
                 </RowLink>
@@ -377,6 +405,8 @@ function HeatmapView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
           (latest.url ? safeUrl(latest.url) : '') ||
           '';
         const tones = runs.map((r): CockpitStateTone => highlightOf(r, w) ?? (stateKey ? stateTone(String(r.values[stateKey] ?? '')) : null) ?? 'neutral');
+        // An own highlight color paints the box itself
+        const ownColors = runs.map((r) => highlightRuleOf(r, w)?.color);
         const okCount = tones.filter((t) => t === 'green').length;
         const latestTime = typeof latest.values[timeKey] === 'number' ? (latest.values[timeKey] as number) : null;
         return (
@@ -410,6 +440,7 @@ function HeatmapView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
             <div className={`${tv ? 'mt-1' : 'mt-1.5'} flex items-center gap-1`} role="list" aria-label={label}>
               {runs.map((r, i) => {
                 const tone = tones[i];
+                const boxStyle = ownColors[i] ? { backgroundColor: ownColors[i] } : undefined;
                 const href = r.url ? safeUrl(r.url) : '';
                 const tip = [
                   String(r.values[titleField] ?? r.id),
@@ -420,9 +451,9 @@ function HeatmapView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                   .join(' · ');
                 const cls = `${tv ? 'h-4' : 'h-5'} min-w-2 flex-1 max-w-4 rounded-[3px] transition-opacity hover:opacity-80 ${HEATMAP_BOX[tone]} ${i === runs.length - 1 ? 'ring-1 ring-inset ring-black/20 dark:ring-white/25' : 'opacity-90'}`;
                 return href ? (
-                  <a key={r.id} role="listitem" href={href} target="_blank" rel="noopener noreferrer" className={cls} title={tip} aria-label={tip} data-heatmap-run={r.id} data-tone={tone} />
+                  <a key={r.id} role="listitem" href={href} target="_blank" rel="noopener noreferrer" className={cls} style={boxStyle} title={tip} aria-label={tip} data-heatmap-run={r.id} data-tone={tone} />
                 ) : (
-                  <span key={r.id} role="listitem" className={cls} title={tip} aria-label={tip} data-heatmap-run={r.id} data-tone={tone} />
+                  <span key={r.id} role="listitem" className={cls} style={boxStyle} title={tip} aria-label={tip} data-heatmap-run={r.id} data-tone={tone} />
                 );
               })}
             </div>
@@ -569,7 +600,8 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
   );
 
   const { headerActions, footerActions } = useMemo(() => {
-    const builtInPos: CockpitActionPosition = w.builtInActionsPosition === 'header' ? 'header' : 'footer';
+    // Header icons by default; the footer only when the widget asks for it
+    const builtInPos: CockpitActionPosition = w.builtInActionsPosition === 'footer' ? 'footer' : 'header';
     const builtIn = builtInWidgetActions(w, vars, {
       gitlabUrl: connections?.gitlab?.url,
       gitlabUser: connections?.gitlab?.username,

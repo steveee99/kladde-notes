@@ -46,6 +46,9 @@ export interface SimulatorCredentialsInfo {
   jiraKind: 'cloud' | 'datacenter';
   jiraEmail: string;
   jiraToken: string;
+  jenkinsUrl: string;
+  jenkinsUser: string;
+  jenkinsToken: string;
 }
 
 export interface JenkinsCredentialInfo {

@@ -3,7 +3,7 @@
  * their groups, each a grid of live widgets (views/CockpitWidget.tsx) that read GitLab and Jira with the user's own
  * connections. Dashboards are hidden notes (data/cockpit.ts); widgets and whole dashboards travel as JSON.
  */
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { COCKPIT_MAX_COLUMNS, defaultDashboard, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, widgetVariables, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
 import {
   createDashboard,
@@ -29,7 +29,7 @@ import { MenuButton, useItemMenu, type MenuAction } from './ContextMenu';
 import { Dropdown } from './Dropdown';
 import { LayoutCard, WidgetCard } from './CockpitWidget';
 import { WidgetEditor } from './CockpitWidgetEditor';
-import { CockpitConnectionsView } from './CockpitConnections';
+import { AppLogo } from './AppLogo';
 
 const fail = (err: unknown) => showToast((err as Error).message, 'danger');
 
@@ -38,7 +38,6 @@ type Dialog =
   | { kind: 'paste' }
   | { kind: 'rename' }
   | { kind: 'vars'; focus?: string }
-  | { kind: 'connections' }
   | { kind: 'new' };
 
 /*
@@ -391,8 +390,6 @@ export function CockpitView({ id }: { id?: string }) {
   const { connections } = useConnections();
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [showTvExit, setShowTvExit] = useState(false);
-  const tvHideTimer = useRef<number | null>(null);
   const search = useSearch();
   const enabled = vault.features().cockpit.enabled;
 
@@ -416,22 +413,13 @@ export function CockpitView({ id }: { id?: string }) {
         exitTv();
       }
     };
-    const reveal = () => {
-      setShowTvExit(true);
-      if (tvHideTimer.current) window.clearTimeout(tvHideTimer.current);
-      tvHideTimer.current = window.setTimeout(() => setShowTvExit(false), 2500);
-    };
     window.addEventListener('keydown', onKey);
-    window.addEventListener('pointermove', reveal);
-    window.addEventListener('touchstart', reveal);
-    return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('pointermove', reveal);
-      window.removeEventListener('touchstart', reveal);
-      if (tvHideTimer.current) window.clearTimeout(tvHideTimer.current);
-    };
+    return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [tv, dialog, current?.noteId]);
+
+  /** The connections live in the settings: a link there instead of a long sheet to scroll through */
+  const openConnections = () => navigate('/settings/credentials');
 
   const save = (next: CockpitDashboard) => current && void saveDashboard(current.noteId, next).catch(fail);
   const create = async (next: CockpitDashboard, group?: string) => {
@@ -481,7 +469,7 @@ export function CockpitView({ id }: { id?: string }) {
             : []),
         ]
       : []),
-    { icon: KeyRound, label: tl(lang, 'cockpit.connections'), onSelect: () => setDialog({ kind: 'connections' }) },
+    { icon: KeyRound, label: tl(lang, 'cockpit.connections'), onSelect: openConnections },
     ...(d && canEdit
       ? [
           {
@@ -502,17 +490,15 @@ export function CockpitView({ id }: { id?: string }) {
   return (
     <>
       {tv && d && current ? (
-        <div className="relative flex h-full w-full flex-col overflow-hidden bg-bg p-2.5" data-cockpit-tv>
-          <button
-            type="button"
-            onClick={exitTv}
-            title={tl(lang, 'cockpit.tvExit')}
-            aria-label={tl(lang, 'cockpit.tvExit')}
-            data-cockpit-tv-exit
-            className={`btn-tonal fixed right-3 top-3 z-50 !h-8 !px-2.5 shadow-elevation-2 transition-opacity duration-200 focus-visible:opacity-100 focus-visible:pointer-events-auto ${showTvExit ? 'opacity-95' : 'pointer-events-none opacity-0 hover:opacity-100'}`}
-          >
-            <CloseFullscreen size={15} />
-          </button>
+        <div className="flex h-full w-full flex-col overflow-hidden bg-bg" data-cockpit-tv>
+          <header className="flex h-10 shrink-0 items-center gap-2.5 border-b border-line bg-bar px-3" data-cockpit-tv-bar>
+            <AppLogo size={20} />
+            <h1 className="min-w-0 flex-1 truncate font-display text-title-s text-strong">{d.title}</h1>
+            <button type="button" className="btn-icon h-8 w-8" onClick={exitTv} title={tl(lang, 'cockpit.tvExit')} aria-label={tl(lang, 'cockpit.tvExit')} data-cockpit-tv-exit>
+              <CloseFullscreen size={18} />
+            </button>
+          </header>
+          <div className="flex min-h-0 flex-1 flex-col p-2.5">
           {d.widgets.length === 0 ? (
             <p className="card m-auto p-6 text-body-m text-muted">{tl(lang, 'cockpit.noWidgets')}</p>
           ) : (
@@ -537,13 +523,14 @@ export function CockpitView({ id }: { id?: string }) {
                     refreshMinutes={d.refreshMinutes}
                     tv
                     style={style}
-                    onConnect={() => setDialog({ kind: 'connections' })}
+                    onConnect={openConnections}
                     onSetVar={(name) => (canEdit ? setDialog({ kind: 'vars', focus: name }) : undefined)}
                   />
                 );
               })}
             </div>
           )}
+          </div>
         </div>
       ) : (
         <>
@@ -586,7 +573,7 @@ export function CockpitView({ id }: { id?: string }) {
               <div className="card flex flex-wrap items-center gap-3 p-4" data-cockpit-connect-hint>
                 <KeyRound size={20} className="text-acc" />
                 <p className="min-w-0 flex-1 text-body-m text-body">{tl(lang, 'cockpit.connectHint')}</p>
-                <button type="button" className="btn-tonal" onClick={() => setDialog({ kind: 'connections' })}>
+                <button type="button" className="btn-tonal" onClick={openConnections}>
                   {tl(lang, 'cockpit.connections')}
                 </button>
               </div>
@@ -617,7 +604,7 @@ export function CockpitView({ id }: { id?: string }) {
                     canEdit={canEdit}
                     onEdit={() => setDialog({ kind: 'widget', widget: w })}
                     onChange={(widgets) => save({ ...d, widgets })}
-                    onConnect={() => setDialog({ kind: 'connections' })}
+                    onConnect={openConnections}
                     onSetVar={(name) => (canEdit ? setDialog({ kind: 'vars', focus: name }) : undefined)}
                   />
                 ))}
@@ -676,13 +663,6 @@ export function CockpitView({ id }: { id?: string }) {
         />
       )}
       {dialog?.kind === 'new' && <NewDashboardSheet onClose={() => setDialog(null)} onCreate={(next, group) => void create(next, group)} />}
-      {dialog?.kind === 'connections' && (
-        <Sheet title={tl(lang, 'cockpit.connections')} onClose={() => setDialog(null)}>
-          <div className="pb-4">
-            <CockpitConnectionsView />
-          </div>
-        </Sheet>
-      )}
     </>
   );
 }

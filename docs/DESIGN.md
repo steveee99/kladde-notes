@@ -128,6 +128,10 @@ dark background ("pill"); pairs are always used together.
 | `--violet` / `--violet-bg`  | `#C3A6FF`  | `#2A2140`  | 7.4 : 1  | Planned dates, recurring tasks              |
 | `--ok` / `--ok-bg`          | `#7FC79A`  | `#16301F`  | 7.1 : 1  | Done, synced, saved                         |
 
+Marks without a fixed meaning: `--blue`, `--orange`, `--teal` and `--pink` (each with `-bg`, in every scheme) are only
+offered where the user picks a color themselves, such as the highlight rules and count states of cockpit widgets. A
+highlight may also tint the whole row: the color at 14 % over the surface, so it fits every scheme.
+
 Rules:
 
 - The accent appears **at most once or twice per area**: the active rail entry, one primary button, the selected tab.
@@ -234,7 +238,7 @@ filled icons.
   opens a note in the side pane. 640px, `--bar`, 10px radius, the only element with a large shadow.
 - **Inspector:** the note's side panel (outline, tasks, links, comments), as before.
 - **Status bar (24px, mono 11px):** the sync state with a colored dot (green synced, amber syncing or pending, red
-  error; a click syncs), `seq` (the last sync position), the number of own notes, who else is working and where
+  error; a click syncs; in sync only the dot shows, the word stays in the tooltip and for screen readers), `seq` (the last sync position), the number of own notes, who else is working and where
   (a click opens the note) and the version.
 - **Capture:** on the desktop the pencil in the top bar and, on Home, the page's filled button ("Capture ⇧⌘E");
   on phones a 56px square button with only the pencil, bottom right above the navigation bar.

@@ -88,7 +88,12 @@ export class GroupStore {
   /** The group with its members and what deleting it would remove (members only) */
   details(userId: string, groupId: string): GroupDetails {
     const role = this.requireRole(groupId, userId, false);
-    const group = this.db.prepare('SELECT username, created_at, group_features FROM users WHERE id = ? AND is_group = 1').get(groupId) as { username: string; created_at: number; group_features: string | null };
+    const group = this.db.prepare('SELECT username, created_at, group_features, avatar_id FROM users WHERE id = ? AND is_group = 1').get(groupId) as {
+      username: string;
+      created_at: number;
+      group_features: string | null;
+      avatar_id: string | null;
+    };
     const members = this.db
       .prepare(
         `SELECT users.username, users.avatar_id, group_members.role FROM group_members JOIN users ON users.id = group_members.user_id
@@ -102,6 +107,7 @@ export class GroupStore {
       name: group.username,
       role,
       features: parseGroupFeatures(group.group_features),
+      ...(group.avatar_id ? { logoUrl: `/api/avatars/${group.avatar_id}` } : {}),
       createdAt: group.created_at,
       members: members
         .map((m): GroupMember => ({ username: m.username, ...(m.avatar_id ? { avatarUrl: `/api/avatars/${m.avatar_id}` } : {}), role: m.role }))
@@ -109,6 +115,18 @@ export class GroupStore {
       notes: count('SELECT COUNT(*) AS n FROM notes WHERE owner_id = ? AND deleted = 0'),
       attachments: count('SELECT COUNT(*) AS n FROM files WHERE owner_id = ?'),
     };
+  }
+
+  /**
+   * Changes the group's logo (owners): `change` stores or removes the picture of the group's row; members pull again
+   * to see it next to the group's name
+   */
+  changeLogo(userId: string, groupId: string, change: () => void): void {
+    this.requireRole(groupId, userId, true);
+    transaction(this.db, () => {
+      change();
+      this.db.prepare('UPDATE group_members SET seq = ? WHERE group_id = ?').run(this.nextSeq(), groupId);
+    });
   }
 
   /** Renames the group (owners); members pull the notes again to see the new name */

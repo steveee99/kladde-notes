@@ -1,4 +1,4 @@
-import type { AttachmentInfo, DeleteFilesResponse, Me, TrashList } from '@kladde/shared';
+import type { AttachmentInfo, DeleteFilesResponse, GroupDetails, Me, TrashList } from '@kladde/shared';
 import { t } from './i18n';
 
 export class ApiError extends Error {
@@ -33,7 +33,8 @@ export async function uploadFile(file: File): Promise<{ url: string; name: strin
   });
 }
 
-async function prepareAvatarPayload(file: File): Promise<{ body: Blob; type: string }> {
+/** Profile pictures are cut to a square (`cover`); group logos keep their shape (`contain`) */
+async function prepareAvatarPayload(file: File, fit: 'cover' | 'contain' = 'cover'): Promise<{ body: Blob; type: string }> {
   // Keep animated GIFs as-is and small files untouched unless canvas scaling helps oversized images
   if (file.type === 'image/gif' || typeof document === 'undefined') {
     return { body: file, type: file.type || 'image/png' };
@@ -53,13 +54,20 @@ async function prepareAvatarPayload(file: File): Promise<{ body: Blob; type: str
         return { body: file, type: file.type || 'image/png' };
       }
       const canvas = document.createElement('canvas');
-      canvas.width = size;
-      canvas.height = size;
       const ctx = canvas.getContext('2d');
       if (!ctx) return { body: file, type: file.type || 'image/png' };
-      const sx = Math.floor((img.naturalWidth - minSide) / 2);
-      const sy = Math.floor((img.naturalHeight - minSide) / 2);
-      ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+      if (fit === 'contain') {
+        const scale = Math.min(1, 512 / Math.max(img.naturalWidth, img.naturalHeight));
+        canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
+        canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      } else {
+        canvas.width = size;
+        canvas.height = size;
+        const sx = Math.floor((img.naturalWidth - minSide) / 2);
+        const sy = Math.floor((img.naturalHeight - minSide) / 2);
+        ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+      }
       const outMime = file.type === 'image/jpeg' ? 'image/jpeg' : 'image/png';
       const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, outMime, 0.9));
       if (blob && blob.size > 0 && blob.size <= 5 * 1024 * 1024) {
@@ -89,6 +97,18 @@ export async function uploadAvatar(file: File): Promise<Me> {
 /** Sets the account's display name; null or empty removes it */
 export function setDisplayName(displayName: string | null): Promise<Me> {
   return api<Me>('/me/display-name', { method: 'PUT', json: { displayName } });
+}
+
+/** A group's icon or logo (owners): SVG drawings go up as they are (the server checks them), pictures shrink to 512px */
+export async function uploadGroupLogo(groupId: string, file: File): Promise<GroupDetails> {
+  const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name);
+  const payload = isSvg ? { body: file, type: 'image/svg+xml' } : await prepareAvatarPayload(file, 'contain');
+  if (payload.body.size > (isSvg ? 512 * 1024 : 5 * 1024 * 1024)) throw new ApiError(t(isSvg ? 'groups.logoSvgTooLarge' : 'groups.logoTooLarge'), 400);
+  return api<GroupDetails>(`/groups/${encodeURIComponent(groupId)}/logo`, { method: 'POST', body: payload.body, headers: { 'Content-Type': payload.type } });
+}
+
+export function deleteGroupLogo(groupId: string): Promise<GroupDetails> {
+  return api<GroupDetails>(`/groups/${encodeURIComponent(groupId)}/logo`, { method: 'DELETE' });
 }
 
 export function deleteAvatar(): Promise<Me> {

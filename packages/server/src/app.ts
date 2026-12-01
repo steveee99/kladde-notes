@@ -98,7 +98,7 @@ export interface KladdeAppOptions {
   jiraTransport?: HttpTransport;
   /** Requests to Jenkins (development cockpit); tests answer them without a network */
   jenkinsTransport?: HttpTransport;
-  /** Local dev-only GitLab/Jira simulator */
+  /** Local dev-only GitLab/Jira/Jenkins simulator */
   cockpitSimulator?: CockpitSimulator;
   onRegistered?: (user: UserRecord, inviteNote: string) => void;
   /** Backups in the admin area (#65): where they go and how many daily ones `BACKUP_KEEP` keeps; missing = no backups */
@@ -500,7 +500,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   }
 
   app.use('/api', (req, res, next) =>
-    req.path === '/sync' || req.path === '/files' || req.path === '/me/avatar' ? next() : express.json({ limit: '256kb' })(req, res, next)
+    req.path === '/sync' || req.path === '/files' || req.path === '/me/avatar' || /^\/groups\/[^/]+\/logo$/.test(req.path) ? next() : express.json({ limit: '256kb' })(req, res, next)
   );
   app.use('/api/mcp', mcp.accountRouter);
   // Account export as ZIP (#93): built in the background, the settings poll until it is ready

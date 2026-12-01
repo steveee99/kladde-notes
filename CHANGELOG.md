@@ -4,6 +4,16 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: The local dev simulator (`npm run dev`) also simulates Jenkins (folders, jobs, views, running and finished builds with parameters); "Connect Jenkins simulator" and "Connect all" sit next to the GitLab and Jira buttons.
+- Changed: "Connections" in the cockpit (menu, hint and widgets without a connection) opens Settings → Credentials instead of a long sheet to scroll through.
+- New: Groups can get an icon or logo (PNG, JPEG, SVG, WebP or GIF) under the group's settings; it shows in the sidebar, the group list and on group notes. SVGs are checked for scripts and external references and served sandboxed.
+- New: Templates can create their notes in a group: the template's folder picker and the new note dialog list the folders of the groups you may write in next to your own.
+- Changed: On large screens (from 2200px width, e.g. 1440p/2K at 100 % scaling) text, spacing and the editor are shown a little larger (12.5 %, 25 % from 3000px).
+- Changed: The built-in actions of cockpit widgets (Open in GitLab, Compare, …) sit as icons in the widget's title bar by default; the footer remains a choice per widget.
+- Changed: The cockpit's TV mode shows a slim title bar with the Kladde mark, the dashboard's name and the exit button instead of a floating button over the widgets.
+- Changed: The status bar shows only the colored dot while everything is synced, without the word "Synced".
+- Changed: The widget editor has two columns of settings (query, filters, actions and notifications; display and highlights below each other) next to a wider preview.
+- New: Widget highlights offer more colors (orange, blue, teal, pink besides amber, red, violet, green and the accent), an own color (picker or `#rrggbb`) and "Whole row", which tints the row's background softly instead of only marking its edge.
 - New: Multiple Jenkins instances can now be configured under Settings → Credentials / Cockpit connections and selected per Jenkins widget.
 - New: Jenkins build widgets now include build `parameters` (shown as pills in a column/list) and robust links to jobs, folders, builds and triggering users.
 - New: Cockpit widget actions now allow choosing icon, label text and placement (`footer` or compact icon button in the widget `header` title bar) for both built-in and custom actions.

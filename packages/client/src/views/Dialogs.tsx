@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChefHat, ClipboardPaste, Draw, FileText, FileType2, Globe, Lightbulb, Loader2, RemoteDoc, X } from '../lib/icons';
-import { INBOX_FOLDER, Recipe, recipeNoteTitle, recipeToMarkdown, SharedFolder, Template, ZETTEL_TYPES, ZettelType } from '@kladde/shared';
+import { INBOX_FOLDER, noteLocationValue, parseNoteLocation, Recipe, recipeNoteTitle, recipeToMarkdown, SharedFolder, Template, ZETTEL_TYPES, ZettelType } from '@kladde/shared';
 import { api } from '../lib/api';
 import { vault } from '../data/vault';
 import { closeDialog, openDialog, useDialog } from '../lib/dialogs';
@@ -51,12 +51,12 @@ export function Sheet({ title, onClose, children }: { title: string; onClose: ()
   );
 }
 
-function NewNoteDialog({ folder, type, shared, group }: { folder?: string; type?: NewNoteKind; shared?: SharedFolder; group?: string }) {
+function NewNoteDialog({ folder, type, shared, group: startGroup }: { folder?: string; type?: NewNoteKind; shared?: SharedFolder; group?: string }) {
   const lang = useLang();
   const templates: Template[] = vault.templates();
   const features = vault.features();
-  // A group (#58): the note belongs to the group and lands in one of its folders
-  const inGroup = group ? vault.group(group) : undefined;
+  /** A group (#58) the note belongs to (it lands in one of the group's folders); the picker below may switch it */
+  const [group, setGroup] = useState(startGroup);
   // PDFs are uploaded into the own space, so a shared folder or a group offers notes and drawings only
   const [kind, setKind] = useState<NewNoteKind>((shared || group) && type === 'pdf' ? 'note' : (type ?? 'note'));
   const [template, setTemplate] = useState<Template | null>(null);
@@ -67,11 +67,23 @@ function NewNoteDialog({ folder, type, shared, group }: { folder?: string; type?
   const [target, setTarget] = useState(shared?.folder ?? folder ?? (group ? '' : INBOX_FOLDER));
   const [busy, setBusy] = useState(false);
   const pdfInput = useRef<HTMLInputElement>(null);
-  const folders = group ? vault.groupFolders(group) : vault.folders();
+  /** Groups the user may create notes in */
+  const writableGroups = vault.groups.filter((g) => g.role === 'owner' || g.role === 'editor');
+  const locations = [
+    ...[...new Set([...(group ? [] : [target]), ...vault.folders(), ''])].map((f) => ({ value: noteLocationValue({ folder: f }), label: folderDisplayName(f, lang) })),
+    ...writableGroups.flatMap((g) =>
+      [...new Set(['', ...(group === g.id ? [target] : []), ...vault.groupFolders(g.id)])].map((f) => ({ value: noteLocationValue({ group: g.id, folder: f }), label: `${g.name}${f ? ` / ${f}` : ''}` }))
+    ),
+  ];
+  const moveTo = (loc: { group?: string; folder: string }) => {
+    setGroup(loc.group);
+    setTarget(loc.folder);
+    if (loc.group && kind === 'pdf') setKind('note');
+  };
   const choose = (t: Template | null) => {
     setTemplate(t);
-    // A template brings its home folder, unless the user started from a specific folder
-    if (!folder && !shared && !group && t) setTarget(t.folder);
+    // A template brings its home folder (own or in a group), unless the user started from a specific folder
+    if (!folder && !shared && !startGroup && t) moveTo(t.group && writableGroups.some((g) => g.id === t.group) ? { group: t.group, folder: t.folder } : { folder: t.folder });
   };
   const create = async () => {
     if (busy) return;
@@ -161,14 +173,11 @@ function NewNoteDialog({ folder, type, shared, group }: { folder?: string; type?
           </span>
         ) : (
           <Dropdown
-            value={target}
-            onChange={setTarget}
+            value={noteLocationValue({ group, folder: target })}
+            onChange={(v) => moveTo(parseNoteLocation(v))}
             aria-label={tl(lang, 'dialogs.newNoteFolder')}
             className="flex-1"
-            options={[...new Set([target, ...folders, ''])].map((f) => ({
-              value: f,
-              label: inGroup ? `${inGroup.name}${f ? ` / ${f}` : ''}` : folderDisplayName(f, lang),
-            }))}
+            options={locations}
           />
         )}
       </div>
