@@ -240,7 +240,6 @@ export function ProcessGraph({ model, node, vars, selected, onSelect, from }: Pr
               role="button"
               tabIndex={0}
               aria-pressed={selected === st.id}
-              aria-label={st.title}
               className={`cursor-pointer ${skipped.has(st.id) ? 'opacity-50' : ''}`}
               onClick={() => onSelect(st.id)}
               onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && (e.preventDefault(), onSelect(st.id))}
