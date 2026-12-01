@@ -6,6 +6,8 @@ import { tl, useLang } from '../lib/i18n';
 export interface DropdownOption {
   value: string;
   label: string;
+  /** A second, quieter line in the menu (e.g. what a source does) */
+  description?: string;
   disabled?: boolean;
 }
 
@@ -301,8 +303,16 @@ export function Dropdown({
                     selectOption(opt);
                   }}
                   className="m3-menu-item"
+                  data-value={opt.value}
                 >
-                  <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                  {opt.description ? (
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate">{opt.label}</span>
+                      <span className="block truncate text-caption text-muted">{opt.description}</span>
+                    </span>
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                  )}
                   {isSelected && <Check size={16} className="shrink-0" />}
                 </li>
               );
