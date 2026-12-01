@@ -38,6 +38,7 @@ test('the examples arrive with the cockpit, a bug fix runs through a decision an
   await start.locator('[data-process-target]').fill('release/2.31');
   const slug = title.toLowerCase().replace(/ /g, '-');
   await expect(start.locator('[data-process-branch]')).toHaveValue(`bugfix/SHOP-9-${slug}`);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForTimeout(300);
   expect(await axe(page)).toEqual([]);
   if (shots) await page.screenshot({ path: `${shots}/start.png` });
@@ -138,6 +139,7 @@ test('a stage script is written in the script editor with highlighting, suggesti
   if (shots) await page.screenshot({ path: `${shots}/script-editor.png` });
   for (let i = 0; i < 5; i++) await page.keyboard.press('Backspace');
   await expect(page.locator('[data-script-errors="0"]')).toBeVisible();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
   expect(await axe(page)).toEqual([]);
 
   await page.locator('[data-script-save]').click();

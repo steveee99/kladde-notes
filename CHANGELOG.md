@@ -8,6 +8,11 @@ All user-visible changes to Kladde.
 - New: Central credentials page under Settings → Credentials for GitLab and Atlassian. Atlassian credentials are shared between Jira in the Cockpit and Confluence export (with an optional separate Confluence token for Data Center).
 - New: Admins can configure Atlassian servers (Cloud or Data Center, via Settings → Administration → Atlassian or `ATLASSIAN_*` environment variables) so users can select a server from a list instead of typing server URLs.
 - New: GitLab sign-in and account linking now adopt the GitLab profile picture automatically when the account does not have one yet (never overwriting an existing picture).
+- New: Jenkins data source (`jenkins.builds`) in Cockpit, configured centrally under Settings → Credentials (with optional `JENKINS_URL` default and `JENKINS_ALLOW_PRIVATE`).
+- Changed: GitLab CI jobs source (`gitlab.jobs`) now fetches all job statuses instead of only failures; existing widgets migrate automatically to an explicit `status = failed` filter.
+- New: Vertical uptime-style Heatmap view (`heatmap`) for Cockpit widgets showing the last N runs as colored status bars per job/item.
+- New: Plugins can contribute custom Cockpit data sources (`cockpitSources` in `@kladde/plugin-api/server`, Plugin API 1.5.0).
+- Improved: Cockpit tables, lists and boards now link secondary fields directly (e.g. projects in Merge Requests & CI Jobs, Jira ticket keys, pipelines, Jenkins jobs and folders).
 
 ## [2.34.0] – 2026-11-30
 

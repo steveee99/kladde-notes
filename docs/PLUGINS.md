@@ -307,6 +307,31 @@ ctx.notify(userId, {
 
 The notification appears in the bell and on `/notifications` with the plugin's icon and name and, where the user turned on push, on their devices (quiet hours and "show texts" apply). It is stored encrypted like Kladde's own. `notify` returns `false` and sends nothing when the user has the plugin off, does not exist, is blocked, or cannot open the given note; a click only ever leads into the plugin's pages or to a note.
 
+### Cockpit data sources
+
+Since plugin API **1.5** (`"@kladde/plugin-api": "^1.5.0"`). `cockpitSources` on `defineServerPlugin` contributes live data sources to Kladde's development cockpit (dashboards and ```` ```cockpit ```` note blocks) for users who enabled the plugin. They appear automatically in the widget editor as `plugin:<id>:<name>`.
+
+```ts
+cockpitSources: [
+  {
+    name: 'entries',
+    label: { de: 'Logbuch · Einträge', en: 'Logbook · entries' },
+    description: { de: 'Deine Einträge im Cockpit', en: 'Your entries in Cockpit' },
+    params: [{ key: 'limit', label: { de: 'Einträge', en: 'Entries' }, type: 'number', default: 20, min: 1, max: 100 }],
+    fields: [
+      { key: 'text', label: { de: 'Eintrag', en: 'Entry' }, type: 'text' },
+      { key: 'mood', label: { de: 'Stimmung', en: 'Mood' }, type: 'state' },
+      { key: 'at', label: { de: 'Zeitpunkt', en: 'Time' }, type: 'date' },
+    ],
+    defaultFields: ['text', 'mood', 'at'],
+    titleField: 'text',
+    fetch(params, call, ctx) {
+      return rows.map((r) => ({ id: r.id, url: 'https://…', links: { text: 'https://…' }, values: { text: r.text, mood: r.mood, at: r.at } }));
+    },
+  },
+],
+```
+
 ## Tables
 
 Since plugin API **1.2** (`"@kladde/plugin-api": "^1.2.0"`). `host.ui.Table` is the table of notes: the same look, sorting by a click on a header (numbers and dates by value), the filter field and the row count. It works on pages, in settings and in blocks. Whether it can be edited is up to the plugin:

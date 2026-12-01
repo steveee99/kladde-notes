@@ -95,6 +95,8 @@ export interface KladdeAppOptions {
   confluenceTransport?: HttpTransport;
   /** Requests to Jira (development cockpit); tests answer them without a network */
   jiraTransport?: HttpTransport;
+  /** Requests to Jenkins (development cockpit); tests answer them without a network */
+  jenkinsTransport?: HttpTransport;
   /** Local dev-only GitLab/Jira simulator */
   cockpitSimulator?: CockpitSimulator;
   onRegistered?: (user: UserRecord, inviteNote: string) => void;
@@ -496,15 +498,23 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   remoteSync = new RemoteSync(new RemoteSnapshotStore(opts.db, cipher), notes, remoteFetcher, remoteSyncHours(env) * 3_600_000);
   // Development cockpit: GitLab/Jira widgets with each user's own tokens; GitLab only on the configured instances
   const jiraAllowPrivate = atlassianAllowPrivate || ['1', 'true'].includes(env.JIRA_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
+  const jenkinsAllowPrivate = ['1', 'true'].includes(env.JENKINS_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
   const jiraPublicTransport = opts.jiraTransport ?? httpsTransport({ allowPrivate: jiraAllowPrivate });
   const jiraAdminTransport = opts.jiraTransport ?? httpsTransport({ allowPrivate: true });
   const cockpit = new CockpitService(new CockpitStore(opts.db, cipher), {
     gitlabHosts: cockpitHosts(() => remoteInstances.gitlabHosts(), env, gitlabConfigFromEnv(env)),
     atlassianInstances: () => atlassianInstances.active(),
+    jenkinsDefaultUrl: env.JENKINS_URL,
+    jenkinsAllowPrivate,
+    jenkinsTransport: opts.jenkinsTransport,
     fetcher: remoteFetcher,
     jiraTransport: jiraPublicTransport,
     jiraTransportForUrl: (url) => (atlassianInstances.isAdminUrl(url) ? jiraAdminTransport : jiraPublicTransport),
     jiraAllowPrivate,
+    pluginSources: {
+      sourcesFor: (userId) => plugins!.cockpitSourcesFor(userId),
+      fetch: (userId, kind, params) => plugins!.fetchCockpitSource(userId, kind, params),
+    },
     simulator: opts.cockpitSimulator,
   });
   const credentials = new CredentialsService({

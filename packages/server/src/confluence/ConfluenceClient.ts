@@ -1,3 +1,4 @@
+import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import crypto from 'crypto';
@@ -56,12 +57,15 @@ export function normalizeConfluenceUrl(raw: string, kind: ConfluenceKind, allowP
   return `https://${url.host}${path}`;
 }
 
-/** https request with the SSRF protections of the web clipper (unless private addresses are allowed), size and time limits */
-export function httpsTransport(opts: { allowPrivate: boolean }): HttpTransport {
+/** HTTP/HTTPS request with SSRF protections (unless private addresses are allowed), size and time limits */
+export function httpOrHttpsTransport(opts: { allowPrivate: boolean; allowHttp: boolean; label?: string }): HttpTransport {
+  const name = opts.label ?? 'Confluence';
   return (req) =>
     new Promise((resolve, reject) => {
-      if (req.url.protocol !== 'https:') return reject(new ConfluenceError('Nur https-Adressen sind erlaubt.'));
-      const request = https.request(
+      const proto = req.url.protocol;
+      if (proto !== 'https:' && !(opts.allowHttp && proto === 'http:')) return reject(new ConfluenceError('Nur https-Adressen sind erlaubt.'));
+      const mod = proto === 'http:' ? http : https;
+      const request = mod.request(
         req.url,
         {
           method: req.method,
@@ -75,7 +79,7 @@ export function httpsTransport(opts: { allowPrivate: boolean }): HttpTransport {
           res.on('data', (c: Buffer) => {
             size += c.length;
             if (size > MAX_RESPONSE_BYTES) {
-              request.destroy(new ConfluenceError('Die Antwort von Confluence ist zu groß.'));
+              request.destroy(new ConfluenceError(`Die Antwort von ${name} ist zu groß.`));
               return;
             }
             chunks.push(c);
@@ -84,11 +88,16 @@ export function httpsTransport(opts: { allowPrivate: boolean }): HttpTransport {
           res.on('error', reject);
         }
       );
-      request.on('timeout', () => request.destroy(new ConfluenceError('Confluence antwortet nicht.')));
-      request.on('error', (err) => reject(err instanceof ConfluenceError ? err : new ConfluenceError(`Confluence ist nicht erreichbar (${(err as Error).message}).`)));
+      request.on('timeout', () => request.destroy(new ConfluenceError(`${name} antwortet nicht.`)));
+      request.on('error', (err) => reject(err instanceof ConfluenceError ? err : new ConfluenceError(`${name} ist nicht erreichbar (${(err as Error).message}).`)));
       if (req.body) request.write(req.body);
       request.end();
     });
+}
+
+/** https request with the SSRF protections of the web clipper (unless private addresses are allowed), size and time limits */
+export function httpsTransport(opts: { allowPrivate: boolean }): HttpTransport {
+  return httpOrHttpsTransport({ allowPrivate: opts.allowPrivate, allowHttp: false });
 }
 
 export interface PageInfo {

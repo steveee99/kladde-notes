@@ -42,6 +42,17 @@ const fakeConfluenceTransport = async (req: HttpRequest): Promise<HttpResponse> 
   return json(404, {});
 };
 
+const JENKINS_TOKEN = 'jenkins-secret-token-99';
+const fakeJenkinsTransport = async (req: HttpRequest): Promise<HttpResponse> => {
+  const json = (status: number, body: unknown): HttpResponse => ({ status, body: Buffer.from(JSON.stringify(body)) });
+  if (req.url.origin === 'http://jenkins.internal:8080') {
+    const expected = `Basic ${Buffer.from(`anna:${JENKINS_TOKEN}`).toString('base64')}`;
+    if (req.headers.Authorization !== expected) return json(401, {});
+    if (req.url.pathname === '/me/api/json') return json(200, { id: 'anna', fullName: 'Anna CI' });
+  }
+  return json(404, {});
+};
+
 let server: Server;
 let base: string;
 let tmpDir: string;
@@ -71,9 +82,10 @@ beforeAll(async () => {
     isProduction: false,
     publicUrl: null,
     trustProxy: false,
-    env: { ...process.env, DEFAULT_FEATURES: 'cockpit,-para', DATA_KEY: crypto.randomBytes(32).toString('base64') },
+    env: { ...process.env, DEFAULT_FEATURES: 'cockpit,-para', JENKINS_URL: 'http://jenkins.internal:8080/', DATA_KEY: crypto.randomBytes(32).toString('base64') },
     jiraTransport: fakeJiraTransport,
     confluenceTransport: fakeConfluenceTransport,
+    jenkinsTransport: fakeJenkinsTransport,
   });
   // First user is admin, second is regular user
   const anna = ctx.users.createUser('anna');
@@ -203,5 +215,36 @@ describe('DEFAULT_FEATURES, Admin Atlassian servers and central credentials', ()
     const after = await req<AdminAtlassianInstance[]>(`/admin/atlassian/${dcId}`, adminCookie, { method: 'DELETE' });
     expect(after.status).toBe(200);
     expect(after.data).toHaveLength(1);
+  });
+
+  it('connects and disconnects Jenkins in /api/credentials with JENKINS_URL default', async () => {
+    const initial = await req<UserCredentials>('/credentials', userCookie);
+    expect(initial.data.jenkins).toBeNull();
+    expect(initial.data.jenkinsDefaultUrl).toBe('http://jenkins.internal:8080');
+
+    const bad = await req<{ problem: string }>('/credentials/jenkins', userCookie, {
+      method: 'PUT',
+      json: { username: 'anna', token: 'wrong-token' },
+    });
+    expect(bad.status).toBe(502);
+
+    const saved = await req<UserCredentials>('/credentials/jenkins', userCookie, {
+      method: 'PUT',
+      json: { username: 'anna', token: JENKINS_TOKEN },
+    });
+    expect(saved.status).toBe(200);
+    expect(saved.data.jenkins).toMatchObject({ url: 'http://jenkins.internal:8080', username: 'anna', displayName: 'Anna CI' });
+    expect((await req<CockpitConnections>('/cockpit/connections', userCookie)).data.jenkins).toMatchObject({ url: 'http://jenkins.internal:8080', username: 'anna' });
+
+    // Re-saving without token keeps the encrypted token
+    const kept = await req<UserCredentials>('/credentials/jenkins', userCookie, {
+      method: 'PUT',
+      json: { url: 'http://jenkins.internal:8080', username: 'anna', token: '' },
+    });
+    expect(kept.status).toBe(200);
+
+    const removed = await req<UserCredentials>('/credentials/jenkins', userCookie, { method: 'DELETE' });
+    expect(removed.status).toBe(200);
+    expect(removed.data.jenkins).toBeNull();
   });
 });

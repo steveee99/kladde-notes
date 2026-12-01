@@ -29,6 +29,7 @@ test('admins configure Atlassian servers and users select them centrally under S
   const creds = ben.locator('[data-credentials-settings]');
   await expect(creds).toBeVisible();
   await expect(creds.locator('[data-cockpit-connection="gitlab"]')).toBeVisible();
+  await expect(creds.locator('[data-cockpit-connection="jenkins"]')).toBeVisible();
   const atlassian = creds.locator('[data-credential="atlassian"]');
   await expect(atlassian).toBeVisible();
   await expect(atlassian.getByRole('combobox', { name: /Server/ })).toContainText(`${name} (Cloud)`);

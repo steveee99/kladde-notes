@@ -16,7 +16,7 @@ import { RemoteInstances } from '../src/remote/RemoteInstances';
 import { RemoteFetcher } from '../src/remote/RemoteFetcher';
 import type { HttpRequest, HttpResponse } from '../src/confluence/ConfluenceClient';
 import { CockpitStore } from '../src/cockpit/CockpitStore';
-import { CockpitService, cockpitHosts, normalizeJiraUrl } from '../src/cockpit/CockpitService';
+import { CockpitService, cockpitHosts, normalizeJenkinsUrl, normalizeJiraUrl } from '../src/cockpit/CockpitService';
 import { CockpitWatch } from '../src/cockpit/CockpitWatch';
 import { cockpitRouter } from '../src/cockpit/router';
 
@@ -123,6 +123,46 @@ async function jira(req: HttpRequest): Promise<HttpResponse> {
   return json(404, {});
 }
 
+const JENKINS_TOKEN = 'jenkins-api-token-1234';
+let jenkinsUrl = '';
+const jenkinsUpstream = http.createServer((req, res) => {
+  const json = (status: number, body: unknown) => res.writeHead(status, { 'Content-Type': 'application/json' }).end(JSON.stringify(body));
+  const expected = `Basic ${Buffer.from(`anna:${JENKINS_TOKEN}`).toString('base64')}`;
+  if (req.headers.authorization !== expected) return json(401, {});
+  const url = new URL(req.url!, 'http://x');
+  if (url.pathname === '/me/api/json') return json(200, { id: 'anna', fullName: 'Anna Jenkins' });
+  const now = Date.now();
+  const teamJobs = {
+    jobs: [
+      {
+        name: 'api-deploy',
+        fullName: 'team/api-deploy',
+        url: `${jenkinsUrl}/job/team/job/api-deploy/`,
+        builds: [
+          { number: 12, result: 'SUCCESS', building: false, timestamp: now - 300_000, duration: 45_000, url: `${jenkinsUrl}/job/team/job/api-deploy/12/`, displayName: '#12 release', actions: [{ causes: [{ userName: 'anna' }] }] },
+          { number: 11, result: 'FAILURE', building: false, timestamp: now - 600_000, duration: 12_000, url: `${jenkinsUrl}/job/team/job/api-deploy/11/` },
+          { number: 10, result: 'UNSTABLE', building: false, timestamp: now - 900_000, duration: 20_000, url: `${jenkinsUrl}/job/team/job/api-deploy/10/` },
+        ],
+      },
+    ],
+  };
+  if (url.pathname === '/job/team/api/json') return json(200, teamJobs);
+  if (url.pathname === '/api/json') {
+    return json(200, {
+      jobs: [
+        { name: 'team', fullName: 'team', url: `${jenkinsUrl}/job/team/`, jobs: teamJobs.jobs },
+        {
+          name: 'web-build',
+          fullName: 'web-build',
+          url: `${jenkinsUrl}/job/web-build/`,
+          builds: [{ number: 5, result: null, building: true, timestamp: now - 60_000, duration: 0, url: `${jenkinsUrl}/job/web-build/5/` }],
+        },
+      ],
+    });
+  }
+  return json(404, {});
+});
+
 let base = '';
 let server: Server;
 let api = '';
@@ -150,9 +190,13 @@ beforeAll(async () => {
   upstream.listen(0, '127.0.0.1');
   await new Promise((r) => upstream.once('listening', r));
   base = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  jenkinsUpstream.listen(0, '127.0.0.1');
+  await new Promise((r) => jenkinsUpstream.once('listening', r));
+  jenkinsUrl = `http://127.0.0.1:${(jenkinsUpstream.address() as AddressInfo).port}`;
   const instances = new RemoteInstances({ REMOTE_GITLAB_URL: base, REMOTE_GITLAB_TOKEN: SHARED_TOKEN }, new ServerSettings(db), cipher);
   service = new CockpitService(new CockpitStore(db, cipher), {
     gitlabHosts: cockpitHosts(() => instances.gitlabHosts(), {}, null),
+    jenkinsAllowPrivate: true,
     fetcher: new RemoteFetcher(instances, { timeoutMs: 2000 }),
     jiraTransport: jira,
     jiraAllowPrivate: false,
@@ -169,13 +213,14 @@ beforeAll(async () => {
 
 afterAll(() => {
   upstream.close();
+  jenkinsUpstream.close();
   server?.close();
 });
 
 describe('cockpit connections', () => {
   it('lists the configured GitLab and starts without connections', async () => {
     const { data } = await call<CockpitConnections>('GET', '/connections');
-    expect(data).toEqual({ gitlab: null, jira: null, instances: [{ id: 'env-gitlab', url: base }] });
+    expect(data).toEqual({ gitlab: null, jira: null, jenkins: null, instances: [{ id: 'env-gitlab', url: base }] });
   });
 
   it('checks a personal GitLab token and never returns it', async () => {
@@ -215,6 +260,14 @@ describe('cockpit queries', () => {
       {
         id: 'mr:1!12',
         url: `${base}/team/api/-/merge_requests/12`,
+        links: {
+          iid: `${base}/team/api/-/merge_requests/12`,
+          title: `${base}/team/api/-/merge_requests/12`,
+          project: `${base}/team/api`,
+          branch: `${base}/team/api/-/tree/feature%2FPAY-412`,
+          target: `${base}/team/api/-/tree/main`,
+          author: `${base}/anna`,
+        },
         values: expect.objectContaining({ iid: '!12', title: 'PAY-412 Rechnungsnummern <b>pro</b> Mandant', project: 'team/api', author: 'anna', reviewers: ['ben'], jira: 'PAY-412', status: 'not_approved', updated: Date.parse('2026-11-25T10:00:00Z') }),
       },
     ]);
@@ -242,10 +295,19 @@ describe('cockpit queries', () => {
     if (!('rows' in data)) return;
     // unit was fixed later, lint may fail, the old deploy is outside the period, no-ci has no access
     expect(data.rows.map((r) => `${r.values.project} ${r.values.name}`)).toEqual(['team/api deploy', 'team/web e2e']);
-    expect(data.rows[0]).toMatchObject({ url: `${base}/team/api/-/jobs/105`, values: { ref: 'main', user: 'ben', pipeline: '#900', duration: 61, reason: 'script_failure' } });
+    expect(data.rows[0]).toMatchObject({ url: `${base}/team/api/-/jobs/105`, links: { project: `${base}/team/api`, pipeline: `${base}/team/api/-/pipelines/900`, ref: `${base}/team/api/-/tree/main` }, values: { ref: 'main', user: 'ben', pipeline: '#900', duration: 61, reason: 'script_failure' } });
     // An address on another host is dropped
     expect(data.rows[1].url).toBeUndefined();
     expect(data.partial).toBe(true);
+
+    // Explicit v2 gitlab.jobs returns all statuses so heatmaps and custom filters see green and red runs
+    const allJobs = await call<CockpitResult>('POST', '/query', { widget: { ...widget({ source: { kind: 'gitlab.jobs', params: { since: '24h', latestOnly: false } }, sort: { field: 'finished', dir: 'desc' } }), v: 2 } });
+    expect('rows' in allJobs.data && allJobs.data.rows.map((r) => [r.values.name, r.values.status])).toEqual([
+      ['deploy', 'failed'],
+      ['unit', 'success'],
+      ['unit', 'failed'],
+      ['e2e', 'failed'],
+    ]);
 
     const named = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.jobs', params: { name: 'e2e' } } }) });
     expect('rows' in named.data && named.data.rows.map((r) => r.values.name)).toEqual(['e2e']);
@@ -259,9 +321,10 @@ describe('cockpit queries', () => {
     if (!('rows' in data)) return;
     // Archived ones are hidden by default, subgroups included
     expect(data.rows.map((r) => r.values.path)).toEqual(['team/api', 'team/infra/tools']);
-    expect(data.rows[0]).toEqual({
+    expect(data.rows[0]).toMatchObject({
       id: 'project:1',
       url: `${base}/team/api`,
+      links: { name: `${base}/team/api`, path: `${base}/team/api`, namespace: `${base}/team`, defaultBranch: `${base}/team/api/-/tree/main` },
       values: { name: 'API', path: 'team/api', namespace: 'team', description: 'Billing <i>API</i>', visibility: 'internal', defaultBranch: 'main', topics: ['billing'], archived: false, stars: 4, forks: 1, openIssues: 7, activity: Date.parse('2026-11-26T08:00:00Z'), created: Date.parse('2024-01-01T00:00:00Z') },
     });
     // An address on another host is dropped
@@ -284,7 +347,12 @@ describe('cockpit queries', () => {
     expect('rows' in data).toBe(true);
     if (!('rows' in data)) return;
     expect(data.rows).toEqual([
-      { id: `commit:team/api:${'1'.repeat(40)}`, url: `${base}/team/api/-/commit/${'1'.repeat(40)}`, values: { sha: '11111111', title: 'PAY-1 Fix rounding', author: 'Ben', project: 'team/api', jira: 'PAY-1', merge: false, created: Date.parse('2026-11-25T10:00:00Z') } },
+      {
+        id: `commit:team/api:${'1'.repeat(40)}`,
+        url: `${base}/team/api/-/commit/${'1'.repeat(40)}`,
+        links: { sha: `${base}/team/api/-/commit/${'1'.repeat(40)}`, title: `${base}/team/api/-/commit/${'1'.repeat(40)}`, project: `${base}/team/api` },
+        values: { sha: '11111111', title: 'PAY-1 Fix rounding', author: 'Ben', project: 'team/api', jira: 'PAY-1', merge: false, created: Date.parse('2026-11-25T10:00:00Z') },
+      },
     ]);
     // The range's dots reach GitLab encoded
     expect(seen.some((s) => s.includes('ref_name=10%2E101%2E%2E10%2E100'))).toBe(true);
@@ -301,7 +369,12 @@ describe('cockpit queries', () => {
   it('lists the subgroups of a group or the own groups', async () => {
     const { data } = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.groups', params: { group: 'team' } } }) });
     expect('rows' in data && data.rows).toEqual([
-      { id: 'group:20', url: `${base}/groups/team/infra`, values: { name: 'Infra', path: 'team/infra', parent: 'team', description: 'Platform', visibility: 'private', created: Date.parse('2025-03-01T00:00:00Z') } },
+      {
+        id: 'group:20',
+        url: `${base}/groups/team/infra`,
+        links: { name: `${base}/groups/team/infra`, path: `${base}/groups/team/infra`, parent: `${base}/groups/team` },
+        values: { name: 'Infra', path: 'team/infra', parent: 'team', description: 'Platform', visibility: 'private', created: Date.parse('2025-03-01T00:00:00Z') },
+      },
     ]);
     const all = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.groups', params: { group: 'team', descendants: true } } }) });
     expect('rows' in all.data && all.data.rows.map((r) => `${r.values.parent} > ${r.values.name}`)).toEqual(['team > Infra', 'team/infra > K8s']);
@@ -329,9 +402,51 @@ describe('cockpit queries', () => {
   it('reads Jira issues with JQL and passes its errors on', async () => {
     const { data } = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'jira.issues', params: { jql: 'assignee = currentUser()' } } }) });
     expect('rows' in data && data.rows.map((r) => r.id)).toEqual(['jira:PAY-412', 'jira:PAY-398']);
-    expect('rows' in data && data.rows[0]).toMatchObject({ url: 'https://firma.atlassian.net/browse/PAY-412', values: { category: 'active', type: 'Story', due: Date.parse('2026-12-01T00:00:00Z') } });
+    expect('rows' in data && data.rows[0]).toMatchObject({
+      url: 'https://firma.atlassian.net/browse/PAY-412',
+      links: { key: 'https://firma.atlassian.net/browse/PAY-412', title: 'https://firma.atlassian.net/browse/PAY-412' },
+      values: { category: 'active', type: 'Story', due: Date.parse('2026-12-01T00:00:00Z') },
+    });
     const broken = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'jira.issues', params: { jql: 'broken' } } }) });
     expect(broken.data).toMatchObject({ problem: 'invalid', provider: 'jira', detail: expect.stringContaining("'broken' is not valid") });
+  });
+
+  it('connects Jenkins, reads job builds with per-field links and disconnects cleanly', async () => {
+    expect(normalizeJenkinsUrl('https://jenkins.example.com/jenkins/job/api/', false)).toBe('https://jenkins.example.com/jenkins');
+    expect(() => normalizeJenkinsUrl('http://jenkins.example.com', false)).toThrow();
+    expect(() => normalizeJenkinsUrl('https://10.0.0.5:8080', false)).toThrow();
+
+    expect((await call('PUT', '/connections/jenkins', { url: jenkinsUrl, username: 'anna', token: 'wrong-token' })).status).toBe(502);
+    const saved = await call<CockpitConnections>('PUT', '/connections/jenkins', { url: jenkinsUrl, username: 'anna', token: JENKINS_TOKEN });
+    expect(saved.status).toBe(200);
+    expect(saved.data.jenkins).toMatchObject({ url: jenkinsUrl, username: 'anna', displayName: 'Anna Jenkins' });
+    expect(JSON.stringify(saved.data)).not.toContain(JENKINS_TOKEN);
+
+    const { data } = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'jenkins.builds', params: { folder: 'team', perJob: 2 } } }) });
+    expect('rows' in data).toBe(true);
+    if (!('rows' in data)) return;
+    expect(data.rows.map((r) => [r.values.number, r.values.status])).toEqual([
+      ['#12', 'success'],
+      ['#11', 'failed'],
+    ]);
+    expect(data.rows[0]).toMatchObject({
+      url: `${jenkinsUrl}/job/team/job/api-deploy/12/`,
+      links: {
+        number: `${jenkinsUrl}/job/team/job/api-deploy/12/`,
+        job: `${jenkinsUrl}/job/team/job/api-deploy/`,
+        folder: `${jenkinsUrl}/job/team`,
+      },
+      values: { job: 'team/api-deploy', folder: 'team', triggeredBy: 'anna', duration: 45 },
+    });
+
+    const all = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'jenkins.builds', params: { perJob: 10, latestOnly: true } } }) });
+    expect('rows' in all.data && all.data.rows.map((r) => [r.values.job, r.values.status])).toEqual([
+      ['web-build', 'running'],
+      ['team/api-deploy', 'success'],
+    ]);
+
+    const del = await call<CockpitConnections>('DELETE', '/connections/jenkins');
+    expect(del.data.jenkins).toBeNull();
   });
 
   it('says when a connection is missing and refuses unknown sources', async () => {

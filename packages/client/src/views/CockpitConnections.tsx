@@ -6,9 +6,9 @@ import { useEffect } from 'react';
 import { refreshCredentials, useCredentials } from '../data/credentials';
 import { tl, useLang } from '../lib/i18n';
 import { navigate } from '../lib/router';
-import { AtlassianCredentialCard, GitlabCredentialCard, SimulatorCredentialCard } from './CredentialsSettings';
+import { AtlassianCredentialCard, GitlabCredentialCard, JenkinsCredentialCard, SimulatorCredentialCard } from './CredentialsSettings';
 
-/** Both connections; in the features dialog's settings tab and in the cockpit's connections sheet */
+/** All connections; in the features dialog's settings tab and in the cockpit's connections sheet */
 export function CockpitConnectionsView() {
   const lang = useLang();
   const { error } = useCredentials();
@@ -33,6 +33,7 @@ export function CockpitConnectionsView() {
       <SimulatorCredentialCard />
       <GitlabCredentialCard />
       <AtlassianCredentialCard />
+      <JenkinsCredentialCard />
     </div>
   );
 }

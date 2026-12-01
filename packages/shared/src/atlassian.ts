@@ -48,11 +48,20 @@ export interface SimulatorCredentialsInfo {
   jiraToken: string;
 }
 
-/** Central view of a user's external credentials (GitLab + unified Atlassian for Jira and Confluence) */
+export interface JenkinsCredentialInfo {
+  url: string;
+  username: string;
+  displayName: string;
+  updatedAt: number;
+}
+
+/** Central view of a user's external credentials (GitLab + unified Atlassian + Jenkins) */
 export interface UserCredentials {
   gitlab: GitlabCredentialInfo | null;
   atlassian: AtlassianCredentialInfo | null;
+  jenkins?: JenkinsCredentialInfo | null;
   gitlabInstances: { id: string; url: string }[];
   atlassianInstances: AtlassianInstanceInfo[];
+  jenkinsDefaultUrl?: string;
   simulator?: SimulatorCredentialsInfo;
 }

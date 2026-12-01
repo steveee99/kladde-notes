@@ -16,7 +16,7 @@
  * hold a token: parameters may use `{{var:name|fallback}}` (filled from the dashboard's variables or the note's
  * variables and properties, `{{this.key}}`) and `{{me}}` (the connected account, filled on the server).
  */
-import type { AtlassianInstanceInfo, SimulatorCredentialsInfo } from './atlassian.js';
+import type { AtlassianInstanceInfo, JenkinsCredentialInfo, SimulatorCredentialsInfo } from './atlassian.js';
 import { parseFrontmatter } from './markdown.js';
 import { parseYaml, type YamlValue } from './yaml.js';
 
@@ -39,8 +39,18 @@ export function isDashboardPath(path: string): boolean {
 
 // ------------------------------------------------------------------ model
 
-export type CockpitProvider = 'gitlab' | 'jira';
-export type CockpitSourceKind = 'gitlab.mrs' | 'gitlab.jobs' | 'gitlab.compare' | 'gitlab.projects' | 'gitlab.groups' | 'gitlab.branches' | 'jira.issues';
+export type CockpitProvider = 'gitlab' | 'jira' | 'jenkins' | 'plugin';
+export type CockpitBuiltInSourceKind =
+  | 'gitlab.mrs'
+  | 'gitlab.jobs'
+  | 'gitlab.compare'
+  | 'gitlab.projects'
+  | 'gitlab.groups'
+  | 'gitlab.branches'
+  | 'jira.issues'
+  | 'jenkins.builds';
+export type CockpitPluginSourceKind = `plugin:${string}:${string}`;
+export type CockpitSourceKind = CockpitBuiltInSourceKind | CockpitPluginSourceKind;
 export type CockpitValue = string | number | boolean | null | string[];
 export type CockpitParamValue = string | number | boolean | string[];
 
@@ -50,6 +60,8 @@ export interface CockpitRow {
   id: string;
   /** Where a click leads (always passed through `safeUrl` before it reaches `href`) */
   url?: string;
+  /** Optional per-field URLs (`project`, `jira`, `pipeline`, `job`, …), passed through `safeUrl` on the client */
+  links?: Record<string, string>;
   values: Record<string, CockpitValue>;
 }
 
@@ -124,8 +136,8 @@ export interface CockpitState {
   tone: CockpitStateTone;
 }
 
-export type CockpitView = 'list' | 'table' | 'count' | 'board';
-export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board'];
+export type CockpitView = 'list' | 'table' | 'count' | 'board' | 'heatmap';
+export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap'];
 
 export interface CockpitWidgetAction {
   id: string;
@@ -155,8 +167,10 @@ export interface CockpitWidget {
   limit: number;
   view: CockpitView;
   fields: string[];
-  /** Board: the field whose values become the columns */
+  /** Board / heatmap: the field whose values become the lanes or vertical rows */
   groupBy?: string;
+  /** Vertical heatmap: maximum runs (boxes) shown per row (default 10) */
+  heatmapRuns?: number;
   highlight: CockpitHighlight[];
   /** Count view: text, icon and color by the count (the first state that matches); none shows the number */
   states: CockpitState[];
@@ -168,6 +182,8 @@ export interface CockpitWidget {
   actions?: CockpitWidgetAction[];
   /** Suppresses the automatic source actions (Compare, Create MR, Open in GitLab/Jira, …) */
   hideBuiltInActions?: boolean;
+  /** Internal widget schema version (e.g. 2 after migrating `gitlab.jobs` to explicit failed filter) */
+  v?: number;
 }
 
 export type CockpitDashboardItem = CockpitWidget | CockpitLayoutWidget;
@@ -186,7 +202,8 @@ export interface CockpitDashboard {
   widgets: CockpitDashboardItem[];
 }
 
-export const COCKPIT_LIMIT = { default: 20, max: 100 };
+export const COCKPIT_LIMIT = { default: 20, max: 300 };
+export const COCKPIT_HEATMAP_RUNS = { default: 10, min: 1, max: 30 };
 export const COCKPIT_MAX_WIDGETS = 30;
 export const COCKPIT_MAX_COLUMNS = 6;
 const MAX_STATES = 8;
@@ -295,7 +312,19 @@ const ISSUE_FIELDS: CockpitFieldDef[] = [
   { key: 'updated', label: L('Aktualisiert', 'Updated'), type: 'date' },
 ];
 
-export const COCKPIT_SOURCES: Record<CockpitSourceKind, CockpitSourceDef> = {
+const JENKINS_BUILD_FIELDS: CockpitFieldDef[] = [
+  { key: 'job', label: L('Job', 'Job'), type: 'text' },
+  { key: 'number', label: L('Build', 'Build'), type: 'key' },
+  { key: 'title', label: L('Lauf', 'Run'), type: 'text' },
+  { key: 'status', label: L('Status', 'Status'), type: 'state' },
+  { key: 'folder', label: L('Ordner', 'Folder'), type: 'text' },
+  { key: 'triggeredBy', label: L('Ausgelöst von', 'Triggered by'), type: 'person' },
+  { key: 'commit', label: L('Änderung', 'Change'), type: 'text' },
+  { key: 'duration', label: L('Dauer', 'Duration'), type: 'duration' },
+  { key: 'finished', label: L('Beendet', 'Finished'), type: 'date' },
+];
+
+export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef> = {
   'gitlab.mrs': {
     kind: 'gitlab.mrs',
     provider: 'gitlab',
@@ -349,8 +378,8 @@ export const COCKPIT_SOURCES: Record<CockpitSourceKind, CockpitSourceDef> = {
   'gitlab.jobs': {
     kind: 'gitlab.jobs',
     provider: 'gitlab',
-    label: L('GitLab · Fehlgeschlagene CI-Jobs', 'GitLab · failed CI jobs'),
-    description: L('Jobs, deren letzter Lauf fehlgeschlagen ist, über alle Repositories', 'Jobs whose latest run failed, across all repositories'),
+    label: L('GitLab · CI-Jobs', 'GitLab · CI jobs'),
+    description: L('CI-Jobs über deine Projekte oder Gruppen (alle Status oder gefiltert)', 'CI jobs across your projects or groups (all statuses or filtered)'),
     params: [
       { key: 'group', label: L('Gruppe', 'Group'), type: 'text', placeholder: 'gruppe', hint: L('Leer: deine zuletzt aktiven Projekte', 'Empty: your recently active projects') },
       { key: 'projects', label: L('Nur diese Projekte', 'Only these projects'), type: 'list', placeholder: 'gruppe/api, gruppe/web' },
@@ -368,12 +397,12 @@ export const COCKPIT_SOURCES: Record<CockpitSourceKind, CockpitSourceDef> = {
           { value: '7d', label: L('7 Tage', '7 days') },
         ],
       },
-      { key: 'latestOnly', label: L('Nur wenn der letzte Lauf rot ist', 'Only when the latest run is red'), type: 'bool', default: true },
-      { key: 'allowFailure', label: L('Auch Jobs, die fehlschlagen dürfen', 'Include jobs allowed to fail'), type: 'bool', default: false },
+      { key: 'latestOnly', label: L('Nur den letzten Lauf je Job', 'Only the latest run per job'), type: 'bool', default: false },
+      { key: 'allowFailure', label: L('Auch fehlgeschlagene Jobs, die fehlschlagen dürfen', 'Include failed jobs allowed to fail'), type: 'bool', default: false },
       { key: 'maxProjects', label: L('Höchstens Projekte', 'At most projects'), type: 'number', default: 20, min: 1, max: 50 },
     ],
     fields: JOB_FIELDS,
-    defaultFields: ['project', 'name', 'stage', 'ref', 'finished'],
+    defaultFields: ['project', 'name', 'status', 'stage', 'ref', 'finished'],
     titleField: 'name',
   },
   'gitlab.compare': {
@@ -475,14 +504,53 @@ export const COCKPIT_SOURCES: Record<CockpitSourceKind, CockpitSourceDef> = {
     defaultFields: ['key', 'title', 'status', 'assignee', 'updated'],
     titleField: 'title',
   },
+  'jenkins.builds': {
+    kind: 'jenkins.builds',
+    provider: 'jenkins',
+    label: L('Jenkins · Job-Läufe', 'Jenkins · builds'),
+    description: L('Letzte Builds deiner Jenkins-Jobs, Ordner oder Views', 'Recent builds of your Jenkins jobs, folders or views'),
+    params: [
+      { key: 'folder', label: L('Ordner', 'Folder'), type: 'text', placeholder: 'team/backend', hint: L('Optionaler Jenkins-Ordnerpfad (leer: Root)', 'Optional Jenkins folder path (empty: root)') },
+      { key: 'view', label: L('View', 'View'), type: 'text', placeholder: 'Production' },
+      { key: 'job', label: L('Job-Name oder Pfad', 'Job name or path'), type: 'text', placeholder: 'api-deploy' },
+      { key: 'perJob', label: L('Läufe je Job', 'Runs per job'), type: 'number', default: 10, min: 1, max: 30 },
+      { key: 'latestOnly', label: L('Nur den letzten Lauf je Job', 'Only the latest run per job'), type: 'bool', default: false },
+    ],
+    fields: JENKINS_BUILD_FIELDS,
+    defaultFields: ['job', 'number', 'status', 'duration', 'finished'],
+    titleField: 'title',
+  },
 };
 
-export const COCKPIT_SOURCE_KINDS = Object.keys(COCKPIT_SOURCES) as CockpitSourceKind[];
+export const COCKPIT_SOURCE_KINDS = Object.keys(COCKPIT_SOURCES) as CockpitBuiltInSourceKind[];
+export const PLUGIN_SOURCE_RE = /^plugin:[a-z][a-z0-9-]{1,30}[a-z0-9]:[a-z][a-z0-9_-]{0,39}$/;
 
-export const isCockpitSourceKind = (v: unknown): v is CockpitSourceKind => typeof v === 'string' && v in COCKPIT_SOURCES;
+const registeredPluginSources = new Map<string, CockpitSourceDef>();
 
-export function fieldDef(kind: CockpitSourceKind, key: string): CockpitFieldDef | undefined {
-  return COCKPIT_SOURCES[kind].fields.find((f) => f.key === key);
+/** Registers active plugin cockpit sources (on the client from `/api/cockpit/connections`) */
+export function setPluginCockpitSources(defs: readonly CockpitSourceDef[]): void {
+  registeredPluginSources.clear();
+  for (const d of defs) if (PLUGIN_SOURCE_RE.test(d.kind)) registeredPluginSources.set(d.kind, d);
+}
+
+/** Looks up a built-in or plugin source definition */
+export function sourceDef(kind: string, extra?: readonly CockpitSourceDef[]): CockpitSourceDef | undefined {
+  if (kind in COCKPIT_SOURCES) return COCKPIT_SOURCES[kind as CockpitBuiltInSourceKind];
+  const fromExtra = extra?.find((s) => s.kind === kind);
+  return fromExtra ?? registeredPluginSources.get(kind);
+}
+
+/** All built-in + active plugin sources */
+export function listCockpitSources(extra?: readonly CockpitSourceDef[]): CockpitSourceDef[] {
+  const byKind = new Map<string, CockpitSourceDef>(Object.values(COCKPIT_SOURCES).map((d) => [d.kind, d]));
+  for (const d of extra ?? registeredPluginSources.values()) if (PLUGIN_SOURCE_RE.test(d.kind)) byKind.set(d.kind, d);
+  return [...byKind.values()];
+}
+
+export const isCockpitSourceKind = (v: unknown): v is CockpitSourceKind => typeof v === 'string' && (v in COCKPIT_SOURCES || PLUGIN_SOURCE_RE.test(v));
+
+export function fieldDef(kind: CockpitSourceKind, key: string, extra?: readonly CockpitSourceDef[]): CockpitFieldDef | undefined {
+  return sourceDef(kind, extra)?.fields.find((f) => f.key === key);
 }
 
 // ------------------------------------------------------------------ normalizing
@@ -500,10 +568,27 @@ export function newWidgetId(): string {
   return `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}${idCounter.toString(36)}`;
 }
 
-function normalizeParams(kind: CockpitSourceKind, raw: unknown): Record<string, CockpitParamValue> {
+function normalizeParams(kind: CockpitSourceKind, raw: unknown, extra?: readonly CockpitSourceDef[]): Record<string, CockpitParamValue> {
   const input = obj(raw) ?? {};
+  const defList = sourceDef(kind, extra)?.params;
+  if (!defList) {
+    const out: Record<string, CockpitParamValue> = {};
+    for (const [k, v] of Object.entries(input).slice(0, 30)) {
+      if (!/^[A-Za-z0-9_.-]{1,60}$/.test(k)) continue;
+      if (typeof v === 'boolean') out[k] = v;
+      else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+      else if (Array.isArray(v)) {
+        const list = v.map((x) => clean(x, 200)).filter(Boolean).slice(0, 30);
+        if (list.length) out[k] = list;
+      } else {
+        const s = clean(v, 1000);
+        if (s) out[k] = s;
+      }
+    }
+    return out;
+  }
   const out: Record<string, CockpitParamValue> = {};
-  for (const def of COCKPIT_SOURCES[kind].params) {
+  for (const def of defList) {
     const v = input[def.key];
     if (v === undefined || v === null || v === '') {
       if (def.default !== undefined) out[def.key] = def.default;
@@ -529,7 +614,7 @@ function normalizeParams(kind: CockpitSourceKind, raw: unknown): Record<string, 
           .map((x) => clean(x, 200))
           .filter(Boolean)
           .slice(0, 30);
-        if (list.length) out[def.key] = list;
+        if (list.length) out[kOrDefKey(def)] = list;
         break;
       }
       default: {
@@ -541,12 +626,16 @@ function normalizeParams(kind: CockpitSourceKind, raw: unknown): Record<string, 
   return out;
 }
 
-function normalizeFilter(kind: CockpitSourceKind, raw: unknown): CockpitFilter | null {
+const kOrDefKey = (def: CockpitParamDef) => def.key;
+
+function normalizeFilter(kind: CockpitSourceKind, raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitFilter | null {
   const f = obj(raw);
   if (!f) return null;
   const field = clean(f.field, 60);
   const op = f.op as CockpitFilterOp;
-  if (!fieldDef(kind, field) || !COCKPIT_FILTER_OPS.includes(op)) return null;
+  const def = sourceDef(kind, extra);
+  const validField = def ? !!fieldDef(kind, field, extra) : /^[A-Za-z0-9_.-]{1,60}$/.test(field);
+  if (!validField || !COCKPIT_FILTER_OPS.includes(op)) return null;
   return { field, op, value: clean(f.value, 300) };
 }
 
@@ -614,54 +703,71 @@ export function normalizeLayoutWidget(raw: unknown): CockpitLayoutWidget | null 
 }
 
 /** A widget from untrusted JSON (a paste, a note, a request); null when it is not one */
-export function normalizeWidget(raw: unknown): CockpitWidget | null {
+export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitWidget | null {
   const w = obj(raw);
   const source = obj(w?.source);
   if (!w || !source || !isCockpitSourceKind(source.kind)) return null;
   const kind = source.kind;
-  const def = COCKPIT_SOURCES[kind];
-  const known = (k: unknown): k is string => typeof k === 'string' && !!fieldDef(kind, k);
+  const def = sourceDef(kind, extra);
+  const known = (k: unknown): k is string =>
+    typeof k === 'string' && (def ? !!fieldDef(kind, k, extra) : /^[A-Za-z0-9_.-]{1,60}$/.test(k));
   const fields = Array.isArray(w.fields) ? [...new Set(w.fields.filter(known))].slice(0, 12) : [];
   const sort = obj(w.sort);
   const view = COCKPIT_VIEWS.includes(w.view as CockpitView) ? (w.view as CockpitView) : 'list';
   const limit = Math.round(Number(w.limit));
+  const rawHeatmapRuns = Math.round(Number(w.heatmapRuns));
+  const heatmapRuns =
+    Number.isFinite(rawHeatmapRuns) && rawHeatmapRuns >= COCKPIT_HEATMAP_RUNS.min
+      ? Math.min(COCKPIT_HEATMAP_RUNS.max, rawHeatmapRuns)
+      : undefined;
   const highlight = (Array.isArray(w.highlight) ? w.highlight : [])
     .map((h): CockpitHighlight | null => {
       const o = obj(h);
-      const when = normalizeFilter(kind, o?.when);
+      const when = normalizeFilter(kind, o?.when, extra);
       return when ? { when, tone: COCKPIT_TONES.includes(o!.tone as CockpitTone) ? (o!.tone as CockpitTone) : 'amber' } : null;
     })
     .filter((h): h is CockpitHighlight => !!h)
     .slice(0, MAX_FILTERS);
   const states = (Array.isArray(w.states) ? w.states : []).map(normalizeState).filter((x): x is CockpitState => !!x).slice(0, MAX_STATES);
   const actions = normalizeWidgetActions(w.actions);
+  const params = normalizeParams(kind, source.params, extra);
+  const filters = (Array.isArray(w.filters) ? w.filters : [])
+    .map((f) => normalizeFilter(kind, f, extra))
+    .filter((f): f is CockpitFilter => !!f)
+    .slice(0, MAX_FILTERS);
+  // Migrate pre-v2 `gitlab.jobs` widgets ("GitLab · failed CI jobs") to generic CI jobs with an explicit failed filter
+  const rawV = Number(w.v);
+  const isLegacyGitlabJobs = kind === 'gitlab.jobs' && (!Number.isFinite(rawV) || rawV < 2);
+  if (isLegacyGitlabJobs) {
+    if (obj(source.params)?.latestOnly === undefined) params.latestOnly = true;
+    if (!filters.some((f) => f.field === 'status')) filters.unshift({ field: 'status', op: 'eq', value: 'failed' });
+  }
   return {
     id: /^[A-Za-z0-9_-]{1,40}$/.test(str(w.id)) ? str(w.id) : newWidgetId(),
-    title: clean(w.title, 120) || def.label.de,
-    source: { kind, params: normalizeParams(kind, source.params) },
-    filters: (Array.isArray(w.filters) ? w.filters : [])
-      .map((f) => normalizeFilter(kind, f))
-      .filter((f): f is CockpitFilter => !!f)
-      .slice(0, MAX_FILTERS),
+    title: clean(w.title, 120) || def?.label.de || kind,
+    source: { kind, params },
+    filters: filters.slice(0, MAX_FILTERS),
     ...(sort && known(sort.field) ? { sort: { field: sort.field as string, dir: sort.dir === 'asc' ? ('asc' as const) : ('desc' as const) } } : {}),
     limit: Number.isFinite(limit) && limit > 0 ? Math.min(COCKPIT_LIMIT.max, limit) : COCKPIT_LIMIT.default,
     view,
-    fields: fields.length ? fields : [...def.defaultFields],
+    fields: fields.length ? fields : [...(def?.defaultFields ?? [])],
     ...(known(w.groupBy) ? { groupBy: w.groupBy as string } : {}),
+    ...(heatmapRuns !== undefined ? { heatmapRuns } : {}),
     highlight,
     states,
     notify: w.notify === true,
     width: columnsOf(w.width, 1),
     ...(actions.length ? { actions } : {}),
     ...(w.hideBuiltInActions === true ? { hideBuiltInActions: true } : {}),
+    ...(kind === 'gitlab.jobs' ? { v: 2 } : Number.isFinite(rawV) && rawV >= 2 ? { v: rawV } : {}),
   };
 }
 
-export function normalizeDashboardItem(raw: unknown): CockpitDashboardItem | null {
-  return normalizeLayoutWidget(raw) ?? normalizeWidget(raw);
+export function normalizeDashboardItem(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitDashboardItem | null {
+  return normalizeLayoutWidget(raw) ?? normalizeWidget(raw, extra);
 }
 
-export function normalizeDashboard(raw: unknown): CockpitDashboard {
+export function normalizeDashboard(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitDashboard {
   const d = obj(raw) ?? {};
   const vars: Record<string, string> = {};
   for (const [k, v] of Object.entries(obj(d.vars) ?? {}).slice(0, 50)) {
@@ -670,7 +776,7 @@ export function normalizeDashboard(raw: unknown): CockpitDashboard {
   const refresh = Math.round(Number(d.refreshMinutes));
   const seen = new Set<string>();
   const widgets = (Array.isArray(d.widgets) ? d.widgets : [])
-    .map(normalizeDashboardItem)
+    .map((item) => normalizeDashboardItem(item, extra))
     .filter((w): w is CockpitDashboardItem => !!w)
     .map((w) => (seen.has(w.id) ? { ...w, id: newWidgetId() } : (seen.add(w.id), w)))
     .slice(0, COCKPIT_MAX_WIDGETS);
@@ -684,9 +790,9 @@ export function normalizeDashboard(raw: unknown): CockpitDashboard {
 }
 
 /** A new widget of a source with its defaults */
-export function blankWidget(kind: CockpitSourceKind, lang: 'de' | 'en' = 'de'): CockpitWidget {
-  const def = COCKPIT_SOURCES[kind];
-  return normalizeWidget({ title: def.label[lang], source: { kind, params: {} }, fields: def.defaultFields })!;
+export function blankWidget(kind: CockpitSourceKind, lang: 'de' | 'en' = 'de', extra?: readonly CockpitSourceDef[]): CockpitWidget {
+  const def = sourceDef(kind, extra) ?? COCKPIT_SOURCES['gitlab.mrs'];
+  return normalizeWidget({ title: def.label[lang], source: { kind: def.kind, params: {} }, fields: def.defaultFields, ...(def.kind === 'gitlab.jobs' ? { v: 2 } : {}) }, extra)!;
 }
 
 /** A new grouping or separator widget with its defaults */
@@ -704,20 +810,20 @@ export function blankLayoutWidget(kind: CockpitLayoutKind, width = COCKPIT_MAX_C
 const BLOCK_RE = new RegExp(`^(\`{3,}|~{3,})[ \\t]*${DASHBOARD_BLOCK}[ \\t]*\\n([\\s\\S]*?)\\n\\1[ \\t]*$`, 'm');
 
 /** The dashboard a note holds; null when the note is no dashboard or its block is unreadable */
-export function parseDashboardNote(content: string): CockpitDashboard | null {
+export function parseDashboardNote(content: string, extra?: readonly CockpitSourceDef[]): CockpitDashboard | null {
   const { data, body } = parseFrontmatter(content);
   if (data.type && data.type !== DASHBOARD_TYPE) return null;
   const m = BLOCK_RE.exec(body);
   if (!m) return null;
   try {
-    return normalizeDashboard(JSON.parse(m[2]));
+    return normalizeDashboard(JSON.parse(m[2]), extra);
   } catch {
     return null;
   }
 }
 
-export function serializeDashboard(d: CockpitDashboard): string {
-  const json = JSON.stringify(normalizeDashboard(d), null, 2);
+export function serializeDashboard(d: CockpitDashboard, extra?: readonly CockpitSourceDef[]): string {
+  const json = JSON.stringify(normalizeDashboard(d, extra), null, 2);
   return `---\ntype: ${DASHBOARD_TYPE}\n---\n\n\`\`\`${DASHBOARD_BLOCK}\n${json}\n\`\`\`\n`;
 }
 
@@ -753,22 +859,22 @@ export type SharedCockpit = { kind: 'widgets'; widgets: CockpitDashboardItem[] }
  * What a paste holds: a shared widget, a list of them, a dashboard, or a ```cockpit block. Every widget gets a new id.
  * Null when it is none of these.
  */
-export function readShared(text: string): SharedCockpit | null {
+export function readShared(text: string, extra?: readonly CockpitSourceDef[]): SharedCockpit | null {
   const src = text.trim().replace(/^(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\1\s*$/, '$2');
   let data: unknown;
   try {
     data = JSON.parse(src);
   } catch {
-    const block = parseCockpitBlock(src);
+    const block = parseCockpitBlock(src, extra);
     return block ? { kind: 'widgets', widgets: [{ ...block, id: newWidgetId() }] } : null;
   }
   const o = obj(data);
   if (o && (o.kladde === SHARE_DASHBOARD || (Array.isArray(o.widgets) && !o.source))) {
-    const dashboard = normalizeDashboard(o);
+    const dashboard = normalizeDashboard(o, extra);
     return { kind: 'dashboard', dashboard: { ...dashboard, widgets: dashboard.widgets.map((w) => ({ ...w, id: newWidgetId() })) } };
   }
   const list = (Array.isArray(data) ? data : [data])
-    .map(normalizeDashboardItem)
+    .map((item) => normalizeDashboardItem(item, extra))
     .filter((w): w is CockpitDashboardItem => !!w)
     .map((w) => ({ ...w, id: newWidgetId() }));
   return list.length ? { kind: 'widgets', widgets: list.slice(0, COCKPIT_MAX_WIDGETS) } : null;
@@ -776,7 +882,7 @@ export function readShared(text: string): SharedCockpit | null {
 
 // ------------------------------------------------------------------ blocks in notes
 
-const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions']);
+const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'v']);
 
 const yamlText = (v: YamlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
 
@@ -792,12 +898,12 @@ const yamlText = (v: YamlValue | undefined): string | undefined => (typeof v ===
  *
  * where every key that is not a widget key is a parameter of the source.
  */
-export function parseCockpitBlock(src: string): CockpitWidget | null {
+export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef[]): CockpitWidget | null {
   const text = src.trim();
   if (!text) return null;
   if (text.startsWith('{')) {
     try {
-      return normalizeWidget(JSON.parse(text));
+      return normalizeWidget(JSON.parse(text), extra);
     } catch {
       return null;
     }
@@ -821,12 +927,15 @@ export function parseCockpitBlock(src: string): CockpitWidget | null {
     fields: list(y.fields),
     limit: yamlText(y.limit),
     groupBy: yamlText(y.groupBy),
+    heatmapRuns: yamlText(y.heatmapRuns),
     width: yamlText(y.width),
     states: Array.isArray(y.states) ? y.states : [],
+    ...(Array.isArray(y.filters) ? { filters: y.filters } : {}),
     ...(Array.isArray(y.actions) ? { actions: y.actions } : {}),
     ...(y.hideBuiltInActions === 'true' ? { hideBuiltInActions: true } : {}),
+    ...(y.v !== undefined ? { v: Number(yamlText(y.v)) } : {}),
     ...(sortText ? { sort: { field: sortText.replace(/^[-+]/, ''), dir: sortText.startsWith('-') ? 'desc' : 'asc' } } : {}),
-  });
+  }, extra);
 }
 
 // ------------------------------------------------------------------ variables
@@ -987,11 +1096,11 @@ export function gitlabCompareUrl(gitlabUrl: string, project: string, to: string,
   return `${trimSlash(gitlabUrl)}/${encPath(project)}/-/compare/${encodeURIComponent(to)}...${encodeURIComponent(from)}`;
 }
 
-/** Built-in quick actions for a widget's source (Compare / Create MR / GitLab MR list / Jira JQL / ...) */
+/** Built-in quick actions for a widget's source (Compare / Create MR / GitLab MR list / Jira JQL / Jenkins ...) */
 export function builtInWidgetActions(
   w: CockpitWidget,
   vars: Record<string, string>,
-  ctx: { gitlabUrl?: string; gitlabUser?: string; jiraUrl?: string }
+  ctx: { gitlabUrl?: string; gitlabUser?: string; jiraUrl?: string; jenkinsUrl?: string }
 ): ResolvedWidgetAction[] {
   if (w.hideBuiltInActions) return [];
   const { params, missing } = resolveParams(w.source.params, vars);
@@ -1003,6 +1112,7 @@ export function builtInWidgetActions(
   };
   const gl = ctx.gitlabUrl ? trimSlash(ctx.gitlabUrl) : '';
   const jira = ctx.jiraUrl ? trimSlash(ctx.jiraUrl) : '';
+  const jenkins = ctx.jenkinsUrl ? trimSlash(ctx.jenkinsUrl) : '';
   const kind = w.source.kind;
 
   if (kind === 'gitlab.compare' && gl) {
@@ -1081,8 +1191,25 @@ export function builtInWidgetActions(
     if (jql) return [{ id: 'open-jira', label: L('In Jira öffnen', 'Open in Jira'), url: `${jira}/issues/?jql=${encodeURIComponent(jql)}`, icon: 'jira' }];
   }
 
+  if (kind === 'jenkins.builds' && jenkins) {
+    const folder = typeof params.folder === 'string' ? trimCharPath(params.folder) : '';
+    const view = typeof params.view === 'string' ? params.view.trim() : '';
+    let url = jenkins;
+    if (folder && isSafePath(folder)) url += `/job/${folder.split('/').filter(Boolean).map(encodeURIComponent).join('/job/')}`;
+    if (view && /^[^/?#\\]{1,120}$/.test(view)) url += `/view/${encodeURIComponent(view)}`;
+    return [{ id: 'open-jenkins', label: L('In Jenkins öffnen', 'Open in Jenkins'), url, icon: 'jobs' }];
+  }
+
   return [];
 }
+
+const trimCharPath = (p: string): string => {
+  let a = 0;
+  let b = p.length;
+  while (a < b && p[a] === '/') a++;
+  while (b > a && p[b - 1] === '/') b--;
+  return p.slice(a, b).trim();
+};
 
 // ------------------------------------------------------------------ filtering
 
@@ -1206,10 +1333,14 @@ export type CockpitResult =
 export interface CockpitConnections {
   gitlab: { instanceId: string; url: string; username: string; name: string; updatedAt: number } | null;
   jira: { instanceId?: string; url: string; kind: 'cloud' | 'datacenter'; email: string; accountName: string; updatedAt: number } | null;
+  jenkins?: JenkinsCredentialInfo | null;
+  jenkinsDefaultUrl?: string;
   /** GitLab instances the admin configured; personal tokens only work for them */
   instances: { id: string; url: string }[];
   /** Atlassian servers the admin configured; selecting one avoids typing the URL */
   atlassianInstances?: AtlassianInstanceInfo[];
+  /** Data sources contributed by plugins enabled for this account */
+  pluginSources?: CockpitSourceDef[];
   /** Present only when the local dev simulator is active */
   simulator?: SimulatorCredentialsInfo;
 }
@@ -1242,12 +1373,14 @@ export function defaultDashboard(lang: 'de' | 'en' = 'de'): CockpitDashboard {
       {
         title: de ? 'Fehlgeschlagene CI-Jobs' : 'Failed CI jobs',
         source: { kind: 'gitlab.jobs', params: { since: '24h', latestOnly: true } },
+        filters: [{ field: 'status', op: 'eq', value: 'failed' }],
         view: 'table',
         fields: ['project', 'name', 'stage', 'ref', 'user', 'finished'],
         sort: { field: 'finished', dir: 'desc' },
         highlight: [{ when: { field: 'ref', op: 'matches', value: '^(main|master)$' }, tone: 'red' }],
         notify: true,
         width: 2,
+        v: 2,
       },
       {
         title: de ? 'Jira · Meine offenen Tickets' : 'Jira · my open issues',

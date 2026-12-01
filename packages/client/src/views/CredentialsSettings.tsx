@@ -6,9 +6,9 @@
 import { useEffect, useState } from 'react';
 import { safeUrl, trimChar, type AtlassianKind } from '@kladde/shared';
 import { ConnectionProblem } from '../data/cockpit';
-import { refreshCredentials, removeAtlassianCredential, removeGitlabCredential, saveAtlassianCredential, saveGitlabCredential, useCredentials } from '../data/credentials';
+import { refreshCredentials, removeAtlassianCredential, removeGitlabCredential, removeJenkinsCredential, saveAtlassianCredential, saveGitlabCredential, saveJenkinsCredential, useCredentials } from '../data/credentials';
 import { useConfluence } from '../lib/confluence';
-import { Check, Cloud, ExternalLink, Merge, Trash2, Zap } from '../lib/icons';
+import { Activity, Check, Cloud, ExternalLink, Merge, Trash2, Zap } from '../lib/icons';
 import { tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 import { Dropdown } from './Dropdown';
 import { SettingsPage } from './SettingsPage';
@@ -16,7 +16,7 @@ import { Switch } from './Switch';
 
 const CUSTOM_SERVER = '__custom__';
 
-function problemMessage(err: unknown, lang: Lang): string {
+function problemMessage(err: unknown, lang: Lang, provider?: 'jenkins'): string {
   if (!(err instanceof ConnectionProblem)) return (err as Error).message;
   const key: Record<string, I18nKey> = {
     no_access: 'cockpit.conn.noAccess',
@@ -28,7 +28,9 @@ function problemMessage(err: unknown, lang: Lang): string {
   if (err.problem === 'invalid') {
     if (err.detail === 'token' || err.detail === 'confluence_token') return tl(lang, 'cockpit.conn.badToken');
     if (err.detail === 'email') return tl(lang, 'cockpit.conn.badEmail');
-    if (err.detail === 'private') return tl(lang, 'cockpit.conn.private');
+    if (err.detail === 'username') return tl(lang, 'credentials.jenkinsBadUser');
+    if (err.detail === 'http') return tl(lang, 'credentials.jenkinsBadHttp');
+    if (err.detail === 'private') return tl(lang, provider === 'jenkins' ? 'credentials.jenkinsPrivate' : 'cockpit.conn.private');
     if (err.detail && err.detail !== 'url') return err.detail;
     return tl(lang, 'cockpit.conn.badUrl');
   }
@@ -36,7 +38,7 @@ function problemMessage(err: unknown, lang: Lang): string {
   return tl(lang, key[err.problem] ?? 'cockpit.conn.unreachable');
 }
 
-function useAct() {
+function useAct(provider?: 'jenkins') {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -49,7 +51,7 @@ function useAct() {
       await fn();
       if (done) setMessage(done);
     } catch (err) {
-      setError(problemMessage(err, lang));
+      setError(problemMessage(err, lang, provider));
     } finally {
       setBusy('');
     }
@@ -388,6 +390,107 @@ export function AtlassianCredentialCard() {
   );
 }
 
+export function JenkinsCredentialCard() {
+  const lang = useLang();
+  const { credentials } = useCredentials();
+  const jk = credentials?.jenkins ?? null;
+  const defaultUrl = credentials?.jenkinsDefaultUrl ?? '';
+  const [url, setUrl] = useState('');
+  const [username, setUsername] = useState('');
+  const [token, setToken] = useState('');
+  const { busy, error, message, act } = useAct('jenkins');
+
+  useEffect(() => {
+    setUrl(jk?.url ?? defaultUrl ?? '');
+    setUsername(jk?.username ?? '');
+  }, [jk?.url, jk?.username, defaultUrl]);
+
+  const sameAccount = !!jk && trimChar(url, '/') === jk.url && username.trim() === jk.username;
+
+  return (
+    <section className="card space-y-3 p-5" aria-labelledby="credentials-jenkins" data-cockpit-connection="jenkins">
+      <div className="flex items-center gap-2">
+        <Activity size={18} className="text-acc" />
+        <h3 id="credentials-jenkins" className="flex-1 text-title-m text-strong">
+          {tl(lang, 'credentials.jenkinsTitle')}
+        </h3>
+        {jk ? <span className="pill bg-green-bg text-green">{tl(lang, 'cockpit.conn.as', { name: jk.displayName || jk.username })}</span> : <span className="pill bg-raised text-muted">{tl(lang, 'cockpit.conn.none')}</span>}
+      </div>
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act('save', async () => {
+            await saveJenkinsCredential({ url: url.trim(), username: username.trim(), token });
+            setToken('');
+          }, tl(lang, 'cockpit.conn.saved'));
+        }}
+      >
+        <div className="grid gap-3 sm:grid-cols-3">
+          <label className="block sm:col-span-3">
+            <span className="mb-1 block text-label-m text-muted">{tl(lang, 'credentials.jenkinsUrl')}</span>
+            <input
+              className="input font-mono text-body-s"
+              type="url"
+              placeholder={defaultUrl || 'https://jenkins.example.com'}
+              value={url}
+              onChange={(e) => setUrl(e.target.value)}
+              required={!defaultUrl}
+              data-cockpit-jenkins-url
+            />
+          </label>
+          <label className="block">
+            <span className="mb-1 block text-label-m text-muted">{tl(lang, 'credentials.jenkinsUser')}</span>
+            <input
+              className="input text-body-s"
+              type="text"
+              autoComplete="username"
+              placeholder="anna"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              required
+              data-cockpit-jenkins-username
+            />
+          </label>
+          <label className="block sm:col-span-2">
+            <span className="mb-1 block text-label-m text-muted">{tl(lang, 'credentials.jenkinsToken')}</span>
+            <input
+              className="input font-mono text-body-s"
+              type="password"
+              autoComplete="off"
+              placeholder={sameAccount ? tl(lang, 'cockpit.conn.keepToken') : '••••••••'}
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              required={!sameAccount}
+              data-cockpit-jenkins-token
+            />
+          </label>
+        </div>
+        <p className="text-caption text-faint">
+          {tl(lang, 'credentials.jenkinsHint')}
+          {defaultUrl ? ` · ${tl(lang, 'credentials.jenkinsDefaultHint', { url: defaultUrl })}` : ''}
+        </p>
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="submit" className="btn-tonal" disabled={!!busy} data-cockpit-jenkins-save>
+            <Check size={16} /> {busy === 'save' ? tl(lang, 'cockpit.loading') : tl(lang, 'credentials.saveAndCheck')}
+          </button>
+          {jk && (
+            <button type="button" className="btn-text text-red" disabled={!!busy} onClick={() => void act('rm', () => removeJenkinsCredential())} data-cockpit-jenkins-remove>
+              <Trash2 size={15} /> {tl(lang, 'cockpit.conn.remove')}
+            </button>
+          )}
+          {message && <span className="text-body-s text-green">{message}</span>}
+          {error && (
+            <span className="text-body-s text-red" role="alert">
+              {error}
+            </span>
+          )}
+        </div>
+      </form>
+    </section>
+  );
+}
+
 export function SimulatorCredentialCard() {
   const lang = useLang();
   const { credentials } = useCredentials();
@@ -440,7 +543,7 @@ export function SimulatorCredentialCard() {
   );
 }
 
-/** Settings → Credentials: central GitLab and Atlassian (Jira & Confluence) credentials */
+/** Settings → Credentials: central GitLab, Atlassian (Jira & Confluence) and Jenkins credentials */
 export function CredentialsSettingsView() {
   const lang = useLang();
   const { error } = useCredentials();
@@ -454,6 +557,7 @@ export function CredentialsSettingsView() {
         <SimulatorCredentialCard />
         <GitlabCredentialCard />
         <AtlassianCredentialCard />
+        <JenkinsCredentialCard />
       </div>
     </SettingsPage>
   );

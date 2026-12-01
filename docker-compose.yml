@@ -68,6 +68,9 @@ services:
       - ATLASSIAN_CONFLUENCE_URL=${ATLASSIAN_CONFLUENCE_URL:-}
       - ATLASSIAN_KIND=${ATLASSIAN_KIND:-}
       - ATLASSIAN_NAME=${ATLASSIAN_NAME:-}
+      # Optional default Jenkins server URL shown under Settings -> Credentials (JENKINS_ALLOW_PRIVATE=1 allows http:// and LAN hosts)
+      - JENKINS_URL=${JENKINS_URL:-}
+      - JENKINS_ALLOW_PRIVATE=${JENKINS_ALLOW_PRIVATE:-}
       # Daily full backup (database + encrypted attachments) in data/backups; how many to keep, 0 = off.
       # Only the default: admins change it under Settings → Administration → Backups. The key is never in a backup
       - BACKUP_KEEP=${BACKUP_KEEP:-7}

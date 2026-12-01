@@ -13,7 +13,7 @@ export interface CockpitRouterOptions {
   standaloneUser?: UserRecord;
 }
 
-const PROVIDERS: CockpitProvider[] = ['gitlab', 'jira'];
+const PROVIDERS: CockpitProvider[] = ['gitlab', 'jira', 'jenkins'];
 
 function vars(raw: unknown): Record<string, string> {
   const out: Record<string, string> = {};
@@ -71,9 +71,23 @@ export function cockpitRouter(opts: CockpitRouterOptions): express.Router {
     })
   );
 
+  router.put(
+    '/connections/jenkins',
+    rateLimit(30, 10 * 60_000),
+    handle(async (req, res) => {
+      try {
+        const conn = await service.connectJenkins(req.user!.id, req.body ?? {});
+        audit.record('cockpit_connected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: `jenkins ${new URL(conn.url).host}` });
+        res.json(service.connections(req.user!.id));
+      } catch (err) {
+        connectFail(res, err);
+      }
+    })
+  );
+
   router.delete('/connections/:provider', (req, res) => {
     const provider = req.params.provider as CockpitProvider;
-    if (!PROVIDERS.includes(provider)) return void res.status(404).json({ error: 'Nicht gefunden' });
+    if (!PROVIDERS.includes(provider) || provider === 'plugin') return void res.status(404).json({ error: 'Nicht gefunden' });
     if (service.disconnect(req.user!.id, provider)) audit.record('cockpit_disconnected', { userId: req.user!.id, username: req.user!.username, ip: req.ip, detail: provider });
     res.json(service.connections(req.user!.id));
   });
@@ -83,7 +97,7 @@ export function cockpitRouter(opts: CockpitRouterOptions): express.Router {
     '/query',
     rateLimit(600, 10 * 60_000),
     handle(async (req, res) => {
-      const widget = normalizeWidget(req.body?.widget);
+      const widget = normalizeWidget(req.body?.widget, service.sourceDefsFor(req.user!.id));
       if (!widget) return void res.status(400).json({ problem: 'invalid' });
       res.json(await service.run(req.user!.id, widget, vars(req.body?.vars), req.body?.fresh === true));
     })

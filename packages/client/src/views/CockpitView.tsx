@@ -404,7 +404,7 @@ export function CockpitView({ id }: { id?: string }) {
       </>
     );
 
-  const noConnection = connections && !connections.gitlab && !connections.jira;
+  const noConnection = connections && !connections.gitlab && !connections.jira && !connections.jenkins;
   const menu: MenuAction[] = [
     { icon: Plus, label: tl(lang, 'cockpit.newDashboard'), onSelect: () => setDialog({ kind: 'new' }) },
     { icon: ClipboardPaste, label: tl(lang, 'cockpit.paste'), onSelect: () => setDialog({ kind: 'paste' }) },

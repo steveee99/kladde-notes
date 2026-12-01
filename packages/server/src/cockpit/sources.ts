@@ -1,8 +1,8 @@
-import type { CockpitParamValue, CockpitProblem, CockpitRow, CockpitValue } from '@kladde/shared';
+import { trimChar, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue } from '@kladde/shared';
 import { RemoteError, type RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
 import type { HttpTransport } from '../confluence/ConfluenceClient.js';
-import type { GitlabConnection, JiraConnection } from './CockpitStore.js';
+import type { GitlabConnection, JenkinsConnection, JiraConnection } from './CockpitStore.js';
 
 /*
  * The sources of the cockpit (shared/cockpit.ts names their parameters and fields). Each one asks fixed endpoints of
@@ -51,6 +51,12 @@ const pageUrl = (v: unknown, origin: string): string | undefined => {
 const param = (p: Params, key: string): string => (typeof p[key] === 'string' ? (p[key] as string).trim() : '');
 const list = (p: Params, key: string): string[] => (Array.isArray(p[key]) ? (p[key] as string[]) : []);
 const enc = encodeURIComponent;
+const encSegs = (p: string): string => p.split('/').filter(Boolean).map(enc).join('/');
+const linksOf = (entries: [string, string | undefined][]): { links: Record<string, string> } | Record<string, never> => {
+  const out: Record<string, string> = {};
+  for (const [k, v] of entries) if (v) out[k] = v;
+  return Object.keys(out).length ? { links: out } : {};
+};
 /** Project and group paths as GitLab writes them */
 const isPath = (s: string) => /^[A-Za-z0-9_.][A-Za-z0-9_./-]{0,250}$/.test(s) && !s.includes('..') && !s.includes('//');
 const JIRA_KEY = /\b([A-Z][A-Z0-9]{1,9}-\d{1,7})\b/;
@@ -128,13 +134,18 @@ export async function gitlabMergeRequests(a: GitlabAccess, p: Params): Promise<C
     const projectId = num(mr?.project_id);
     if (!mr || iid === null || projectId === null) return [];
     const ref = text(obj(mr.references)?.full, 300) ?? '';
+    const projectPath = ref.includes('!') ? ref.slice(0, ref.lastIndexOf('!')) : null;
     const title = text(mr.title) ?? '';
     const branch = text(mr.source_branch, 200);
+    const target = text(mr.target_branch, 200);
+    const author = text(obj(mr.author)?.username, 100);
+    const mrUrl = pageUrl(mr.web_url, origin);
+    const projectUrl = projectPath && isPath(projectPath) ? `${origin}/${encSegs(projectPath)}` : undefined;
     const values: Record<string, CockpitValue> = {
       iid: `!${iid}`,
       title,
-      project: ref.includes('!') ? ref.slice(0, ref.lastIndexOf('!')) : null,
-      author: text(obj(mr.author)?.username, 100),
+      project: projectPath,
+      author,
       assignees: names(mr.assignees),
       reviewers: names(mr.reviewers),
       state: text(mr.state, 40),
@@ -143,13 +154,27 @@ export async function gitlabMergeRequests(a: GitlabAccess, p: Params): Promise<C
       conflicts: mr.has_conflicts === true,
       labels: strings(mr.labels),
       branch,
-      target: text(mr.target_branch, 200),
+      target,
       jira: JIRA_KEY.exec(`${title} ${branch ?? ''}`)?.[1] ?? null,
       comments: num(mr.user_notes_count),
       created: time(mr.created_at),
       updated: time(mr.updated_at),
     };
-    return [{ id: `mr:${projectId}!${iid}`, url: pageUrl(mr.web_url, origin), values }];
+    return [
+      {
+        id: `mr:${projectId}!${iid}`,
+        url: mrUrl,
+        ...linksOf([
+          ['iid', mrUrl],
+          ['title', mrUrl],
+          ['project', projectUrl],
+          ['branch', projectUrl && branch ? `${projectUrl}/-/tree/${enc(branch)}` : undefined],
+          ['target', projectUrl && target ? `${projectUrl}/-/tree/${enc(target)}` : undefined],
+          ['author', author ? pageUrl(obj(mr.author)?.web_url, origin) ?? `${origin}/${enc(author)}` : undefined],
+        ]),
+        values,
+      },
+    ];
   });
 }
 
@@ -169,10 +194,16 @@ export async function gitlabBranches(a: GitlabAccess, p: Params): Promise<Cockpi
     const name = text(b?.name, 250);
     if (!b || !name) return [];
     const commit = obj(b.commit);
+    const branchUrl = pageUrl(b.web_url, origin);
+    const commitUrl = pageUrl(commit?.web_url, origin);
     return [
       {
         id: `branch:${project}:${name}`,
-        url: pageUrl(b.web_url, origin),
+        url: branchUrl,
+        ...linksOf([
+          ['name', branchUrl],
+          ['commit', commitUrl],
+        ]),
         values: {
           name,
           default: b.default === true,
@@ -210,17 +241,26 @@ export async function gitlabProjects(a: GitlabAccess, p: Params): Promise<Cockpi
     const id = num(pr?.id);
     if (!pr || id === null) return [];
     const path = text(pr.path_with_namespace, 250);
+    const ns = text(obj(pr.namespace)?.full_path, 250) ?? parentPath(path);
+    const defaultBranch = text(pr.default_branch, 200);
+    const prUrl = pageUrl(pr.web_url, origin);
     return [
       {
         id: `project:${id}`,
-        url: pageUrl(pr.web_url, origin),
+        url: prUrl,
+        ...linksOf([
+          ['name', prUrl],
+          ['path', prUrl],
+          ['namespace', ns && isPath(ns) ? `${origin}/${encSegs(ns)}` : undefined],
+          ['defaultBranch', prUrl && defaultBranch ? `${prUrl}/-/tree/${enc(defaultBranch)}` : undefined],
+        ]),
         values: {
           name: text(pr.name, 200),
           path,
-          namespace: text(obj(pr.namespace)?.full_path, 250) ?? parentPath(path),
+          namespace: ns,
           description: text(pr.description),
           visibility: text(pr.visibility, 20),
-          defaultBranch: text(pr.default_branch, 200),
+          defaultBranch,
           topics: strings(pr.topics ?? pr.tag_list),
           archived: pr.archived === true,
           stars: num(pr.star_count),
@@ -251,14 +291,21 @@ export async function gitlabGroups(a: GitlabAccess, p: Params): Promise<CockpitR
     const id = num(g?.id);
     if (!g || id === null) return [];
     const path = text(g.full_path, 250);
+    const parent = parentPath(path);
+    const gUrl = pageUrl(g.web_url, origin);
     return [
       {
         id: `group:${id}`,
-        url: pageUrl(g.web_url, origin),
+        url: gUrl,
+        ...linksOf([
+          ['name', gUrl],
+          ['path', gUrl],
+          ['parent', parent && isPath(parent) ? `${origin}/groups/${encSegs(parent)}` : undefined],
+        ]),
         values: {
           name: text(g.name, 200),
           path,
-          parent: parentPath(path),
+          parent,
           description: text(g.description),
           visibility: text(g.visibility, 20),
           created: time(g.created_at),
@@ -337,9 +384,15 @@ export async function gitlabCompare(a: GitlabAccess, p: Params): Promise<{ rows:
   }
   const rows = candidates.map((c): CockpitRow => {
     const short = text(c.json.short_id, 20) ?? c.sha.slice(0, 8);
+    const cUrl = pageUrl(c.json.web_url, origin);
     return {
       id: `commit:${project}:${c.sha}`,
-      url: pageUrl(c.json.web_url, origin),
+      url: cUrl,
+      ...linksOf([
+        ['sha', cUrl],
+        ['title', cUrl],
+        ['project', `${origin}/${encSegs(project)}`],
+      ]),
       values: {
         sha: short,
         title: c.title,
@@ -370,11 +423,11 @@ async function pool<T, R>(items: T[], n: number, fn: (item: T) => Promise<R>): P
 }
 
 /**
- * Failed CI jobs across repositories. GitLab has no endpoint over all projects, so the projects come first (the
- * listed ones, a group's, or the user's recently active ones), then the recent jobs of each. With `latestOnly` a job
- * counts only while its latest run (per project, branch and name) failed, so a fixed job drops out.
+ * Recent CI jobs across repositories. GitLab has no endpoint over all projects, so the projects come first (the
+ * listed ones, a group's, or the user's recently active ones), then the recent jobs of each. Returns all statuses
+ * so widgets can show status tables, heatmaps of recent runs, or filter down to failed jobs.
  */
-export async function gitlabFailedJobs(a: GitlabAccess, p: Params, now = Date.now()): Promise<{ rows: CockpitRow[]; partial: boolean }> {
+export async function gitlabJobs(a: GitlabAccess, p: Params, now = Date.now()): Promise<{ rows: CockpitRow[]; partial: boolean }> {
   const origin = new URL(a.host.url).origin;
   const since = now - (SPAN_HOURS[param(p, 'since')] ?? 24) * 3_600_000;
   const maxProjects = Math.min(50, Math.max(1, Number(p.maxProjects) || 20));
@@ -400,14 +453,13 @@ export async function gitlabFailedJobs(a: GitlabAccess, p: Params, now = Date.no
 
   const nameFilter = param(p, 'name').toLowerCase();
   const ref = param(p, 'ref');
-  const latestOnly = p.latestOnly !== false;
+  const latestOnly = p.latestOnly === true;
   const withAllowed = p.allowFailure === true;
   let failedProjects = 0;
   const perProject = await pool(projects, 5, async (project) => {
-    const q = latestOnly ? 'scope[]=failed&scope[]=success&per_page=100' : 'scope[]=failed&per_page=100';
     let data: unknown;
     try {
-      data = await gitlabGet(a, `/projects/${project.id}/jobs?${q}`, 4 * 1024 * 1024);
+      data = await gitlabGet(a, `/projects/${project.id}/jobs?per_page=100`, 4 * 1024 * 1024);
     } catch (err) {
       // A project without CI or without access to its jobs is left out; the others still show
       failedProjects++;
@@ -415,7 +467,7 @@ export async function gitlabFailedJobs(a: GitlabAccess, p: Params, now = Date.no
       return [];
     }
     if (!Array.isArray(data)) return [];
-    const latest = new Map<string, Json>();
+    const picked = new Map<string, Json>();
     for (const raw of data) {
       const job = obj(raw);
       if (!job) continue;
@@ -427,25 +479,33 @@ export async function gitlabFailedJobs(a: GitlabAccess, p: Params, now = Date.no
       if (ref && jobRef !== ref) continue;
       const key = `${jobRef}\n${name}`;
       // The list is newest first: the first job of a key is its latest run
-      if (!latest.has(key)) latest.set(key, job);
-      else if (!latestOnly && job.status === 'failed') latest.set(`${key}\n${String(job.id)}`, job);
+      if (!picked.has(key)) picked.set(key, job);
+      else if (!latestOnly) picked.set(`${key}\n${String(job.id)}`, job);
     }
-    return [...latest.values()].flatMap((job): CockpitRow[] => {
-      if (job.status !== 'failed') return [];
-      if (job.allow_failure === true && !withAllowed) return [];
+    const projUrl = `${origin}/${encSegs(project.path)}`;
+    return [...picked.values()].flatMap((job): CockpitRow[] => {
+      if (job.status === 'failed' && job.allow_failure === true && !withAllowed) return [];
       const id = num(job.id);
       if (id === null) return [];
       const pipeline = num(obj(job.pipeline)?.id);
+      const jobUrl = pageUrl(job.web_url, origin);
+      const jobRef = text(job.ref, 200);
       return [
         {
           id: `job:${project.path}:${id}`,
-          url: pageUrl(job.web_url, origin),
+          url: jobUrl,
+          ...linksOf([
+            ['name', jobUrl],
+            ['project', projUrl],
+            ['pipeline', pipeline === null ? undefined : `${projUrl}/-/pipelines/${pipeline}`],
+            ['ref', jobRef ? `${projUrl}/-/tree/${enc(jobRef)}` : undefined],
+          ]),
           values: {
             name: text(job.name, 200),
             stage: text(job.stage, 100),
             project: project.path,
-            ref: text(job.ref, 200),
-            status: 'failed',
+            ref: jobRef,
+            status: text(job.status, 40) ?? 'unknown',
             reason: text(job.failure_reason, 100),
             user: text(obj(job.user)?.username, 100),
             commit: text(obj(job.commit)?.title, 200),
@@ -460,6 +520,8 @@ export async function gitlabFailedJobs(a: GitlabAccess, p: Params, now = Date.no
   });
   return { rows: perProject.flat(), partial: failedProjects > 0 && failedProjects < projects.length };
 }
+
+export const gitlabFailedJobs = gitlabJobs;
 
 // ------------------------------------------------------------------ Jira
 
@@ -534,10 +596,20 @@ export class JiraClient {
       const status = obj(f.status);
       const cat = text(obj(status?.statusCategory)?.key, 40);
       const due = typeof f.duedate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(f.duedate) ? Date.parse(`${f.duedate}T00:00:00Z`) : null;
+      const basePath = `${origin}${new URL(this.base).pathname.replace(/\/+$/, '')}`;
+      const issueUrl = `${basePath}/browse/${enc(key)}`;
+      const projectKey = text(obj(f.project)?.key, 40);
+      const parentKey = text(obj(f.parent)?.key, 40);
       return [
         {
           id: `jira:${key}`,
-          url: `${origin}${new URL(this.base).pathname.replace(/\/+$/, '')}/browse/${enc(key)}`,
+          url: issueUrl,
+          ...linksOf([
+            ['key', issueUrl],
+            ['title', issueUrl],
+            ['project', projectKey ? `${basePath}/browse/${enc(projectKey)}` : undefined],
+            ['parent', parentKey ? `${basePath}/browse/${enc(parentKey)}` : undefined],
+          ]),
           values: {
             key,
             title: text(f.summary),
@@ -547,8 +619,8 @@ export class JiraClient {
             priority: text(obj(f.priority)?.name, 80),
             assignee: text(obj(f.assignee)?.displayName, 100),
             reporter: text(obj(f.reporter)?.displayName, 100),
-            project: text(obj(f.project)?.key, 40),
-            parent: text(obj(f.parent)?.key, 40),
+            project: projectKey,
+            parent: parentKey,
             labels: strings(f.labels),
             due,
             created: time(f.created),
@@ -557,5 +629,208 @@ export class JiraClient {
         },
       ];
     });
+  }
+}
+
+// ------------------------------------------------------------------ Jenkins
+
+const MAX_JENKINS_RESPONSE = 8 * 1024 * 1024;
+const isSafeJenkinsPath = (s: string) => s.length <= 250 && !s.includes('..') && !s.includes('//') && !s.includes('?') && !s.includes('#') && !s.includes('\\');
+const jenkinsJobSegments = (p: string): string =>
+  p
+    .split('/')
+    .filter(Boolean)
+    .map((seg) => `/job/${enc(seg)}`)
+    .join('');
+
+function jenkinsBuildStatus(building: unknown, result: unknown): string {
+  if (building === true) return 'running';
+  switch (typeof result === 'string' ? result.toUpperCase() : '') {
+    case 'SUCCESS':
+      return 'success';
+    case 'FAILURE':
+      return 'failed';
+    case 'UNSTABLE':
+      return 'unstable';
+    case 'ABORTED':
+      return 'aborted';
+    case 'NOT_BUILT':
+      return 'not_built';
+    default:
+      return 'pending';
+  }
+}
+
+function jenkinsTriggeredBy(actions: unknown): string | null {
+  if (!Array.isArray(actions)) return null;
+  for (const act of actions) {
+    const causes = obj(act)?.causes;
+    if (!Array.isArray(causes)) continue;
+    for (const c of causes) {
+      const co = obj(c);
+      const user = text(co?.userName, 100) ?? text(co?.shortDescription, 120);
+      if (user) return user;
+    }
+  }
+  return null;
+}
+
+function jenkinsChangeSummary(b: Json): string | null {
+  const sets = Array.isArray(b.changeSets) ? b.changeSets : b.changeSet ? [b.changeSet] : [];
+  for (const s of sets) {
+    const items = obj(s)?.items;
+    if (!Array.isArray(items)) continue;
+    for (const it of items) {
+      const msg = typeof obj(it)?.msg === 'string' ? (obj(it)!.msg as string).split(/\r?\n/)[0] : null;
+      const clean = text(msg, 200);
+      if (clean) return clean;
+    }
+  }
+  return null;
+}
+
+/** Jenkins REST API: HTTP Basic Auth (username + API token), `tree=` projection over folders/views/jobs */
+export class JenkinsClient {
+  private readonly base: string;
+  private readonly origin: string;
+  private readonly auth: string;
+
+  constructor(
+    private readonly conn: Pick<JenkinsConnection, 'url' | 'username' | 'token'>,
+    private readonly transport: HttpTransport
+  ) {
+    this.base = trimChar(conn.url.trim(), '/');
+    this.origin = new URL(this.base).origin;
+    this.auth = `Basic ${Buffer.from(`${conn.username}:${conn.token}`).toString('base64')}`;
+  }
+
+  private async get(url: string, allowNotFound = false): Promise<{ status: number; data: unknown }> {
+    const res = await this.transport({
+      method: 'GET',
+      url: new URL(url),
+      headers: { Authorization: this.auth, Accept: 'application/json', 'User-Agent': 'Kladde' },
+    }).catch(() => {
+      throw new CockpitError('unreachable');
+    });
+    if (res.status === 401 || res.status === 403) throw new CockpitError('no_access');
+    if (res.status === 429) throw new CockpitError('upstream_limit');
+    if (res.status === 404) {
+      if (allowNotFound) return { status: 404, data: null };
+      throw new CockpitError('not_found');
+    }
+    if (res.status < 200 || res.status >= 300 || res.body.length > MAX_JENKINS_RESPONSE) throw new CockpitError('unreachable');
+    try {
+      return { status: res.status, data: JSON.parse(res.body.toString('utf8')) };
+    } catch {
+      throw new CockpitError('unreachable');
+    }
+  }
+
+  async myself(): Promise<{ displayName: string }> {
+    const meRes = await this.get(`${this.base}/me/api/json`, true);
+    if (meRes.status !== 404) {
+      const me = obj(meRes.data);
+      const id = text(me?.id, 120);
+      const full = text(me?.fullName, 120);
+      if (!me || (!id && !full) || id === 'anonymous') throw new CockpitError('no_access');
+      return { displayName: full ?? id ?? this.conn.username };
+    }
+    const whoRes = await this.get(`${this.base}/whoAmI/api/json`);
+    const who = obj(whoRes.data);
+    const name = text(who?.name, 120);
+    if (!who || who.authenticated !== true || !name || name === 'anonymous') throw new CockpitError('no_access');
+    return { displayName: name };
+  }
+
+  async builds(p: Params): Promise<CockpitRow[]> {
+    const folder = trimChar(param(p, 'folder'), '/');
+    const view = param(p, 'view');
+    const jobFilter = trimChar(param(p, 'job'), '/');
+    if ((folder && !isSafeJenkinsPath(folder)) || (jobFilter && !isSafeJenkinsPath(jobFilter))) throw new CockpitError('invalid', 'path');
+    if (view && (!isSafeJenkinsPath(view) || view.includes('/'))) throw new CockpitError('invalid', 'view');
+
+    const perJob = Math.min(30, Math.max(1, Math.round(Number(p.perJob) || 10)));
+    const latestOnly = p.latestOnly === true;
+    const buildTree = 'number,result,building,timestamp,duration,url,displayName,actions[causes[userName,shortDescription]],changeSet[items[msg]],changeSets[items[msg]]';
+    const jobLeaf = `name,fullName,url,builds[${buildTree}]{0,${perJob}}`;
+    const tree = `name,fullName,url,builds[${buildTree}]{0,${perJob}},jobs[${jobLeaf},jobs[${jobLeaf},jobs[${jobLeaf}]]]`;
+
+    let rootData: unknown = null;
+    if (!folder && !view && jobFilter && jobFilter.includes('/')) {
+      const direct = await this.get(`${this.base}${jenkinsJobSegments(jobFilter)}/api/json?tree=${enc(tree)}`, true);
+      if (direct.status !== 404) rootData = direct.data;
+    }
+    if (!rootData) {
+      const scopeUrl = `${this.base}${folder ? jenkinsJobSegments(folder) : ''}${view ? `/view/${enc(view)}` : ''}/api/json?tree=${enc(tree)}`;
+      rootData = (await this.get(scopeUrl)).data;
+    }
+
+    const jobsList: { fullName: string; jobUrl?: string; builds: Json[] }[] = [];
+    const seen = new Set<string>();
+    const walk = (node: unknown, prefix: string, depth: number) => {
+      if (depth > 4) return;
+      const o = obj(node);
+      if (!o) return;
+      const name = text(o.name, 200) ?? '';
+      const fullName = text(o.fullName, 250) ?? (prefix && name ? `${prefix}/${name}` : prefix || name);
+      if (Array.isArray(o.builds) && fullName && !seen.has(fullName)) {
+        seen.add(fullName);
+        const builds = o.builds.map(obj).filter((b): b is Json => !!b && num(b.number) !== null);
+        if (builds.length) jobsList.push({ fullName, jobUrl: pageUrl(o.url, this.origin), builds });
+      }
+      if (Array.isArray(o.jobs)) {
+        for (const child of o.jobs) walk(child, fullName, depth + 1);
+      }
+    };
+    walk(rootData, folder, 0);
+
+    const needle = jobFilter.toLowerCase();
+    const matched = needle
+      ? jobsList.filter((j) => {
+          const low = j.fullName.toLowerCase();
+          const leaf = (j.fullName.split('/').pop() ?? j.fullName).toLowerCase();
+          return low === needle || low.includes(needle) || leaf.includes(needle);
+        })
+      : jobsList;
+
+    const rows: CockpitRow[] = [];
+    for (const j of matched.slice(0, 60)) {
+      const sortedBuilds = [...j.builds].sort((a, b) => (num(b.timestamp) ?? 0) - (num(a.timestamp) ?? 0) || (num(b.number) ?? 0) - (num(a.number) ?? 0));
+      const picked = latestOnly ? sortedBuilds.slice(0, 1) : sortedBuilds.slice(0, perJob);
+      const slash = j.fullName.lastIndexOf('/');
+      const parentFolder = slash > 0 ? j.fullName.slice(0, slash) : null;
+      const folderUrl = parentFolder ? pageUrl(`${this.base}${jenkinsJobSegments(parentFolder)}`, this.origin) : undefined;
+      for (const b of picked) {
+        const bNum = num(b.number)!;
+        const ts = num(b.timestamp);
+        const durMs = num(b.duration);
+        const building = b.building === true;
+        const finished = ts !== null ? (!building && durMs !== null ? ts + durMs : ts) : null;
+        const fallbackUrl = j.jobUrl ? `${trimChar(j.jobUrl, '/')}/${bNum}/` : undefined;
+        const buildUrl = pageUrl(b.url, this.origin) ?? pageUrl(fallbackUrl, this.origin);
+        rows.push({
+          id: `jenkins:${j.fullName}#${bNum}`,
+          url: buildUrl,
+          ...linksOf([
+            ['number', buildUrl],
+            ['title', buildUrl],
+            ['job', j.jobUrl],
+            ['folder', folderUrl],
+          ]),
+          values: {
+            job: j.fullName,
+            number: `#${bNum}`,
+            title: text(b.displayName, 200) ?? `${j.fullName} #${bNum}`,
+            status: jenkinsBuildStatus(building, b.result),
+            folder: parentFolder,
+            triggeredBy: jenkinsTriggeredBy(b.actions),
+            commit: jenkinsChangeSummary(b),
+            duration: durMs !== null && durMs >= 0 ? Math.round(durMs / 1000) : null,
+            finished,
+          },
+        });
+      }
+    }
+    return rows.sort((a, b) => (num(b.values.finished) ?? 0) - (num(a.values.finished) ?? 0));
   }
 }

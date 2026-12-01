@@ -14,6 +14,7 @@ import {
   parseDashboardNote,
   parseFrontmatter,
   serializeDashboard,
+  setPluginCockpitSources,
   splitPath,
   widgetVariables,
   type CockpitConnections,
@@ -114,6 +115,7 @@ export async function refreshConnections(): Promise<CockpitConnections | null> {
     .then((c) => {
       connections = c;
       connectionsError = '';
+      setPluginCockpitSources(c.pluginSources ?? []);
       return c;
     })
     .catch((err) => {
@@ -135,6 +137,7 @@ export function ensureConnections(): Promise<CockpitConnections | null> {
 export function setConnections(next: CockpitConnections): void {
   connections = next;
   connectionsError = '';
+  setPluginCockpitSources(next.pluginSources ?? []);
   // A new token answers differently: every widget asks again
   results.clear();
   emit();
@@ -146,7 +149,7 @@ export function useConnections(): { connections: CockpitConnections | null; erro
 }
 
 /** A connection request; the server answers a failed check with a problem code */
-export async function saveConnection(provider: 'gitlab' | 'jira', body: Record<string, unknown>): Promise<CockpitConnections> {
+export async function saveConnection(provider: 'gitlab' | 'jira' | 'jenkins', body: Record<string, unknown>): Promise<CockpitConnections> {
   try {
     const next = await api<CockpitConnections>(`/cockpit/connections/${provider}`, { method: 'PUT', json: body });
     setConnections(next);
@@ -160,7 +163,7 @@ export async function saveConnection(provider: 'gitlab' | 'jira', body: Record<s
   }
 }
 
-export async function removeConnection(provider: 'gitlab' | 'jira'): Promise<void> {
+export async function removeConnection(provider: 'gitlab' | 'jira' | 'jenkins'): Promise<void> {
   setConnections(await api<CockpitConnections>(`/cockpit/connections/${provider}`, { method: 'DELETE' }));
 }
 
