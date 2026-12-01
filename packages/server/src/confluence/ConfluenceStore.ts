@@ -5,6 +5,8 @@ import { DataCipher } from '../crypto.js';
 
 /** The saved connection, token included (server side only) */
 export interface ConfluenceAccount {
+  /** Admin-configured Atlassian server id when selected from the list */
+  instanceId?: string;
   url: string;
   kind: ConfluenceKind;
   email: string;

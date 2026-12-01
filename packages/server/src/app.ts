@@ -2,7 +2,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import type { DatabaseSync } from 'node:sqlite';
-import { APP_VERSION, type AdminStatus, type Me } from '@kladde/shared';
+import { APP_VERSION, parseFeatureDefaults, type AdminStatus, type Me } from '@kladde/shared';
 import { rateLimit } from './http.js';
 import { DataCipher } from './crypto.js';
 import { AvatarStore } from './AvatarStore.js';
@@ -55,6 +55,9 @@ import { RemoteFetcher } from './remote/RemoteFetcher.js';
 import { remoteRouter } from './remote/router.js';
 import { GitlabCards } from './remote/GitlabCards.js';
 import { RemoteSnapshotStore, RemoteSync, remoteSyncHours } from './remote/RemoteSync.js';
+import { AtlassianInstances } from './atlassian/AtlassianInstances.js';
+import { CredentialsService } from './credentials/CredentialsService.js';
+import { credentialsRouter } from './credentials/router.js';
 import { confluenceRouter } from './confluence/router.js';
 import { CockpitStore } from './cockpit/CockpitStore.js';
 import { CockpitService, cockpitHosts } from './cockpit/CockpitService.js';
@@ -156,6 +159,9 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   const startedAt = opts.startedAt ?? Date.now();
   const cipher = DataCipher.fromEnv(opts.dataDir, env);
   const online = onlineModeFromEnv(env) && !opts.standalone;
+  const { defaults: defaultFeatures, unknown: unknownDefaultFeatures } = parseFeatureDefaults(env.DEFAULT_FEATURES);
+  if (unknownDefaultFeatures.length) console.warn(`DEFAULT_FEATURES: unbekannte Funktion(en): ${unknownDefaultFeatures.join(', ')}`);
+  const serverSettings = new ServerSettings(opts.db);
   const users = new UserStore(opts.db);
   const audit = new AuditLog(opts.db);
   const live = new LiveUpdates();
@@ -191,7 +197,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     processActions?.onNoteChange(event);
     plugins?.onNoteChange(event);
   });
-  processActions = new ProcessActions({ db: opts.db, cipher, notes, users, notifications });
+  processActions = new ProcessActions({ db: opts.db, cipher, notes, users, notifications, defaultFeatures });
   // Git sync was removed: its working copies (plain Markdown of the notes) must not stay on disk
   fs.rmSync(path.join(opts.dataDir, 'git'), { recursive: true, force: true });
   const files = new FileStore(opts.db, cipher, opts.dataDir);
@@ -221,10 +227,15 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   const attachmentIndexer = new AttachmentIndexer(files, attachmentTexts, ocrFromEnv(env, opts.dataDir));
   files.onSaved((id, mime) => attachmentIndexer.enqueue(id, mime));
   const attachmentSearch = { files, texts: attachmentTexts, ocr: !!attachmentIndexer.ocr };
-  // Confluence (#48): https only; private addresses (an intranet Confluence) only when the admin allows them
-  const confluenceAllowPrivate = ['1', 'true'].includes(env.CONFLUENCE_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
+  // Admin-configured Atlassian servers (Cloud + Data Center) and Confluence (#48)
+  const atlassianInstances = new AtlassianInstances(env, serverSettings, cipher);
+  const atlassianAllowPrivate = ['1', 'true'].includes(env.ATLASSIAN_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
+  const confluenceAllowPrivate = atlassianAllowPrivate || ['1', 'true'].includes(env.CONFLUENCE_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
+  const confluencePublicTransport = opts.confluenceTransport ?? httpsTransport({ allowPrivate: confluenceAllowPrivate });
+  const confluenceAdminTransport = opts.confluenceTransport ?? httpsTransport({ allowPrivate: true });
   confluence = new ConfluenceSync(new ConfluenceStore(opts.db, cipher), notes, files, {
-    transport: opts.confluenceTransport ?? httpsTransport({ allowPrivate: confluenceAllowPrivate }),
+    transport: confluencePublicTransport,
+    transportForUrl: (url) => (atlassianInstances.isAdminUrl(url) ? confluenceAdminTransport : confluencePublicTransport),
   });
   const avatars = new AvatarStore(opts.db, cipher, opts.dataDir);
   const standaloneUser = opts.standalone ? ensureStandaloneUser(users) : undefined;
@@ -242,6 +253,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     backup: backupDir ? () => void backupDatabase(opts.db, backupDir) : undefined,
     notifications,
     groupMembers: (groupId) => groupStore.memberIds(groupId),
+    defaultFeatures,
   });
   const push = opts.standalone ? undefined : new PushStore(opts.db, cipher, allowedPushHosts(env));
   const pushSubject = vapidSubject(env, opts.publicUrl);
@@ -268,13 +280,14 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     publicUrl: opts.publicUrl,
     standaloneUser,
     pluginTools: plugins.count ? (userId) => plugins!.mcpTools(userId) : undefined,
+    defaultFeatures,
   });
 
   if (mirror) for (const u of users.listUsers()) mirror.writeAll(u.id, notes.allOf(u.id));
 
   const backups =
     opts.backup && !opts.standalone
-      ? new BackupService({ db: opts.db, dataDir: opts.dataDir, backupDir: opts.backup.dir, settings: new ServerSettings(opts.db), defaultKeep: opts.backup.defaultKeep })
+      ? new BackupService({ db: opts.db, dataDir: opts.dataDir, backupDir: opts.backup.dir, settings: serverSettings, defaultKeep: opts.backup.defaultKeep })
       : undefined;
   // While a restore waits for the restart nothing may change the database any more
   let maintenance = false;
@@ -373,6 +386,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     next();
   });
 
+  const defaultFeaturesPayload = Object.keys(defaultFeatures).length ? { defaultFeatures } : {};
   const meFor = (record: UserRecord): Me => {
     const user = users.getUser(record.id) ?? record;
     if (standaloneUser) {
@@ -384,11 +398,12 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         hasPassword: false,
         isAdmin: false,
         avatarUrl: user.avatarUrl,
-      displayName: user.displayName,
+        displayName: user.displayName,
         accent: user.accent,
         standalone: true,
         dataDir: opts.dataDir,
         transcription: !!transcriber,
+        ...defaultFeaturesPayload,
       };
     }
     return {
@@ -400,10 +415,11 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
       isAdmin: user.isAdmin,
       avatarUrl: user.avatarUrl,
       displayName: user.displayName,
-        accent: user.accent,
+      accent: user.accent,
       externalLogins: users.externalLoginsOf(user.id),
       transcription: !!transcriber,
       ...(online ? { online: true } : {}),
+      ...defaultFeaturesPayload,
     };
   };
 
@@ -426,6 +442,8 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         audit,
         transcription: !!transcriber,
         online,
+        defaultFeatures,
+        avatars,
         publicUrl: opts.publicUrl,
         secureCookies: opts.isProduction && (opts.publicUrl?.startsWith('https://') ?? false),
         devLogin: !opts.isProduction && env.DEV_LOGIN === '1',
@@ -444,7 +462,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     app.use('/api/import', imports.bearerRouter);
     app.use('/api/import-tokens', imports.accountRouter);
     // Apple Shortcuts (#46): bearer shortcut tokens, their own body limits like the import
-    const shortcuts = shortcutsRouters({ users, notes, files, tokens: new ShortcutTokenStore(opts.db), audit, publicUrl: opts.publicUrl });
+    const shortcuts = shortcutsRouters({ users, notes, files, tokens: new ShortcutTokenStore(opts.db), audit, publicUrl: opts.publicUrl, defaultFeatures });
     app.use('/api/shortcuts', shortcuts.bearerRouter);
     app.use('/api/shortcut-tokens', shortcuts.accountRouter);
     // Calendar feeds: the feed is read by calendar apps through its secret address (no cookies)
@@ -470,21 +488,36 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   // Account export as ZIP (#93): built in the background, the settings poll until it is ready
   const accountExports = new AccountExportService({ notes, files, dataDir: opts.dataDir, pluginFiles: plugins.count ? (userId) => plugins!.exportFiles(userId) : undefined });
   app.use('/api/account-export', accountExportRouter({ users, exports: accountExports, audit, standaloneUser }));
-  app.use('/api/confluence', confluenceRouter({ users, sync: confluence, audit, allowPrivate: confluenceAllowPrivate, standaloneUser }));
+  app.use('/api/confluence', confluenceRouter({ users, sync: confluence, audit, allowPrivate: confluenceAllowPrivate, atlassianInstances, standaloneUser }));
   // Remote notes: Markdown from GitLab/GitHub, read live with the access configured for everyone
-  const remoteInstances = new RemoteInstances(env, new ServerSettings(opts.db), cipher);
+  const remoteInstances = new RemoteInstances(env, serverSettings, cipher);
   const remoteFetcher = new RemoteFetcher(remoteInstances);
   // Synced ones (`sync: true`) are read every REMOTE_SYNC_HOURS and kept as an encrypted copy (search, offline)
   remoteSync = new RemoteSync(new RemoteSnapshotStore(opts.db, cipher), notes, remoteFetcher, remoteSyncHours(env) * 3_600_000);
   // Development cockpit: GitLab/Jira widgets with each user's own tokens; GitLab only on the configured instances
+  const jiraAllowPrivate = atlassianAllowPrivate || ['1', 'true'].includes(env.JIRA_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
+  const jiraPublicTransport = opts.jiraTransport ?? httpsTransport({ allowPrivate: jiraAllowPrivate });
+  const jiraAdminTransport = opts.jiraTransport ?? httpsTransport({ allowPrivate: true });
   const cockpit = new CockpitService(new CockpitStore(opts.db, cipher), {
     gitlabHosts: cockpitHosts(() => remoteInstances.gitlabHosts(), env, gitlabConfigFromEnv(env)),
+    atlassianInstances: () => atlassianInstances.active(),
     fetcher: remoteFetcher,
-    jiraTransport: opts.jiraTransport ?? httpsTransport({ allowPrivate: ['1', 'true'].includes(env.JIRA_ALLOW_PRIVATE?.trim().toLowerCase() ?? '') }),
-    jiraAllowPrivate: ['1', 'true'].includes(env.JIRA_ALLOW_PRIVATE?.trim().toLowerCase() ?? ''),
+    jiraTransport: jiraPublicTransport,
+    jiraTransportForUrl: (url) => (atlassianInstances.isAdminUrl(url) ? jiraAdminTransport : jiraPublicTransport),
+    jiraAllowPrivate,
     simulator: opts.cockpitSimulator,
   });
-  cockpitWatch = new CockpitWatch({ service: cockpit, notifications, isPerson: (id) => !!users.getUser(id), features: (id) => featuresOf(notes, id) });
+  const credentials = new CredentialsService({
+    cockpit,
+    confluence,
+    atlassianInstances,
+    jiraAllowPrivate,
+    confluenceAllowPrivate,
+    isSimulatorJira: opts.cockpitSimulator ? (url) => url === opts.cockpitSimulator!.jiraUrl || url.startsWith(`${opts.cockpitSimulator!.jiraUrl}/`) : undefined,
+    simulatorJiraUrl: opts.cockpitSimulator?.jiraUrl,
+  });
+  cockpitWatch = new CockpitWatch({ service: cockpit, notifications, isPerson: (id) => !!users.getUser(id), features: (id) => featuresOf(notes, id, defaultFeatures) });
+  app.use('/api/credentials', credentialsRouter({ users, service: credentials, audit, standaloneUser }));
   app.use('/api/cockpit', cockpitRouter({ users, service: cockpit, audit, standaloneUser }));
   app.use('/api/process-actions', processActionsRouter({ users, notes, actions: processActions, standaloneUser }));
   app.use('/api/remote-notes', remoteRouter({ users, notes, instances: remoteInstances, fetcher: remoteFetcher, sync: remoteSync, cards: new GitlabCards(remoteInstances, remoteFetcher), standaloneUser }));
@@ -498,6 +531,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         status,
         overview,
         remote: { instances: remoteInstances, fetcher: remoteFetcher },
+        atlassian: atlassianInstances,
         backups,
         onRestore: opts.onRestart,
         enterMaintenance: () => {

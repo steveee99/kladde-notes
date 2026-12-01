@@ -36,7 +36,7 @@ const RULE_URI = 'kladde://memory/rule/';
 /** The fixed instructions plus, with the AI memory on (#94), what it is and the user's rules for assistants */
 function instructionsFor(ctx: ToolContext): string {
   const memory = memoryRulesOf(ctx);
-  const base = featuresOf(ctx.notes, ctx.userId).cockpit.enabled ? `${INSTRUCTIONS} ${PROCESS_INSTRUCTIONS}` : INSTRUCTIONS;
+  const base = featuresOf(ctx.notes, ctx.userId, ctx.defaultFeatures).cockpit.enabled ? `${INSTRUCTIONS} ${PROCESS_INSTRUCTIONS}` : INSTRUCTIONS;
   return memory ? `${base}\n\n${memoryInstructions(memory.folder, memory.rules)}` : base;
 }
 

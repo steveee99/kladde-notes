@@ -1,0 +1,460 @@
+/**
+ * Central external credentials (`/settings/credentials`): GitLab and Atlassian (shared between Jira in Cockpit and
+ * Confluence export). Users pick an admin-configured server (no URL typing needed) or enter a custom server, and
+ * tokens stay encrypted on the server.
+ */
+import { useEffect, useState } from 'react';
+import { safeUrl, type AtlassianKind } from '@kladde/shared';
+import { ConnectionProblem } from '../data/cockpit';
+import { refreshCredentials, removeAtlassianCredential, removeGitlabCredential, saveAtlassianCredential, saveGitlabCredential, useCredentials } from '../data/credentials';
+import { useConfluence } from '../lib/confluence';
+import { Check, Cloud, ExternalLink, Merge, Trash2, Zap } from '../lib/icons';
+import { tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
+import { Dropdown } from './Dropdown';
+import { SettingsPage } from './SettingsPage';
+import { Switch } from './Switch';
+
+const CUSTOM_SERVER = '__custom__';
+
+function problemMessage(err: unknown, lang: Lang): string {
+  if (!(err instanceof ConnectionProblem)) return (err as Error).message;
+  const key: Record<string, I18nKey> = {
+    no_access: 'cockpit.conn.noAccess',
+    unreachable: 'cockpit.conn.unreachable',
+    not_found: 'cockpit.conn.notFound',
+    upstream_limit: 'cockpit.problem.busy',
+    confluence_auth: 'credentials.confluenceAuthHint',
+  };
+  if (err.problem === 'invalid') {
+    if (err.detail === 'token' || err.detail === 'confluence_token') return tl(lang, 'cockpit.conn.badToken');
+    if (err.detail === 'email') return tl(lang, 'cockpit.conn.badEmail');
+    if (err.detail === 'private') return tl(lang, 'cockpit.conn.private');
+    if (err.detail && err.detail !== 'url') return err.detail;
+    return tl(lang, 'cockpit.conn.badUrl');
+  }
+  if (err.problem === 'confluence_unreachable' && err.detail) return err.detail;
+  return tl(lang, key[err.problem] ?? 'cockpit.conn.unreachable');
+}
+
+function useAct() {
+  const [busy, setBusy] = useState('');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+  const lang = useLang();
+  const act = async (what: string, fn: () => Promise<unknown>, done?: string) => {
+    setBusy(what);
+    setError('');
+    setMessage('');
+    try {
+      await fn();
+      if (done) setMessage(done);
+    } catch (err) {
+      setError(problemMessage(err, lang));
+    } finally {
+      setBusy('');
+    }
+  };
+  return { busy, error, message, act };
+}
+
+export function GitlabCredentialCard() {
+  const lang = useLang();
+  const { credentials } = useCredentials();
+  const gl = credentials?.gitlab ?? null;
+  const instances = credentials?.gitlabInstances ?? [];
+  const [instanceId, setInstanceId] = useState('');
+  const [token, setToken] = useState('');
+  const { busy, error, message, act } = useAct();
+  useEffect(() => setInstanceId(gl?.instanceId ?? instances[0]?.id ?? ''), [gl?.instanceId, instances.length]);
+  const host = instances.find((i) => i.id === instanceId);
+  const tokenPage = host ? safeUrl(`${host.url}/-/user_settings/personal_access_tokens?name=Kladde%20Cockpit&scopes=read_api`) : '';
+
+  return (
+    <section className="card space-y-3 p-5" aria-labelledby="credentials-gitlab" data-cockpit-connection="gitlab">
+      <div className="flex items-center gap-2">
+        <Merge size={18} className="text-amber" />
+        <h3 id="credentials-gitlab" className="flex-1 text-title-m text-strong">
+          GitLab
+        </h3>
+        {gl ? <span className="pill bg-green-bg text-green">{tl(lang, 'cockpit.conn.as', { name: `@${gl.username}` })}</span> : <span className="pill bg-raised text-muted">{tl(lang, 'cockpit.conn.none')}</span>}
+      </div>
+      {instances.length === 0 ? (
+        <p className="text-body-s text-muted">{tl(lang, 'cockpit.conn.noInstances')}</p>
+      ) : (
+        <form
+          className="space-y-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void act('save', async () => {
+              await saveGitlabCredential(instanceId, token);
+              setToken('');
+            }, tl(lang, 'cockpit.conn.saved'));
+          }}
+        >
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="block">
+              <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.conn.instance')}</span>
+              <Dropdown aria-label={tl(lang, 'cockpit.conn.instance')} value={instanceId} options={instances.map((i) => ({ value: i.id, label: i.url.replace(/^https?:\/\//, '') }))} onChange={setInstanceId} />
+            </label>
+            <label className="block">
+              <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.conn.gitlabToken')}</span>
+              <input
+                className="input font-mono text-body-s"
+                type="password"
+                autoComplete="off"
+                placeholder={gl ? tl(lang, 'cockpit.conn.keepToken') : 'glpat-…'}
+                value={token}
+                onChange={(e) => setToken(e.target.value)}
+                required={!gl || gl.instanceId !== instanceId}
+                data-cockpit-gitlab-token
+              />
+            </label>
+          </div>
+          <p className="text-caption text-faint">
+            {tl(lang, 'cockpit.conn.gitlabHint')}{' '}
+            {tokenPage && (
+              <a className="inline-flex items-center gap-1 text-acc-hi hover:underline" href={tokenPage} target="_blank" rel="noopener noreferrer">
+                {tl(lang, 'cockpit.conn.createToken')} <ExternalLink size={12} />
+              </a>
+            )}
+          </p>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="submit" className="btn-tonal" disabled={!!busy}>
+              <Check size={16} /> {tl(lang, 'cockpit.conn.check')}
+            </button>
+            {gl && (
+              <button type="button" className="btn-text" disabled={!!busy} onClick={() => void act('remove', () => removeGitlabCredential())}>
+                <Trash2 size={16} /> {tl(lang, 'cockpit.conn.remove')}
+              </button>
+            )}
+            {message && <span className="text-body-s text-green">{message}</span>}
+            {error && (
+              <span className="text-body-s text-red" role="alert">
+                {error}
+              </span>
+            )}
+          </div>
+        </form>
+      )}
+    </section>
+  );
+}
+
+export function AtlassianCredentialCard() {
+  const lang = useLang();
+  const { credentials } = useCredentials();
+  const confluence = useConfluence();
+  const atlassian = credentials?.atlassian ?? null;
+  const instances = credentials?.atlassianInstances ?? [];
+
+  const [serverId, setServerId] = useState<string>(CUSTOM_SERVER);
+  const [kind, setKind] = useState<AtlassianKind>('cloud');
+  const [cloudUrl, setCloudUrl] = useState('');
+  const [jiraUrl, setJiraUrl] = useState('');
+  const [confluenceUrl, setConfluenceUrl] = useState('');
+  const [email, setEmail] = useState('');
+  const [token, setToken] = useState('');
+  const [separateToken, setSeparateToken] = useState(false);
+  const [confluenceToken, setConfluenceToken] = useState('');
+  const { busy, error, message, act } = useAct();
+
+  useEffect(() => {
+    if (atlassian) {
+      if (atlassian.instanceId && instances.some((i) => i.id === atlassian.instanceId)) setServerId(atlassian.instanceId);
+      else setServerId(CUSTOM_SERVER);
+      setKind(atlassian.kind);
+      setCloudUrl(atlassian.kind === 'cloud' ? atlassian.jiraUrl || atlassian.confluenceUrl.replace(/\/wiki$/, '') : '');
+      setJiraUrl(atlassian.jiraUrl);
+      setConfluenceUrl(atlassian.confluenceUrl);
+      setEmail(atlassian.email);
+      setSeparateToken(atlassian.hasSeparateConfluenceToken);
+    } else if (instances.length > 0) {
+      setServerId((prev) => (prev !== CUSTOM_SERVER && instances.some((i) => i.id === prev) ? prev : instances[0].id));
+    } else {
+      setServerId(CUSTOM_SERVER);
+    }
+  }, [atlassian?.updatedAt, instances.length]);
+
+  const selectedInstance = serverId !== CUSTOM_SERVER ? instances.find((i) => i.id === serverId) ?? null : null;
+  const effectiveKind: AtlassianKind = selectedInstance ? selectedInstance.kind : kind;
+  const hasBothDcServices =
+    effectiveKind === 'datacenter' &&
+    (selectedInstance ? !!selectedInstance.jiraUrl && !!selectedInstance.confluenceUrl : !!jiraUrl.trim() && !!confluenceUrl.trim());
+  const sameSavedTarget =
+    !!atlassian &&
+    (selectedInstance
+      ? atlassian.instanceId === selectedInstance.id
+      : !atlassian.instanceId &&
+        atlassian.kind === effectiveKind &&
+        (effectiveKind === 'cloud' ? atlassian.jiraUrl === cloudUrl.trim().replace(/\/+$/, '') : atlassian.jiraUrl === jiraUrl.trim().replace(/\/+$/, '') && atlassian.confluenceUrl === confluenceUrl.trim().replace(/\/+$/, '')));
+
+  const submit = async () => {
+    const payload: Record<string, unknown> = selectedInstance
+      ? {
+          instanceId: selectedInstance.id,
+          email: effectiveKind === 'cloud' ? email : '',
+          token,
+          ...(hasBothDcServices && separateToken ? { separateConfluenceToken: true, confluenceToken } : {}),
+        }
+      : effectiveKind === 'cloud'
+        ? { kind: 'cloud', url: cloudUrl, email, token }
+        : {
+            kind: 'datacenter',
+            jiraUrl,
+            confluenceUrl,
+            token,
+            ...(hasBothDcServices && separateToken ? { separateConfluenceToken: true, confluenceToken } : {}),
+          };
+    try {
+      await saveAtlassianCredential(payload);
+      setToken('');
+      setConfluenceToken('');
+    } catch (err) {
+      if (err instanceof ConnectionProblem && err.problem === 'confluence_auth') setSeparateToken(true);
+      throw err;
+    }
+  };
+
+  return (
+    <section className="card space-y-3 p-5" aria-labelledby="credentials-atlassian" data-cockpit-connection="jira" data-credential="atlassian">
+      <div className="flex flex-wrap items-center gap-2">
+        <Cloud size={18} className="text-acc" />
+        <h3 id="credentials-atlassian" className="min-w-0 flex-1 text-title-m text-strong">
+          {tl(lang, 'credentials.atlassianTitle')}
+        </h3>
+        {atlassian ? (
+          <div className="flex flex-wrap items-center gap-1.5">
+            {atlassian.jiraAccountName && <span className="pill bg-green-bg text-green">{tl(lang, 'credentials.jiraActive', { name: atlassian.jiraAccountName })}</span>}
+            {atlassian.confluenceAccountName && <span className="pill bg-green-bg text-green">{tl(lang, 'credentials.confluenceActive', { name: atlassian.confluenceAccountName })}</span>}
+          </div>
+        ) : (
+          <span className="pill bg-raised text-muted">{tl(lang, 'cockpit.conn.none')}</span>
+        )}
+      </div>
+
+      <form
+        className="space-y-3"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void act('save', submit, tl(lang, 'cockpit.conn.saved'));
+        }}
+      >
+        {instances.length > 0 && (
+          <label className="block">
+            <span className="mb-1 block text-label-m text-muted">{tl(lang, 'credentials.server')}</span>
+            <Dropdown
+              aria-label={tl(lang, 'credentials.server')}
+              value={serverId}
+              onChange={setServerId}
+              options={[
+                ...instances.map((i) => ({ value: i.id, label: `${i.name} (${i.kind === 'cloud' ? 'Cloud' : 'Data Center'})` })),
+                { value: CUSTOM_SERVER, label: tl(lang, 'credentials.customServer') },
+              ]}
+            />
+          </label>
+        )}
+
+        {selectedInstance ? (
+          <p className="font-mono text-caption text-muted">
+            {selectedInstance.kind === 'cloud'
+              ? tl(lang, 'credentials.serverSummaryCloud', { jira: selectedInstance.jiraUrl })
+              : [selectedInstance.jiraUrl && `Jira: ${selectedInstance.jiraUrl}`, selectedInstance.confluenceUrl && `Confluence: ${selectedInstance.confluenceUrl}`]
+                  .filter(Boolean)
+                  .join(' · ')}
+          </p>
+        ) : (
+          <>
+            <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.conn.kind')}>
+              <button type="button" aria-pressed={kind === 'cloud'} onClick={() => setKind('cloud')}>
+                Cloud
+              </button>
+              <button type="button" aria-pressed={kind === 'datacenter'} onClick={() => setKind('datacenter')}>
+                Data Center
+              </button>
+            </div>
+            {kind === 'cloud' ? (
+              <label className="block">
+                <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.conn.url')}</span>
+                <input className="input font-mono text-body-s" type="url" required placeholder="https://firma.atlassian.net" value={cloudUrl} onChange={(e) => setCloudUrl(e.target.value)} data-atlassian-url />
+              </label>
+            ) : (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="mb-1 block text-label-m text-muted">{tl(lang, 'credentials.jiraUrl')}</span>
+                  <input className="input font-mono text-body-s" type="url" placeholder="https://jira.firma.de" value={jiraUrl} onChange={(e) => setJiraUrl(e.target.value)} data-atlassian-jira-url />
+                </label>
+                <label className="block">
+                  <span className="mb-1 block text-label-m text-muted">{tl(lang, 'credentials.confluenceUrl')}</span>
+                  <input className="input font-mono text-body-s" type="url" placeholder="https://wiki.firma.de" value={confluenceUrl} onChange={(e) => setConfluenceUrl(e.target.value)} data-atlassian-confluence-url />
+                </label>
+              </div>
+            )}
+          </>
+        )}
+
+        <div className={`grid gap-3 ${effectiveKind === 'cloud' ? 'sm:grid-cols-2' : ''}`}>
+          {effectiveKind === 'cloud' && (
+            <label className="block">
+              <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.conn.email')}</span>
+              <input className="input" type="email" required autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} data-atlassian-email />
+            </label>
+          )}
+          <label className="block">
+            <span className="mb-1 block text-label-m text-muted">{effectiveKind === 'cloud' ? tl(lang, 'cockpit.conn.apiToken') : tl(lang, 'cockpit.conn.pat')}</span>
+            <input
+              className="input font-mono text-body-s"
+              type="password"
+              autoComplete="off"
+              placeholder={sameSavedTarget ? tl(lang, 'cockpit.conn.keepToken') : ''}
+              value={token}
+              onChange={(e) => setToken(e.target.value)}
+              required={!sameSavedTarget}
+              data-atlassian-token
+            />
+          </label>
+        </div>
+
+        {hasBothDcServices && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between gap-3">
+              <label htmlFor="atlassian-separate-confluence-token" className="cursor-pointer text-body-s text-muted">
+                {tl(lang, 'credentials.separateConfluenceToken')}
+              </label>
+              <Switch
+                id="atlassian-separate-confluence-token"
+                checked={separateToken}
+                label={tl(lang, 'credentials.separateConfluenceToken')}
+                onChange={setSeparateToken}
+              />
+            </div>
+            {separateToken && (
+              <label className="block">
+                <span className="mb-1 block text-label-m text-muted">{tl(lang, 'credentials.confluenceToken')}</span>
+                <input
+                  className="input font-mono text-body-s"
+                  type="password"
+                  autoComplete="off"
+                  placeholder={sameSavedTarget && atlassian?.hasSeparateConfluenceToken ? tl(lang, 'cockpit.conn.keepToken') : ''}
+                  value={confluenceToken}
+                  onChange={(e) => setConfluenceToken(e.target.value)}
+                  required={!(sameSavedTarget && atlassian?.hasSeparateConfluenceToken)}
+                  data-atlassian-confluence-token
+                />
+              </label>
+            )}
+          </div>
+        )}
+
+        <p className="text-caption text-faint">
+          {effectiveKind === 'cloud' ? (
+            <a className="inline-flex items-center gap-1 text-acc-hi hover:underline" href="https://id.atlassian.com/manage-profile/security/api-tokens" target="_blank" rel="noopener noreferrer">
+              {tl(lang, 'cockpit.conn.createToken')} <ExternalLink size={12} />
+            </a>
+          ) : (
+            tl(lang, 'cockpit.conn.patHint')
+          )}
+        </p>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="submit" className="btn-tonal" disabled={!!busy}>
+            <Check size={16} /> {tl(lang, 'credentials.saveAndCheck')}
+          </button>
+          {atlassian && (
+            <button
+              type="button"
+              className="btn-text"
+              disabled={!!busy}
+              onClick={() => {
+                if (confluence?.syncs.length && !confirm(tl(lang, 'credentials.atlassianRemoveSyncsConfirm'))) return;
+                void act('remove', async () => {
+                  await removeAtlassianCredential();
+                  setToken('');
+                  setConfluenceToken('');
+                });
+              }}
+            >
+              <Trash2 size={16} /> {tl(lang, 'cockpit.conn.remove')}
+            </button>
+          )}
+          {message && <span className="text-body-s text-green">{message}</span>}
+          {error && (
+            <span className="text-body-s text-red" role="alert">
+              {error}
+            </span>
+          )}
+        </div>
+      </form>
+    </section>
+  );
+}
+
+export function SimulatorCredentialCard() {
+  const lang = useLang();
+  const { credentials } = useCredentials();
+  const sim = credentials?.simulator;
+  const { busy, error, message, act } = useAct();
+  if (!sim) return null;
+
+  const connectGitlab = () => saveGitlabCredential(sim.gitlabInstanceId, sim.gitlabToken);
+  const connectAtlassian = () => saveAtlassianCredential({ kind: sim.jiraKind, url: sim.jiraUrl, email: sim.jiraEmail, token: sim.jiraToken, useConfluence: false });
+
+  return (
+    <section className="card space-y-2.5 border-acc-line bg-acc-bg/40 p-4" aria-labelledby="credentials-simulator" data-cockpit-simulator>
+      <div className="flex items-center gap-2">
+        <Zap size={17} className="text-acc" />
+        <h3 id="credentials-simulator" className="text-title-s text-strong">
+          {tl(lang, 'cockpit.sim.title')}
+        </h3>
+      </div>
+      <p className="text-body-s text-muted">{tl(lang, 'cockpit.sim.desc')}</p>
+      <p className="font-mono text-caption text-soft">{tl(lang, 'cockpit.sim.creds')}</p>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className="btn-tonal"
+          disabled={!!busy}
+          onClick={() =>
+            void act('both', async () => {
+              await connectGitlab();
+              await connectAtlassian();
+            }, tl(lang, 'cockpit.conn.saved'))
+          }
+          data-cockpit-sim-both
+        >
+          <Zap size={15} /> {tl(lang, 'cockpit.sim.connectBoth')}
+        </button>
+        <button type="button" className="btn-outlined" disabled={!!busy} onClick={() => void act('gitlab', connectGitlab, tl(lang, 'cockpit.conn.saved'))}>
+          {tl(lang, 'cockpit.sim.connectGitlab')}
+        </button>
+        <button type="button" className="btn-outlined" disabled={!!busy} onClick={() => void act('jira', connectAtlassian, tl(lang, 'cockpit.conn.saved'))}>
+          {tl(lang, 'cockpit.sim.connectJira')}
+        </button>
+        {message && <span className="text-body-s text-green">{message}</span>}
+        {error && (
+          <span className="text-body-s text-red" role="alert">
+            {error}
+          </span>
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** Settings → Credentials: central GitLab and Atlassian (Jira & Confluence) credentials */
+export function CredentialsSettingsView() {
+  const lang = useLang();
+  const { error } = useCredentials();
+  useEffect(() => void refreshCredentials(), []);
+
+  return (
+    <SettingsPage title={tl(lang, 'settings.credentialsTitle')}>
+      <div className="space-y-4" data-credentials-settings>
+        <p className="text-body-s text-muted">{tl(lang, 'credentials.intro')}</p>
+        {error && <p className="text-body-s text-red">{error}</p>}
+        <SimulatorCredentialCard />
+        <GitlabCredentialCard />
+        <AtlassianCredentialCard />
+      </div>
+    </SettingsPage>
+  );
+}

@@ -7,6 +7,7 @@ import type { BackupService } from '../backup/BackupService.js';
 import type { StorageStore } from '../StorageStore.js';
 import type { RemoteInstances } from '../remote/RemoteInstances.js';
 import type { RemoteFetcher } from '../remote/RemoteFetcher.js';
+import type { AtlassianInstances } from '../atlassian/AtlassianInstances.js';
 import { tarSize, writeTar } from '../backup/tar.js';
 
 export interface AdminRouterOptions {
@@ -19,6 +20,8 @@ export interface AdminRouterOptions {
   overview?: () => AdminOverview;
   /** Access to GitLab and GitHub for remote notes */
   remote?: { instances: RemoteInstances; fetcher: RemoteFetcher };
+  /** Atlassian Cloud / Data Center servers users can pick in Credentials */
+  atlassian?: AtlassianInstances;
   /** Backups (#65); missing for an in-memory database */
   backups?: BackupService;
   /** Called after a restore was prepared and answered: the server has to restart to apply it */
@@ -28,7 +31,7 @@ export interface AdminRouterOptions {
 }
 
 /** Admin area of the web app: accounts, invites, password resets and the audit log (admins only) */
-export function adminRouter({ users, storage, audit, status, overview, remote, backups, onRestore, enterMaintenance }: AdminRouterOptions): express.Router {
+export function adminRouter({ users, storage, audit, status, overview, remote, atlassian, backups, onRestore, enterMaintenance }: AdminRouterOptions): express.Router {
   const router = express.Router();
   const authed = requireUser(users);
   router.use(authed, (req, res, next) => {
@@ -267,6 +270,41 @@ export function adminRouter({ users, storage, audit, status, overview, remote, b
         const instance = instances.get(String(req.params.id));
         if (!instance) throw new AccountError('Diesen Zugang gibt es nicht.', 404);
         res.json(await fetcher.test(instance));
+      })
+    );
+  }
+
+  // ---------------------------------------------------------------- Atlassian servers (Jira & Confluence)
+
+  if (atlassian) {
+    const nameOf = (id: string) => atlassian.list().find((i) => i.id === id)?.name ?? '';
+    router.get('/atlassian', (_req, res) => res.json(atlassian.list()));
+
+    router.post(
+      '/atlassian',
+      handle((req, res) => {
+        const id = atlassian.put(null, req.body);
+        record(req, `atlassian-server angelegt ${nameOf(id)}`);
+        res.json(atlassian.list());
+      })
+    );
+
+    router.put(
+      '/atlassian/:id',
+      handle((req, res) => {
+        const id = atlassian.put(String(req.params.id), req.body);
+        record(req, `atlassian-server geändert ${nameOf(id)}`);
+        res.json(atlassian.list());
+      })
+    );
+
+    router.delete(
+      '/atlassian/:id',
+      handle((req, res) => {
+        const name = atlassian.remove(String(req.params.id));
+        if (!name) throw new AccountError('Diesen Server gibt es nicht.', 404);
+        record(req, `atlassian-server gelöscht ${name}`);
+        res.json(atlassian.list());
       })
     );
   }

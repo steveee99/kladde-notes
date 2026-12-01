@@ -7,25 +7,21 @@ import { DataCipher } from './crypto.js';
 export const MAX_AVATAR_BYTES = 5 * 1024 * 1024;
 const ALLOWED_AVATAR_MIMES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'image/avif']);
 
-function matchesImageMagic(mime: string, data: Buffer): boolean {
-  if (mime === 'image/png') {
-    return data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
-  }
-  if (mime === 'image/jpeg') {
-    return data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
-  }
-  if (mime === 'image/gif') {
-    if (data.length < 6) return false;
+/** Detects one of the allowed avatar image formats by its magic bytes, or null */
+export function sniffAvatarMime(data: Buffer): string | null {
+  if (data.length >= 8 && data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg';
+  if (data.length >= 6) {
     const hdr = data.subarray(0, 6).toString('ascii');
-    return hdr === 'GIF87a' || hdr === 'GIF89a';
+    if (hdr === 'GIF87a' || hdr === 'GIF89a') return 'image/gif';
   }
-  if (mime === 'image/webp') {
-    return data.length >= 12 && data.subarray(0, 4).toString('ascii') === 'RIFF' && data.subarray(8, 12).toString('ascii') === 'WEBP';
-  }
-  if (mime === 'image/avif') {
-    return data.length >= 12 && data.subarray(4, 8).toString('ascii') === 'ftyp';
-  }
-  return false;
+  if (data.length >= 12 && data.subarray(0, 4).toString('ascii') === 'RIFF' && data.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp';
+  if (data.length >= 12 && data.subarray(4, 8).toString('ascii') === 'ftyp') return 'image/avif';
+  return null;
+}
+
+function matchesImageMagic(mime: string, data: Buffer): boolean {
+  return sniffAvatarMime(data) === mime;
 }
 
 /**

@@ -12,6 +12,7 @@ import {
   Extension,
   FolderInput,
   Images,
+  KeyRound,
   LayoutTemplate,
   Palette,
   ShieldCheck,
@@ -76,6 +77,7 @@ function useGroups(me: Me): Group[] {
     {
       label: 'settings.groupConnections',
       entries: [
+        ...(server ? [{ path: '/settings/credentials', Icon: KeyRound, label: 'settings.credentialsTitle', desc: 'settings.credentialsDesc' } as Entry] : []),
         ...(features.mcp.enabled ? [{ path: '/settings/mcp', Icon: Bot, label: 'settings.mcpTitle', desc: 'settings.mcpDesc' } as Entry] : []),
         ...(server && features.notifications.enabled ? [{ path: '/settings/notifications', Icon: Bell, label: 'settings.notifyTitle', desc: 'settings.notifyDesc' } as Entry] : []),
         ...(server && features.calendar.enabled ? [{ path: '/settings/calendar', Icon: CalendarDays, label: 'settings.calendarTitle', desc: 'settings.calendarDesc' } as Entry] : []),

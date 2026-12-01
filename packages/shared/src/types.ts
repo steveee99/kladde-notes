@@ -300,6 +300,8 @@ export interface Me {
    * opens; nothing works without a connection
    */
   online?: boolean;
+  /** Server-configured default feature overrides (`DEFAULT_FEATURES`) for new spaces / unset flags */
+  defaultFeatures?: Record<string, boolean>;
 }
 
 export const PASSWORD_MIN_LENGTH = 8;

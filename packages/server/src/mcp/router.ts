@@ -1,6 +1,6 @@
 import express, { NextFunction, Request, Response } from 'express';
 import crypto from 'crypto';
-import { actorId, type OAuthRequestInfo } from '@kladde/shared';
+import { actorId, type FeatureDefaults, type OAuthRequestInfo } from '@kladde/shared';
 import { NoteStore } from '../NoteStore.js';
 import type { FileStore } from '../FileStore.js';
 import type { AttachmentTextStore } from '../attachments/AttachmentTextStore.js';
@@ -31,6 +31,8 @@ export interface McpOptions {
   standaloneUser?: UserRecord;
   /** MCP tools of the build-time plugins the user switched on */
   pluginTools?: (userId: string) => PluginToolDef[];
+  /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
+  defaultFeatures?: FeatureDefaults;
 }
 
 interface PendingCode {
@@ -273,6 +275,7 @@ export function mcpRouters(opts: McpOptions): { publicRouter: express.Router; ac
         files: opts.files,
         attachmentTexts: opts.attachmentTexts,
         pluginTools: opts.pluginTools ? () => opts.pluginTools!(grant.userId) : undefined,
+        defaultFeatures: opts.defaultFeatures,
       });
       if (answer === null) res.status(202).end();
       else res.json(answer);

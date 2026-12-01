@@ -19,13 +19,11 @@ import {
   zipStore,
   type BundleFile,
   type MemoryLogRequest,
-  DEFAULT_DAILY_FOLDER,
-  DEFAULT_MEMORY_FOLDER,
-  DEFAULT_DAILY_FORMAT,
   DEFAULT_PARA_FOLDERS,
   DEFAULT_ZETTEL_FOLDER,
   FEATURES_SETTING,
   FOLDERS_NOTE_PATH,
+  FeatureDefaults,
   FeatureSettings,
   GroupInfo,
   GroupMoveResult,
@@ -35,7 +33,6 @@ import {
   PushChange,
   PushResponse,
   RoleFolderMap,
-  DEFAULT_RECIPE_FOLDER,
   SharedFolder,
   LinkIndex,
   SYSTEM_PREFIX,
@@ -49,6 +46,7 @@ import {
   hasInlineVariables,
   isFolderProjectHome,
   isSingleProjectFile,
+  initialFeatures,
   normalizeFeatures,
   normalizeTemplates,
   parseDate,
@@ -56,10 +54,6 @@ import {
   projectTitleOf,
   resolveDailyNote,
   resolvePeriodicNote,
-  DEFAULT_WEEKLY_FOLDER,
-  DEFAULT_WEEKLY_FORMAT,
-  DEFAULT_MONTHLY_FOLDER,
-  DEFAULT_MONTHLY_FORMAT,
   fillPeriodicTemplate,
   defaultPeriodicTemplate,
   WEEKLY_TEMPLATE_SETTING,
@@ -188,6 +182,8 @@ class Vault {
    * access) and the text only of system notes and the notes it opened (`ensureFull`); set before `open`
    */
   online = false;
+  /** Server-configured default feature overrides (`DEFAULT_FEATURES` from /auth/me) */
+  defaultFeatures: FeatureDefaults = {};
   /** Folders other users share with this user (from the last pull) */
   sharedFolders: SharedFolder[] = [];
   /** Groups the user is a member of (#58, from the last pull) */
@@ -976,7 +972,7 @@ class Vault {
 
   /** The feature settings; kept until the next change, since many views ask on every render (#64) */
   features(): FeatureSettings {
-    if (this.featuresCache?.version !== this.version) this.featuresCache = { version: this.version, features: normalizeFeatures(this.setting(FEATURES_SETTING), this.folders()) };
+    if (this.featuresCache?.version !== this.version) this.featuresCache = { version: this.version, features: normalizeFeatures(this.setting(FEATURES_SETTING), this.folders(), this.defaultFeatures) };
     return this.featuresCache.features;
   }
 
@@ -1065,7 +1061,7 @@ class Vault {
   async updateFeatures(next: FeatureSettings): Promise<FeatureSettings> {
     if (isReadOnly()) throw new Error(t('vault.readOnlyError'));
     const prev = this.features();
-    const clean = normalizeFeatures(next, this.folders());
+    const clean = normalizeFeatures(next, this.folders(), this.defaultFeatures);
     await this.setSetting(FEATURES_SETTING, clean);
     const needed: string[] = [];
     if (clean.para.enabled) {
@@ -1964,42 +1960,21 @@ class Vault {
     this.emit();
   }
 
-  /** First start of a new space: Inbox and the folders of the standard features (PARA, Zettelkasten), default daily note settings, disabled opt-in features, and welcome notes */
+  /** First start of a new space: Inbox and the folders of the active standard features (PARA, Zettelkasten), default features (with server overrides), and welcome notes */
   private async seed() {
-    await this.setFolders([...this.storedFolders(), INBOX_FOLDER, ...Object.values(DEFAULT_PARA_FOLDERS), DEFAULT_ZETTEL_FOLDER]);
-    await this.setSetting(FEATURES_SETTING, {
-      para: { enabled: true, folders: { ...DEFAULT_PARA_FOLDERS } },
-      zettel: { enabled: true, folder: DEFAULT_ZETTEL_FOLDER },
-      recipe: { enabled: false, folder: DEFAULT_RECIPE_FOLDER },
-      daily: { enabled: true, folder: DEFAULT_DAILY_FOLDER, format: DEFAULT_DAILY_FORMAT },
-      heatmap: { enabled: false },
-      review: { enabled: false },
-      favorites: { enabled: false },
-      writingStats: { enabled: true },
-      focus: { enabled: true, dim: false },
-      icons: { enabled: false },
-      memory: { enabled: false, folder: DEFAULT_MEMORY_FOLDER },
-      notifications: { enabled: false },
-      calendar: { enabled: false },
-      shortcuts: { enabled: false },
-      mcp: { enabled: false },
-      database: { enabled: false },
-      tickets: { enabled: false },
-      presentation: { enabled: false },
-      linkPreview: { enabled: false },
-      habits: { enabled: false },
-      minigame: { enabled: false },
-      cockpit: { enabled: false },
-      callouts: { enabled: true },
-      calendarView: { enabled: true },
-      activity: { enabled: true },
-      mentions: { enabled: true },
-      comments: { enabled: true },
-      plugins: {},
-      weekly: { enabled: false, folder: DEFAULT_WEEKLY_FOLDER, format: DEFAULT_WEEKLY_FORMAT },
-      monthly: { enabled: false, folder: DEFAULT_MONTHLY_FOLDER, format: DEFAULT_MONTHLY_FORMAT },
-    } satisfies FeatureSettings);
+    const features = initialFeatures(this.defaultFeatures);
+    await this.setFolders([
+      ...this.storedFolders(),
+      INBOX_FOLDER,
+      ...(features.para.enabled ? Object.values(DEFAULT_PARA_FOLDERS) : []),
+      ...(features.zettel.enabled ? [DEFAULT_ZETTEL_FOLDER] : []),
+    ]);
+    await this.setSetting(FEATURES_SETTING, features);
     for (const w of welcomeNotes(getLang())) await this.insert(w.folder, w.title, w.content);
+    if (features.cockpit.enabled && !this.standalone) {
+      await import('./cockpit').then((m) => m.ensureDefaultDashboard(getLang()));
+      await import('./processes').then((m) => m.ensureExampleProcesses(getLang()));
+    }
   }
 
   private async push() {

@@ -11,6 +11,7 @@ import { Avatar } from './Avatar';
 import { BackupsTab } from './AdminBackups';
 import { AdminOverviewTab } from './AdminOverview';
 import { RemoteTab } from './AdminRemote';
+import { AtlassianTab } from './AdminAtlassian';
 import { GroupsStorageTab, QuotaEditor } from './AdminStorage';
 import { StorageMeter } from './StorageMeter';
 import { PageBody, PageHeader } from './PageHeader';
@@ -308,6 +309,8 @@ const EVENT_KEYS: Record<string, I18nKey> = {
   backup_restored: 'admin.event.backup_restored',
   account_export_requested: 'admin.event.account_export_requested',
   account_exported: 'admin.event.account_exported',
+  credentials_connected: 'admin.event.credentials_connected',
+  credentials_disconnected: 'admin.event.credentials_disconnected',
 };
 
 function AuditTab({ onError }: { onError: (msg: string) => void }) {
@@ -392,6 +395,7 @@ export function AdminView({ me }: { me: Me }) {
         {section === 'groups' && <GroupsStorageTab onError={setError} />}
         {section === 'invites' && <InvitesTab onError={setError} />}
         {section === 'remote' && <RemoteTab onError={setError} />}
+        {section === 'atlassian' && <AtlassianTab onError={setError} />}
         {section === 'backups' && <BackupsTab onError={setError} />}
         {section === 'audit' && <AuditTab onError={setError} />}
       </PageBody>

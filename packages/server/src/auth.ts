@@ -7,7 +7,8 @@ import {
   verifyRegistrationResponse,
   type AuthenticatorTransportFuture,
 } from '@simplewebauthn/server';
-import type { LoginMethod, Me } from '@kladde/shared';
+import type { FeatureDefaults, LoginMethod, Me } from '@kladde/shared';
+import type { AvatarStore } from './AvatarStore.js';
 import { AccountError, UserRecord, UserStore, checkPassword, hashPassword } from './UserStore.js';
 import { AuditLog } from './security/AuditLog.js';
 import { SESSION_COOKIE, deviceName, handle, rateLimit, readCookie, requireUser, setSessionCookie } from './http.js';
@@ -38,6 +39,10 @@ export interface AuthOptions {
   transcription?: boolean;
   /** Online mode (`KLADDE_MODE=online`, shown to the client in /auth/me) */
   online?: boolean;
+  /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
+  defaultFeatures?: FeatureDefaults;
+  /** Profile pictures (used by GitLab sign-in to adopt the GitLab avatar when none is set) */
+  avatars?: AvatarStore;
   /** "Sign in with GitLab", null/undefined = off */
   gitlab?: GitLabConfig | null;
   /** Replaces fetch for the GitLab token/user lookups (tests) */
@@ -177,6 +182,7 @@ export function authRouter(opts: AuthOptions): express.Router {
       ...(restricted ? { loginMethods: [...methods] } : {}),
       transcription: !!opts.transcription,
       ...(opts.online ? { online: true } : {}),
+      ...(opts.defaultFeatures && Object.keys(opts.defaultFeatures).length ? { defaultFeatures: opts.defaultFeatures } : {}),
     };
   };
 
@@ -437,6 +443,7 @@ export function authRouter(opts: AuthOptions): express.Router {
         config: gitlab,
         publicUrl: opts.publicUrl,
         secureFor,
+        avatars: opts.avatars,
         fetchImpl: opts.gitlabFetch,
         onSignedIn: (req, res, user, event) => {
           startSession(req, res, user, event);

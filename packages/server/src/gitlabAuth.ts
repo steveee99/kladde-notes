@@ -1,6 +1,7 @@
 import express, { Request, Response } from 'express';
 import crypto from 'crypto';
 import type { AuthProviders, LoginMethod } from '@kladde/shared';
+import { MAX_AVATAR_BYTES, sniffAvatarMime, type AvatarStore } from './AvatarStore.js';
 import { AccountError, UserRecord, UserStore } from './UserStore.js';
 import { AuditLog } from './security/AuditLog.js';
 import { SESSION_COOKIE, rateLimit, readCookie } from './http.js';
@@ -134,6 +135,8 @@ interface GitLabUser {
   username: string;
   /** The full name at GitLab (OIDC `name`), if it sends one */
   name: string;
+  /** Profile picture URL from GitLab OIDC `picture`, if present */
+  picture: string | null;
   groups: string[];
 }
 
@@ -154,6 +157,8 @@ export interface GitLabRouterOptions {
   publicUrl: string | null;
   secureFor: (req: Request) => boolean;
   onSignedIn: (req: Request, res: Response, user: UserRecord, event: 'login' | 'register') => void;
+  /** Optional avatar store: adopts GitLab profile picture when the account has none */
+  avatars?: AvatarStore;
   /** Token and user lookups; replaceable in tests */
   fetchImpl?: typeof fetch;
 }
@@ -204,8 +209,8 @@ export function gitlabRouter(opts: GitLabRouterOptions): express.Router {
     res.redirect(303, authorize.toString());
   });
 
-  /** Exchanges the code and reads the GitLab user (id, username, groups) */
-  const lookup = async (code: string, flow: Flow): Promise<GitLabUser> => {
+  /** Exchanges the code and reads the GitLab user (id, username, groups, picture) */
+  const lookup = async (code: string, flow: Flow): Promise<{ gl: GitLabUser; accessToken: string }> => {
     const tokenRes = await doFetch(`${config.internalUrl}/oauth/token`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' },
@@ -221,16 +226,65 @@ export function gitlabRouter(opts: GitLabRouterOptions): express.Router {
     const token = (await tokenRes.json().catch(() => ({}))) as { access_token?: string };
     if (!tokenRes.ok || !token.access_token) throw new AccountError('GitLab hat die Anmeldung nicht bestätigt.', 401);
     const infoRes = await doFetch(`${config.internalUrl}/oauth/userinfo`, { headers: { Authorization: `Bearer ${token.access_token}`, Accept: 'application/json' } });
-    const info = (await infoRes.json().catch(() => ({}))) as { sub?: unknown; nickname?: unknown; preferred_username?: unknown; name?: unknown; groups?: unknown };
+    const info = (await infoRes.json().catch(() => ({}))) as { sub?: unknown; nickname?: unknown; preferred_username?: unknown; name?: unknown; picture?: unknown; groups?: unknown };
     if (!infoRes.ok || (typeof info.sub !== 'string' && typeof info.sub !== 'number')) throw new AccountError('GitLab-Benutzer konnte nicht gelesen werden.', 401);
     const username = String(info.preferred_username ?? info.nickname ?? '');
     const groups = Array.isArray(info.groups) ? info.groups.filter((g): g is string => typeof g === 'string') : [];
-    return { sub: String(info.sub), username, name: typeof info.name === 'string' ? info.name : '', groups };
+    const picture = typeof info.picture === 'string' && info.picture.trim() ? info.picture.trim() : null;
+    return {
+      gl: { sub: String(info.sub), username, name: typeof info.name === 'string' ? info.name : '', picture, groups },
+      accessToken: token.access_token,
+    };
   };
 
-  /** An account without a display name takes the one from GitLab (never overwrites a name the user set) */
-  const adoptName = (user: { id: string; displayName: string | null }, gl: GitLabUser) => {
+  /** Fetches the GitLab avatar (best-effort) when the account has no avatar set yet */
+  const adoptAvatar = async (user: { id: string; avatarUrl: string | null }, gl: GitLabUser, accessToken: string) => {
+    if (!opts.avatars || user.avatarUrl || !gl.picture) return;
+    try {
+      const publicOrigin = new URL(config.url).origin;
+      const internalOrigin = new URL(config.internalUrl).origin;
+      let target = new URL(gl.picture);
+      if (target.origin === publicOrigin) {
+        target = new URL(`${internalOrigin}${target.pathname}${target.search}`);
+      }
+      if (target.protocol !== 'https:' && !(target.protocol === 'http:' && target.origin === internalOrigin)) return;
+
+      let res: globalThis.Response | null = null;
+      for (let hop = 0; hop <= 3; hop++) {
+        const sameInternal = target.origin === internalOrigin;
+        res = await doFetch(target.toString(), {
+          redirect: 'manual',
+          signal: AbortSignal.timeout(5000),
+          headers: sameInternal ? { Authorization: `Bearer ${accessToken}` } : undefined,
+        });
+        if (res.status >= 300 && res.status < 400) {
+          const loc = res.headers.get('location');
+          if (!loc) return;
+          const next = new URL(loc, target);
+          if (next.protocol !== 'https:' && !(next.protocol === 'http:' && next.origin === internalOrigin)) return;
+          target = next;
+          res = null;
+          continue;
+        }
+        break;
+      }
+      if (!res?.ok) return;
+      const len = Number(res.headers.get('content-length') ?? 0);
+      if (Number.isFinite(len) && len > MAX_AVATAR_BYTES) return;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length || buf.length > MAX_AVATAR_BYTES) return;
+      const rawMime = (res.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase().replace('image/jpg', 'image/jpeg');
+      const mime = sniffAvatarMime(buf) ?? rawMime;
+      if (mime) opts.avatars.save(user.id, mime, buf);
+    } catch {
+      // Best-effort: never block GitLab sign-in if the avatar download fails
+    }
+  };
+
+  /** An account without a display name or avatar takes the ones from GitLab (never overwrites user-set values) */
+  const adoptProfile = async (user: { id: string; displayName: string | null; avatarUrl: string | null }, gl: GitLabUser, accessToken: string) => {
     if (!user.displayName && gl.name.trim()) users.setDisplayName(user.id, gl.name);
+    await adoptAvatar(user, gl, accessToken);
   };
 
   router.get('/callback', limit, async (req, res) => {
@@ -249,7 +303,7 @@ export function gitlabRouter(opts: GitLabRouterOptions): express.Router {
     if (!code) return fail('GitLab hat keinen Code geliefert.');
 
     try {
-      const gl = await lookup(code, flow);
+      const { gl, accessToken } = await lookup(code, flow);
       if (!inAllowedGroups(gl.groups, config.allowedGroups)) {
         audit.record('login_blocked', { ip: req.ip, detail: `gitlab ${gl.username}: not in allowed groups` });
         return fail('Dein GitLab-Konto gehört zu keiner freigegebenen Gruppe.');
@@ -259,7 +313,7 @@ export function gitlabRouter(opts: GitLabRouterOptions): express.Router {
         const user = users.userForSession(readCookie(req, SESSION_COOKIE));
         if (!user || user.id !== flow.userId) return fail('Bitte zuerst anmelden.');
         users.linkExternal(user.id, GITLAB, gl.sub, gl.username);
-        adoptName(user, gl);
+        await adoptProfile(user, gl, accessToken);
         audit.record('external_linked', { userId: user.id, username: user.username, ip: req.ip, detail: `gitlab ${gl.username}` });
         return finish(res, '/settings', { gitlab: 'linked' });
       }
@@ -270,7 +324,7 @@ export function gitlabRouter(opts: GitLabRouterOptions): express.Router {
           audit.record('login_blocked', { userId: linked.id, username: linked.username, ip: req.ip, detail: 'gitlab' });
           return fail('Dieses Konto ist gesperrt.');
         }
-        adoptName(linked, gl);
+        await adoptProfile(linked, gl, accessToken);
         opts.onSignedIn(req, res, linked, 'login');
         return finish(res, '/', {});
       }
@@ -283,7 +337,7 @@ export function gitlabRouter(opts: GitLabRouterOptions): express.Router {
       }
       const user = users.createUser(users.availableUsername(gl.username || 'gitlab'));
       users.linkExternal(user.id, GITLAB, gl.sub, gl.username);
-      adoptName(user, gl);
+      await adoptProfile(user, gl, accessToken);
       if (invite) users.useInvite(invite, user.id);
       opts.onSignedIn(req, res, user, 'register');
       return finish(res, '/', {});

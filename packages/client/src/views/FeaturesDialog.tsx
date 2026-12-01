@@ -497,7 +497,9 @@ function useFeatures(lang: Lang): Feature[] {
       };
     }),
   ];
-  return list.filter((f): f is Feature => !!f);
+  return list
+    .filter((f): f is Feature => !!f)
+    .map((f) => ({ ...f, standard: vault.defaultFeatures[f.id] ?? !!f.standard }));
 }
 
 /** Number of active and available features, for the settings page */

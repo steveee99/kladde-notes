@@ -37,7 +37,7 @@ export function pluginById(id: string): InstalledClientPlugin | undefined {
 }
 
 export function isPluginEnabled(entry: InstalledClientPlugin, features: FeatureSettings = vault.features()): boolean {
-  return features.plugins[entry.plugin.id] ?? entry.defaultEnabled;
+  return features.plugins[entry.plugin.id] ?? vault.defaultFeatures[`plugin:${entry.plugin.id}`] ?? entry.defaultEnabled;
 }
 
 /** The plugins the user switched on */

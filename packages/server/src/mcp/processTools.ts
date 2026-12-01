@@ -58,7 +58,7 @@ const MOVE_ERRORS: Record<string, string> = {
 };
 
 function cockpitOn(ctx: ToolContext): void {
-  if (!featuresOf(ctx.notes, ctx.userId).cockpit.enabled) throw new ToolError('Prozesse gehören zum Cockpit. Schalte es in Kladde unter Einstellungen → Funktionen ein.');
+  if (!featuresOf(ctx.notes, ctx.userId, ctx.defaultFeatures).cockpit.enabled) throw new ToolError('Prozesse gehören zum Cockpit. Schalte es in Kladde unter Einstellungen → Funktionen ein.');
 }
 
 interface Space {
