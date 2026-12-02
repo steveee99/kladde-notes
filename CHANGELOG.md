@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+## [2.38.0] – 2026-12-02
+
 - New: The Jira ↔ GitLab cockpit source points out what stands out about an issue: done in Jira with a merge request still open, missing in one of its releases, a merge request with conflicts, everything merged but the issue still open, a stalled merge request, or done without any merge request. The "Issues ↔ Git" view marks such issues and explains why.
 - New: Release check and the "Releases" view: issues grouped by Jira release (fix version) with a column per branch showing merged, open, missing or expected. A release counts as reached when the issue is merged into one of its release branches or, while unreleased, into the mainline; missing backports show in red. Release branches are looked up in GitLab by several patterns (`{version}` is the release name, `*` any text, e.g. `release/{version}`, `hotfix/{version}*`), also in Jira projects and `ticket_git`.
 - New: Cycle times per issue (first merge request to merge, open since the first merge request, merge to done) as fields and in the issue's detail.
