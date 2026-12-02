@@ -1,4 +1,4 @@
-import { trimChar, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue } from '@kladde/shared';
+import { trimChar, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
 import { RemoteError, type RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
 import type { HttpTransport } from '../confluence/ConfluenceClient.js';
@@ -522,6 +522,80 @@ export async function gitlabJobs(a: GitlabAccess, p: Params, now = Date.now()): 
 }
 
 export const gitlabFailedJobs = gitlabJobs;
+
+const TICKET_SPAN_DAYS: Record<string, number> = { '30d': 30, '90d': 90, '180d': 180, '365d': 365 };
+const TICKET_MR_PAGES = 5;
+const TICKET_MAX_SCOPES = 20;
+
+/** One merge request as the ticket view keeps it */
+function ticketMr(raw: unknown, origin: string, fallbackProject: string): TicketMergeRequest | null {
+  const mr = obj(raw);
+  const iid = num(mr?.iid);
+  const projectId = num(mr?.project_id);
+  if (!mr || iid === null || projectId === null) return null;
+  const ref = text(obj(mr.references)?.full, 300) ?? '';
+  const project = ref.includes('!') ? ref.slice(0, ref.lastIndexOf('!')) : fallbackProject;
+  return {
+    id: `mr:${projectId}!${iid}`,
+    url: pageUrl(mr.web_url, origin),
+    ref: `!${iid}`,
+    project,
+    title: text(mr.title) ?? '',
+    branch: text(mr.source_branch, 200) ?? '',
+    target: text(mr.target_branch, 200) ?? '',
+    state: text(mr.state, 20) ?? 'opened',
+    draft: mr.draft === true || mr.work_in_progress === true,
+    conflicts: mr.has_conflicts === true,
+    author: text(obj(mr.author)?.username, 100),
+    updated: time(mr.updated_at),
+    merged: time(mr.merged_at),
+  };
+}
+
+/**
+ * The merge requests (all states) of the listed repositories and groups, updated within the period, at most
+ * `TICKET_MR_PAGES` pages of 100 each. A scope that cannot be read is left out and makes the result `partial`;
+ * when none can be read the error of the first one is raised.
+ */
+export async function gitlabTicketMergeRequests(a: GitlabAccess, p: Params, now = Date.now()): Promise<{ mrs: TicketMergeRequest[]; partial: boolean }> {
+  const origin = new URL(a.host.url).origin;
+  const resolve = (key: string) => list(p, key).map((s) => trimChar(me(s, a.connection.username).trim(), '/'));
+  const projects = resolve('projects');
+  const groups = resolve('groups');
+  if (![...projects, ...groups].length) throw new CockpitError('invalid', 'scope');
+  if ([...projects, ...groups].some((s) => !isPath(s))) throw new CockpitError('invalid', 'path');
+  const scopes = [...new Set(projects)].map((path) => ({ base: `/projects/${enc(path)}/merge_requests`, path })).concat([...new Set(groups)].map((path) => ({ base: `/groups/${enc(path)}/merge_requests`, path })));
+  const since = new Date(now - (TICKET_SPAN_DAYS[param(p, 'since')] ?? 90) * 86_400_000).toISOString();
+  let partial = scopes.length > TICKET_MAX_SCOPES;
+  let failed = 0;
+  let firstError: CockpitError | null = null;
+  const perScope = await pool(scopes.slice(0, TICKET_MAX_SCOPES), 4, async (scope) => {
+    const out: TicketMergeRequest[] = [];
+    try {
+      for (let page = 1; page <= TICKET_MR_PAGES; page++) {
+        const q = new URLSearchParams({ state: 'all', scope: 'all', updated_after: since, order_by: 'updated_at', sort: 'desc', per_page: '100', page: String(page) });
+        const data = await gitlabGet(a, `${scope.base}?${q}`, 4 * 1024 * 1024);
+        if (!Array.isArray(data)) throw new CockpitError('unreachable');
+        for (const raw of data) {
+          const mr = ticketMr(raw, origin, scope.path);
+          if (mr) out.push(mr);
+        }
+        if (data.length < 100) return out;
+      }
+      partial = true;
+    } catch (err) {
+      const e = problemOf(err);
+      if (e.problem === 'upstream_limit') throw e;
+      failed++;
+      firstError ??= e;
+    }
+    return out;
+  });
+  if (failed && failed === Math.min(scopes.length, TICKET_MAX_SCOPES)) throw firstError ?? new CockpitError('unreachable');
+  const seen = new Set<string>();
+  const mrs = perScope.flat().filter((m) => (seen.has(m.id) ? false : (seen.add(m.id), true)));
+  return { mrs, partial: partial || failed > 0 };
+}
 
 // ------------------------------------------------------------------ Jira
 

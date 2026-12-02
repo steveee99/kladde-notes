@@ -48,6 +48,7 @@ export type CockpitBuiltInSourceKind =
   | 'gitlab.groups'
   | 'gitlab.branches'
   | 'jira.issues'
+  | 'jira.git'
   | 'jenkins.builds';
 export type CockpitPluginSourceKind = `plugin:${string}:${string}`;
 export type CockpitSourceKind = CockpitBuiltInSourceKind | CockpitPluginSourceKind;
@@ -63,6 +64,31 @@ export interface CockpitRow {
   /** Optional per-field URLs (`project`, `jira`, `pipeline`, `job`, …), passed through `safeUrl` on the client */
   links?: Record<string, string>;
   values: Record<string, CockpitValue>;
+  /** Items linked to the row (`jira.git`: the merge requests that name the ticket), shown by the `relations` view */
+  related?: CockpitRelated[];
+}
+
+/** How a merge request was tied to a ticket: the key in its title or in its source branch */
+export type CockpitRelationMatch = 'title' | 'branch';
+
+/** A merge request linked to a ticket row (plain, bounded values; the URL goes through `safeUrl` on the client) */
+export interface CockpitRelated {
+  id: string;
+  url?: string;
+  /** `!12` */
+  ref: string;
+  project: string;
+  title: string;
+  branch: string;
+  target: string;
+  /** `opened`, `merged`, `closed` or `locked` */
+  state: string;
+  draft: boolean;
+  conflicts: boolean;
+  author: string | null;
+  updated: number | null;
+  merged: number | null;
+  match: CockpitRelationMatch;
 }
 
 export type CockpitFieldType = 'text' | 'key' | 'number' | 'date' | 'duration' | 'person' | 'state' | 'labels' | 'bool';
@@ -143,8 +169,10 @@ export interface CockpitState {
   tone: CockpitStateTone;
 }
 
-export type CockpitView = 'list' | 'table' | 'count' | 'board' | 'heatmap';
-export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap'];
+export type CockpitView = 'list' | 'table' | 'count' | 'board' | 'heatmap' | 'relations';
+export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'relations'];
+/** Views a source offers: `relations` only for sources whose rows carry linked items */
+export const viewsOf = (kind: CockpitSourceKind): CockpitView[] => (kind === 'jira.git' ? COCKPIT_VIEWS : COCKPIT_VIEWS.filter((v) => v !== 'relations'));
 
 export type CockpitActionPosition = 'footer' | 'header';
 export const COCKPIT_ACTION_POSITIONS: CockpitActionPosition[] = ['footer', 'header'];
@@ -324,6 +352,17 @@ const ISSUE_FIELDS: CockpitFieldDef[] = [
   { key: 'due', label: L('Fällig', 'Due'), type: 'date' },
   { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
   { key: 'updated', label: L('Aktualisiert', 'Updated'), type: 'date' },
+];
+
+const TICKET_GIT_FIELDS: CockpitFieldDef[] = [
+  ...ISSUE_FIELDS,
+  { key: 'mrs', label: L('Merge Requests', 'Merge requests'), type: 'number' },
+  { key: 'openMrs', label: L('Offene MRs', 'Open MRs'), type: 'number' },
+  { key: 'mergedMrs', label: L('Gemergte MRs', 'Merged MRs'), type: 'number' },
+  { key: 'gitState', label: L('Git-Stand', 'Git state'), type: 'state' },
+  { key: 'mergedInto', label: L('Gemergt in', 'Merged into'), type: 'labels' },
+  { key: 'repos', label: L('Repositories', 'Repositories'), type: 'labels' },
+  { key: 'lastMerge', label: L('Letzter Merge', 'Last merge'), type: 'date' },
 ];
 
 const JENKINS_BUILD_FIELDS: CockpitFieldDef[] = [
@@ -517,6 +556,59 @@ export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef>
     ],
     fields: ISSUE_FIELDS,
     defaultFields: ['key', 'title', 'status', 'assignee', 'updated'],
+    titleField: 'title',
+  },
+  'jira.git': {
+    kind: 'jira.git',
+    provider: 'jira',
+    label: L('Jira ↔ GitLab · Tickets mit Merge Requests', 'Jira ↔ GitLab · issues with merge requests'),
+    description: L(
+      'Tickets aus JQL mit den Merge Requests, die ihren Key im Titel oder Branch tragen',
+      'Issues from JQL with the merge requests that carry their key in the title or branch'
+    ),
+    params: [
+      {
+        key: 'jql',
+        label: L('JQL', 'JQL'),
+        type: 'text',
+        default: 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC',
+        placeholder: 'project = PAY AND sprint in openSprints()',
+      },
+      { key: 'projects', label: L('Repositories', 'Repositories'), type: 'list', placeholder: 'gruppe/api, gruppe/web' },
+      {
+        key: 'groups',
+        label: L('Gruppen', 'Groups'),
+        type: 'list',
+        placeholder: 'gruppe, gruppe/team',
+        hint: L('Merge Requests dieser Repositories und Gruppen (mit Untergruppen) werden zugeordnet', 'Merge requests of these repositories and groups (with subgroups) are matched'),
+      },
+      {
+        key: 'match',
+        label: L('Zuordnung über', 'Match by'),
+        type: 'enum',
+        default: 'both',
+        options: [
+          { value: 'both', label: L('Titel und Branch', 'Title and branch') },
+          { value: 'title', label: L('Nur MR-Titel', 'MR title only') },
+          { value: 'branch', label: L('Nur Branchname', 'Branch name only') },
+        ],
+        hint: L('Der Branch darf neben dem Key auch den Titel tragen: feature/PAY-412-rechnungsnummern', 'The branch may carry the title next to the key: feature/PAY-412-invoice-numbers'),
+      },
+      {
+        key: 'since',
+        label: L('Merge Requests der letzten', 'Merge requests of the last'),
+        type: 'enum',
+        default: '90d',
+        options: [
+          { value: '30d', label: L('30 Tage', '30 days') },
+          { value: '90d', label: L('90 Tage', '90 days') },
+          { value: '180d', label: L('180 Tage', '180 days') },
+          { value: '365d', label: L('365 Tage', '365 days') },
+        ],
+      },
+    ],
+    fields: TICKET_GIT_FIELDS,
+    defaultFields: ['key', 'title', 'status', 'gitState', 'mergedInto'],
     titleField: 'title',
   },
   'jenkins.builds': {
@@ -733,7 +825,7 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     typeof k === 'string' && (def ? !!fieldDef(kind, k, extra) : /^[A-Za-z0-9_.-]{1,60}$/.test(k));
   const fields = Array.isArray(w.fields) ? [...new Set(w.fields.filter(known))].slice(0, 12) : [];
   const sort = obj(w.sort);
-  const view = COCKPIT_VIEWS.includes(w.view as CockpitView) ? (w.view as CockpitView) : 'list';
+  const view = viewsOf(kind).includes(w.view as CockpitView) ? (w.view as CockpitView) : 'list';
   const limit = Math.round(Number(w.limit));
   const rawHeatmapRuns = Math.round(Number(w.heatmapRuns));
   const heatmapRuns =
@@ -820,7 +912,10 @@ export function normalizeDashboard(raw: unknown, extra?: readonly CockpitSourceD
 /** A new widget of a source with its defaults */
 export function blankWidget(kind: CockpitSourceKind, lang: 'de' | 'en' = 'de', extra?: readonly CockpitSourceDef[]): CockpitWidget {
   const def = sourceDef(kind, extra) ?? COCKPIT_SOURCES['gitlab.mrs'];
-  return normalizeWidget({ title: def.label[lang], source: { kind: def.kind, params: {} }, fields: def.defaultFields, ...(def.kind === 'gitlab.jobs' ? { v: 2 } : {}) }, extra)!;
+  return normalizeWidget(
+    { title: def.label[lang], source: { kind: def.kind, params: {} }, fields: def.defaultFields, ...(def.kind === 'gitlab.jobs' ? { v: 2 } : {}), ...(def.kind === 'jira.git' ? { view: 'relations' } : {}) },
+    extra
+  )!;
 }
 
 /** A new grouping or separator widget with its defaults */
@@ -1312,7 +1407,7 @@ export function builtInWidgetActions(
     return [{ id: 'open-groups', label: L('In GitLab öffnen', 'Open in GitLab'), url: group && isSafePath(group) ? `${gl}/groups/${encPath(group)}` : `${gl}/dashboard/groups`, icon: 'group' }];
   }
 
-  if (kind === 'jira.issues' && jira) {
+  if ((kind === 'jira.issues' || kind === 'jira.git') && jira) {
     const jql = typeof params.jql === 'string' ? params.jql.trim() : '';
     if (jql) return [{ id: 'open-jira', label: L('In Jira öffnen', 'Open in Jira'), url: `${jira}/issues/?jql=${encodeURIComponent(jql)}`, icon: 'jira' }];
   }

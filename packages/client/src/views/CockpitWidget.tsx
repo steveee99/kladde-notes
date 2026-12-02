@@ -3,7 +3,7 @@
  * list, a table, a count or a board, keeps the last rows while offline and explains what is missing (a connection,
  * a variable, access). Values are text only; links go through `safeUrl`.
  */
-import { useEffect, useMemo, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   builtInWidgetActions,
   COCKPIT_HEATMAP_RUNS,
@@ -22,6 +22,7 @@ import {
   type CockpitFieldType,
   type CockpitHighlight,
   type CockpitLayoutWidget,
+  type CockpitRelated,
   type CockpitResult,
   type CockpitRow,
   type CockpitSourceDef,
@@ -59,7 +60,7 @@ import {
   Users,
   Zap,
 } from '../lib/icons';
-import { compareText, locale, tl, useLang, type Lang } from '../lib/i18n';
+import { compareText, locale, tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 
 const TONE: Record<CockpitTone, string> = {
   amber: 'bg-amber-bg text-amber',
@@ -187,7 +188,7 @@ const SourceIcon = ({ w, size = 16 }: { w: CockpitWidget; size?: number }) => {
       ? BugReport
       : kind === 'jenkins.builds'
         ? Activity
-        : kind === 'jira.issues'
+        : kind === 'jira.issues' || kind === 'jira.git'
           ? Ticket
           : kind === 'gitlab.projects' || kind === 'gitlab.branches'
             ? GitBranch
@@ -465,6 +466,169 @@ function HeatmapView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
   );
 }
 
+/** A merge request's state for its color (a draft counts on its own) */
+type RelState = 'opened' | 'draft' | 'merged' | 'closed' | 'locked';
+const relState = (m: CockpitRelated): RelState => (m.state === 'opened' && m.draft ? 'draft' : m.state === 'merged' || m.state === 'closed' || m.state === 'locked' ? m.state : 'opened');
+const REL_TEXT: Record<RelState, string> = { opened: 'text-acc-hi', draft: 'text-muted', merged: 'text-green', closed: 'text-red', locked: 'text-amber' };
+const REL_DOT: Record<RelState, string> = { opened: 'bg-acc', draft: 'bg-line2', merged: 'bg-green', closed: 'bg-red', locked: 'bg-amber' };
+
+function RelatedDots({ related }: { related: CockpitRelated[] }) {
+  const shown = related.slice(0, 6);
+  return (
+    <span className="inline-flex shrink-0 items-center gap-0.5" aria-hidden="true">
+      {shown.map((m) => (
+        <span key={m.id} className={`h-2 w-2 rounded-full ${REL_DOT[relState(m)]}`} />
+      ))}
+      {related.length > shown.length && <span className="ml-0.5 font-mono text-caption text-faint">+{related.length - shown.length}</span>}
+    </span>
+  );
+}
+
+function RelatedCard({ m, lang }: { m: CockpitRelated; lang: Lang }) {
+  const st = relState(m);
+  const href = (m.url ? safeUrl(m.url) : '') ?? '';
+  const byBranch = m.match === 'branch';
+  return (
+    <li className="rounded-md border border-line bg-bg px-3 py-2" data-cockpit-related={m.id} data-state={st} data-match={m.match}>
+      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+        <span className={`text-label-m ${REL_TEXT[st]}`}>{tl(lang, `cockpit.rel.state.${st}` as I18nKey)}</span>
+        <CellLink href={href} field="ref">
+          <span className="font-mono text-caption text-soft">
+            {m.project} {m.ref}
+          </span>
+        </CellLink>
+        {m.conflicts && <span className="pill bg-red-bg text-red">{tl(lang, 'cockpit.rel.conflicts')}</span>}
+        <span className="flex-1" />
+        <span className="pill inline-flex items-center gap-1 bg-raised text-soft" title={tl(lang, byBranch ? 'cockpit.rel.byBranchHint' : 'cockpit.rel.byTitleHint')}>
+          {byBranch ? <GitBranch size={12} /> : <FileText size={12} />}
+          {tl(lang, byBranch ? 'cockpit.rel.byBranch' : 'cockpit.rel.byTitle')}
+        </span>
+      </div>
+      <CellLink href={href} field="title" className="mt-1 block text-body-s text-text">
+        {m.title || m.ref}
+      </CellLink>
+      <div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 font-mono text-caption text-muted">
+        <span className={`min-w-0 truncate ${byBranch ? 'rounded bg-amber-bg px-1 text-amber' : ''}`}>{m.branch}</span>
+        <span aria-hidden="true">→</span>
+        <span className="truncate">{m.target}</span>
+      </div>
+      <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-caption text-faint">
+        {m.author && <span>{m.author}</span>}
+        {m.merged !== null ? (
+          <span>{tl(lang, 'cockpit.rel.mergedAt', { time: relativeTime(m.merged, lang) })}</span>
+        ) : (
+          m.updated !== null && <span>{tl(lang, 'cockpit.rel.updatedAt', { time: relativeTime(m.updated, lang) })}</span>
+        )}
+      </div>
+    </li>
+  );
+}
+
+/**
+ * Tickets with their merge requests (source `jira.git`): the tickets on the left as the way in, the selected one's
+ * merge requests and the branches it went into on the right. Narrow tiles stack both; the wallboard shows the list.
+ */
+function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
+  const [selected, setSelected] = useState<string | null>(null);
+  const [query, setQuery] = useState('');
+  const titleField = def?.titleField ?? 'title';
+  const rest = w.fields.filter((f) => f !== titleField && f !== 'key');
+  const q = query.trim().toLowerCase();
+  const visible = q ? rows.filter((r) => `${r.values.key ?? ''} ${r.values[titleField] ?? ''}`.toLowerCase().includes(q)) : rows;
+  const current = rows.find((r) => r.id === selected) ?? visible[0] ?? null;
+  const related = current?.related ?? [];
+  const mergedInto = current && Array.isArray(current.values.mergedInto) ? current.values.mergedInto : [];
+  const key = current ? String(current.values.key ?? '') : '';
+  const keyHref = current ? resolveFieldHref(current, 'key', 'key', titleField, jiraUrl) : '';
+  return (
+    <div className={`flex flex-wrap ${tv ? 'min-h-0 flex-1 overflow-hidden' : ''}`} data-cockpit-rows data-cockpit-relations>
+      <div className={`flex min-w-[220px] flex-1 flex-col ${tv ? '' : 'border-line bg-bar sm:border-r'}`}>
+        {!tv && rows.length > 6 && (
+          <div className="border-b border-line px-2.5 py-1.5">
+            <input
+              type="search"
+              className="input !h-8 w-full text-body-s"
+              placeholder={tl(lang, 'cockpit.rel.filter')}
+              aria-label={tl(lang, 'cockpit.rel.filter')}
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+        )}
+        <ul className="divide-y divide-line" aria-label={tl(lang, 'cockpit.rel.ticketsOf')}>
+          {visible.map((r) => {
+            const hl = highlightRuleOf(r, w);
+            const on = !tv && current?.id === r.id;
+            return (
+              <li key={r.id} style={rowHighlightStyle(hl)} data-tone={hl?.tone} data-fill={hl?.fill ? 'true' : undefined}>
+                <button
+                  type="button"
+                  className={`block w-full text-left ${tv ? 'px-2.5 py-1.5' : 'px-3 py-2'} ${on ? 'bg-acc-bg' : 'hover:bg-raised'}`}
+                  onClick={() => setSelected(r.id)}
+                  aria-pressed={on}
+                  data-cockpit-ticket={String(r.values.key ?? r.id)}
+                >
+                  <span className="flex items-center gap-2">
+                    <span className="font-mono text-caption text-acc-hi">{String(r.values.key ?? '')}</span>
+                    <span className="flex-1" />
+                    {r.related?.length ? <RelatedDots related={r.related} /> : <span className="text-caption text-faint">–</span>}
+                  </span>
+                  <span className={`mt-0.5 block truncate ${tv ? 'text-body-s' : 'text-body-m'} text-text`}>{String(r.values[titleField] ?? r.id)}</span>
+                  {rest.length > 0 && (
+                    <span className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-body-s text-muted">
+                      {rest.map((f) => {
+                        const fd = def?.fields.find((x) => x.key === f);
+                        return fd ? <FieldValue key={f} type={fd.type} value={r.values[f]} lang={lang} /> : null;
+                      })}
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
+          {!visible.length && <li className="px-3 py-3 text-body-s text-muted">{tl(lang, 'cockpit.rel.noMatch')}</li>}
+        </ul>
+      </div>
+      {current && !tv && (
+        <div className="min-w-[280px] flex-[2] border-t border-line px-3.5 py-3 sm:border-t-0" data-cockpit-ticket-detail={key}>
+          <div className="flex items-start gap-2">
+            <div className="min-w-0 flex-1">
+              <CellLink href={keyHref} field="key">
+                <span className="font-mono text-caption text-acc-hi">{key}</span>
+              </CellLink>
+              <p className="mt-0.5 text-title-s text-text">{String(current.values[titleField] ?? '')}</p>
+            </div>
+            {current.values.status ? <FieldValue type="state" value={current.values.status} lang={lang} /> : null}
+          </div>
+          <p className="section-label mt-3">{tl(lang, 'cockpit.rel.mergedInto')}</p>
+          <div className="mt-1 flex flex-wrap gap-1.5" data-cockpit-merged-into>
+            {mergedInto.length ? (
+              mergedInto.map((b) => (
+                <span key={b} className="pill inline-flex items-center gap-1 bg-green-bg font-mono text-green">
+                  <Merge size={12} />
+                  {b}
+                </span>
+              ))
+            ) : (
+              <span className="text-body-s text-muted">{tl(lang, 'cockpit.rel.notMerged')}</span>
+            )}
+          </div>
+          <p className="section-label mt-3">{tl(lang, 'cockpit.rel.mrs', { count: related.length })}</p>
+          {related.length ? (
+            <ul className="mt-1 flex flex-col gap-2">
+              {related.map((m) => (
+                <RelatedCard key={m.id} m={m} lang={lang} />
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-1 rounded-md border border-dashed border-line px-3 py-3 text-body-s text-muted">{tl(lang, 'cockpit.rel.noMrs', { key })}</p>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** What a problem means for the user, and what to do */
 export function problemText(result: Extract<CockpitResult, { problem: string }>, lang: Lang): string {
   const provider = result.provider === 'jira' ? 'Jira' : result.provider === 'jenkins' ? 'Jenkins' : result.provider === 'plugin' ? 'Plugin' : 'GitLab';
@@ -481,6 +645,7 @@ export function problemText(result: Extract<CockpitResult, { problem: string }>,
     case 'busy':
       return tl(lang, 'cockpit.problem.busy');
     case 'invalid':
+      if (result.detail === 'scope') return tl(lang, 'cockpit.problem.scope');
       return result.detail && result.detail !== 'invalid' ? tl(lang, 'cockpit.problem.invalidDetail', { detail: result.detail }) : tl(lang, 'cockpit.problem.invalid');
     case 'offline':
       return tl(lang, 'cockpit.problem.offline');
@@ -670,6 +835,8 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         <BoardView {...viewProps} />
       ) : w.view === 'heatmap' ? (
         <HeatmapView {...viewProps} />
+      ) : w.view === 'relations' ? (
+        <RelationsView {...viewProps} />
       ) : (
         <ListView {...viewProps} />
       );
