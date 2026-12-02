@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adfToMarkdown, jiraIssueKeyOfUrl, jiraNoteContext, jiraNoteParams, jiraRemoteNoteMarkdown, jiraWikiToMarkdown, parseFrontmatter, ticketDetailMarkdown, type CockpitTicketDetail } from '../src';
+import { adfToMarkdown, jiraIssueKeyOfUrl, jiraNoteContext, jiraNoteParams, jiraRemoteNoteMarkdown, jiraWikiToMarkdown, parseFrontmatter, parseMarkdownTable, ticketDetailMarkdown, type CockpitTicketDetail } from '../src';
 
 describe('Jira descriptions as Markdown', () => {
   it('turns the Atlassian Document Format into Markdown, text only', () => {
@@ -59,11 +59,36 @@ describe('a ticket as a note', () => {
     expect(md).toContain('> [!warning] Fehlt in 10.100.');
     expect(md).toContain('## Beschreibung\n\nJeder Mandant.');
     expect(md).toContain('**Zeiten:** offen seit erstem MR 1d 1h');
-    expect(md).toContain('| [team/api!16](https://gl.example.com/team/api/-/merge_requests/16) | PAY-412 Backport \\\\| 10.101 | gemergt | `cp-1` → `10.101` | #14 success |');
+    expect(md).toContain('| [team/api!16](https://gl.example.com/team/api/-/merge_requests/16) | PAY-412 Backport \\| 10.101 | gemergt | `cp-1` → `10.101` | #14 success |');
     expect(md).toContain('| team/api | `bugfix/pay-412-rundung` | fix: Rundung (Ben, 2026-12-01) | nein |');
     // The live view has a button for Jira; only a saved copy carries the link and its frontmatter
     expect(md).not.toContain('](https://jira.example.com');
     expect(md.startsWith('---')).toBe(false);
+  });
+
+  it('escapes pipes and backslashes in table cells without breaking the table or hanging on spaces', () => {
+    const spaces = ' '.repeat(25_000);
+    const md = ticketDetailMarkdown(
+      {
+        ...detail,
+        row: {
+          ...detail.row,
+          related: [
+            { ...detail.row.related![0], title: `a\\|b${spaces}\n${spaces}c`, branch: 'feat\\|1', target: 'main' },
+          ],
+        },
+        branches: [{ ...detail.branches[0], commit: `fix\\|pipe\nline2` }],
+      },
+      'en'
+    );
+    const mrStart = md.indexOf('| MR |');
+    const mrTable = parseMarkdownTable(md.slice(mrStart, md.indexOf('\n\n### Branches', mrStart)));
+    expect(mrTable?.rows).toHaveLength(1);
+    expect(mrTable?.rows[0]).toHaveLength(5);
+    expect(mrTable?.rows[0][1]).toBe('a\\\\|b c');
+    expect(mrTable?.rows[0][3]).toBe('`feat\\\\|1` → `main`');
+    const branchTable = parseMarkdownTable(md.slice(md.indexOf('| Repository |')));
+    expect(branchTable?.rows[0][2]).toBe('fix\\\\|pipe line2 (Ben, 2026-12-01)');
   });
 
   it('makes a remote note of a Jira ticket and reads its Git context back', () => {

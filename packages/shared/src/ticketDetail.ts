@@ -245,9 +245,11 @@ const L = {
   },
 };
 
-/** One line of a table cell: no pipes or line breaks */
-const cell = (s: string): string => s.replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|').trim() || ' ';
+/** One line of a table cell: no line breaks, escaped for Markdown cells */
+const oneLine = (s: string): string => s.replace(/\s+/g, (m) => (m.includes('\n') || m.includes('\r') ? ' ' : m)).trim() || ' ';
+const cell = (s: string): string => oneLine(escapeInline(s));
 const code = (s: string): string => '`' + s.replace(/`/g, "'") + '`';
+const codeCell = (s: string): string => code(oneLine(s).replace(/([\\|])/g, '\\$1'));
 const day = (ms: number | null): string => (ms === null ? '–' : new Date(ms).toISOString().slice(0, 10));
 const list = (v: CockpitValue | undefined): string[] => (Array.isArray(v) ? v : []);
 const text = (v: CockpitValue | undefined): string => (typeof v === 'string' ? v : typeof v === 'number' ? String(v) : '');
@@ -310,7 +312,7 @@ export function ticketDetailMarkdown(d: CockpitTicketDetail, lang: 'de' | 'en' =
       const state = l.states[m.state === 'opened' && m.draft ? 'draft' : m.state] ?? m.state;
       const build = m.build ? `${m.build.number !== null ? `#${m.build.number} ` : ''}${m.build.status}` : '–';
       out.push(
-        `| ${m.url && safeHref(m.url) ? `[${cell(ref)}](${m.url})` : cell(ref)} | ${cell(escapeInline(m.title))} | ${cell(state)}${m.conflicts ? ' ⚠' : ''} | ${code(cell(m.branch))} → ${code(cell(m.target))} | ${cell(build)} |`
+        `| ${m.url && safeHref(m.url) ? `[${cell(ref)}](${m.url})` : cell(ref)} | ${cell(m.title)} | ${cell(state)}${m.conflicts ? ' ⚠' : ''} | ${codeCell(m.branch)} → ${codeCell(m.target)} | ${cell(build)} |`
       );
     }
   } else out.push(l.noMrs);
@@ -318,9 +320,9 @@ export function ticketDetailMarkdown(d: CockpitTicketDetail, lang: 'de' | 'en' =
   if (d.branches.length) {
     out.push(`| ${l.branchCols.join(' | ')} |`, `|${l.branchCols.map(() => ' --- ').join('|')}|`);
     for (const b of d.branches) {
-      const name = b.url && safeHref(b.url) ? `[${cell(b.name)}](${b.url})` : code(cell(b.name));
+      const name = b.url && safeHref(b.url) ? `[${cell(b.name)}](${b.url})` : codeCell(b.name);
       const commit = [b.commit ? escapeInline(b.commit) : '', b.author ? `(${escapeInline(b.author)}, ${day(b.updated)})` : b.updated ? day(b.updated) : ''].filter(Boolean).join(' ');
-      out.push(`| ${cell(b.project)} | ${name} | ${cell(commit || '–')} | ${b.hasMr ? l.yes : l.no} |`);
+      out.push(`| ${cell(b.project)} | ${name} | ${oneLine(commit || '–')} | ${b.hasMr ? l.yes : l.no} |`);
     }
   } else out.push(l.noBranches);
   return `${out.join('\n').trim()}\n`;
