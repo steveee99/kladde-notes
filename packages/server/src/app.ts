@@ -297,6 +297,8 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     standaloneUser,
     pluginTools: plugins.count ? (userId) => plugins!.mcpTools(userId) : undefined,
     defaultFeatures,
+    // Created further down; only called by requests, long after
+    cockpit: { run: (userId, w) => cockpit.run(userId, w, {}) },
   });
 
   if (mirror) for (const u of users.listUsers()) mirror.writeAll(u.id, notes.allOf(u.id));

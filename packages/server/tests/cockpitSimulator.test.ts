@@ -93,6 +93,31 @@ describe('cockpit dev simulator', () => {
     expect(missing).toMatchObject({ problem: 'not_found', provider: 'gitlab' });
   });
 
+  it('flags what stands out, checks releases, times the merge requests and finds the builds after the merges', async () => {
+    await service.connectJenkins(userId, { url: sim.credentials.jenkinsUrl, username: sim.credentials.jenkinsUser, token: sim.credentials.jenkinsToken });
+    const base = blankWidget('jira.git');
+    const params = { ...base.source.params, jql: 'project = PAY', projects: ['team/api'], groups: ['team/web'], jenkins: ['{project}/{branch}', '{project}/release-{branch}'] };
+    const res = await service.run(userId, { ...base, limit: 50, source: { kind: 'jira.git' as const, params } }, {}, true);
+    if (!('rows' in res)) throw new Error(JSON.stringify(res));
+    const byKey = (k: string) => res.rows.find((r) => r.values.key === k)!;
+
+    // 10.101 went in by the backport, 10.102 is unreleased and its merge request into main is still open
+    expect(byKey('PAY-412').values).toMatchObject({ fixVersions: ['10.101', '10.102'], missingIn: [], hygiene: null, buildState: 'unstable' });
+    expect(byKey('PAY-412').related?.find((m) => m.ref === '!16')?.build).toMatchObject({ job: 'team/api/release-10.101', number: 14, status: 'unstable' });
+    // Done, merged into main only, but released as 10.100: the backport is missing
+    expect(byKey('PAY-398').values).toMatchObject({ hygiene: 'missing_release', missingIn: ['10.100'], expectedIn: ['10.100'], mergeToDone: 30 * 3600, buildState: 'failed' });
+    // Done in Jira while its merge request is still open (and stale for 12 days)
+    expect(byKey('PAY-430').values).toMatchObject({ hygiene: 'done_open_mr', staleDays: 12, openFor: 380 * 3600 });
+    // Merged into main (covers the unreleased 10.102), but the ticket is still in progress
+    expect(byKey('PAY-425').values).toMatchObject({ hygiene: 'merged_not_done', missingIn: [], cycleTime: 47 * 3600, buildState: 'success' });
+
+    const unlinked = await service.run(userId, { ...blankWidget('gitlab.unlinked'), source: { kind: 'gitlab.unlinked' as const, params: { projects: ['team/api'], groups: ['team/web'], keys: ['PAY', 'SHOP'] } } }, {}, true);
+    if (!('rows' in unlinked)) throw new Error(JSON.stringify(unlinked));
+    const refs = unlinked.rows.map((r) => r.values.iid);
+    expect(refs).toContain('team/web!10');
+    expect(unlinked.rows.every((r) => !/PAY-\d|SHOP-\d/i.test(`${r.values.title} ${r.values.branch}`) && r.values.state === 'opened')).toBe(true);
+  });
+
   it('serves Jenkins builds with masked secrets, running builds and views', async () => {
     await service.connectJenkins(userId, { url: sim.credentials.jenkinsUrl, username: sim.credentials.jenkinsUser, token: sim.credentials.jenkinsToken });
     const all = await service.run(userId, blankWidget('jenkins.builds'), {}, true);

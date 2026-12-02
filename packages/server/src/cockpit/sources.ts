@@ -1,4 +1,4 @@
-import { trimChar, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
+import { namesAnyTicket, trimChar, type CockpitBuild, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
 import { RemoteError, type RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
 import type { HttpTransport } from '../confluence/ConfluenceClient.js';
@@ -408,7 +408,7 @@ export async function gitlabCompare(a: GitlabAccess, p: Params): Promise<{ rows:
 }
 
 /** Runs `fn` over `items` with at most `n` at a time */
-async function pool<T, R>(items: T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+export async function pool<T, R>(items: T[], n: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out: R[] = new Array(items.length);
   let next = 0;
   await Promise.all(
@@ -547,9 +547,42 @@ function ticketMr(raw: unknown, origin: string, fallbackProject: string): Ticket
     draft: mr.draft === true || mr.work_in_progress === true,
     conflicts: mr.has_conflicts === true,
     author: text(obj(mr.author)?.username, 100),
+    created: time(mr.created_at),
     updated: time(mr.updated_at),
     merged: time(mr.merged_at),
   };
+}
+
+/** Rows of merge requests that name no ticket (`gitlab.unlinked`), newest first */
+export async function gitlabUnlinkedMergeRequests(a: GitlabAccess, p: Params, now = Date.now()): Promise<{ rows: CockpitRow[]; partial: boolean }> {
+  const { mrs, partial } = await gitlabTicketMergeRequests(a, p, now);
+  const state = param(p, 'state') || 'opened';
+  const keys = list(p, 'keys');
+  const rows = mrs
+    .filter((m) => (state === 'all' || m.state === state) && !namesAnyTicket(m, keys))
+    .sort((x, y) => (y.updated ?? 0) - (x.updated ?? 0))
+    .slice(0, 200)
+    .map(
+      (m): CockpitRow => ({
+        id: m.id,
+        ...(m.url ? { url: m.url } : {}),
+        values: {
+          iid: `${m.project}${m.ref}`,
+          title: m.title,
+          project: m.project,
+          author: m.author,
+          state: m.state,
+          draft: m.draft,
+          conflicts: m.conflicts,
+          branch: m.branch,
+          target: m.target,
+          created: m.created,
+          updated: m.updated,
+          merged: m.merged,
+        },
+      })
+    );
+  return { rows, partial };
 }
 
 /**
@@ -599,7 +632,21 @@ export async function gitlabTicketMergeRequests(a: GitlabAccess, p: Params, now 
 
 // ------------------------------------------------------------------ Jira
 
-const JIRA_FIELDS = ['summary', 'status', 'issuetype', 'priority', 'assignee', 'reporter', 'project', 'parent', 'labels', 'duedate', 'created', 'updated'];
+const JIRA_FIELDS = ['summary', 'status', 'issuetype', 'priority', 'assignee', 'reporter', 'project', 'parent', 'labels', 'duedate', 'created', 'updated', 'resolutiondate', 'fixVersions'];
+
+/** The names of an issue's fix versions, and those of them not released yet */
+function fixVersionsOf(raw: unknown): { all: string[]; unreleased: string[] } {
+  const all: string[] = [];
+  const unreleased: string[] = [];
+  for (const v of Array.isArray(raw) ? raw.slice(0, 20) : []) {
+    const o = obj(v);
+    const name = text(o?.name, 100);
+    if (!name || all.includes(name)) continue;
+    all.push(name);
+    if (o?.released !== true && o?.archived !== true) unreleased.push(name);
+  }
+  return { all, unreleased };
+}
 const MAX_JIRA_RESPONSE = 8 * 1024 * 1024;
 
 /** Jira's REST API: v3 with the enhanced search on Cloud, v2 on Data Center/Server */
@@ -674,6 +721,7 @@ export class JiraClient {
       const issueUrl = `${basePath}/browse/${enc(key)}`;
       const projectKey = text(obj(f.project)?.key, 40);
       const parentKey = text(obj(f.parent)?.key, 40);
+      const versions = fixVersionsOf(f.fixVersions);
       return [
         {
           id: `jira:${key}`,
@@ -697,8 +745,11 @@ export class JiraClient {
             parent: parentKey,
             labels: strings(f.labels),
             due,
+            fixVersions: versions.all,
+            unreleased: versions.unreleased,
             created: time(f.created),
             updated: time(f.updated),
+            resolved: time(f.resolutiondate),
           },
         },
       ];
@@ -788,6 +839,30 @@ function jenkinsChangeSummary(b: Json): string | null {
   return null;
 }
 
+export interface JenkinsJobBuilds {
+  job: string;
+  url?: string;
+  builds: { number: number; timestamp: number; status: string; url?: string }[];
+}
+
+/** The first build that started at or after the merge: it took the merge in. `pending` while none ran yet */
+export function buildAfter(job: JenkinsJobBuilds, merged: number): CockpitBuild {
+  const b = job.builds.find((x) => x.timestamp >= merged);
+  if (!b) return { status: 'pending', job: job.job, number: null, ...(job.url ? { url: job.url } : {}) };
+  const url = b.url ?? job.url;
+  return { status: b.status, job: job.job, number: b.number, ...(url ? { url } : {}) };
+}
+
+/** A Jenkins job path from a pattern: `{project}` the GitLab path, `{repo}` its last part, `{branch}` the target branch */
+export const jenkinsJobFor = (pattern: string, project: string, branch: string): string =>
+  pattern
+    .split('{project}')
+    .join(project)
+    .split('{repo}')
+    .join(project.split('/').pop() ?? project)
+    .split('{branch}')
+    .join(branch);
+
 /** Jenkins REST API: HTTP Basic Auth (username + API token), `tree=` projection over folders/views/jobs */
 export class JenkinsClient {
   private readonly base: string;
@@ -839,6 +914,26 @@ export class JenkinsClient {
     const name = text(who?.name, 120);
     if (!who || who.authenticated !== true || !name || name === 'anonymous') throw new CockpitError('no_access');
     return { displayName: name };
+  }
+
+  /**
+   * The recent builds of one job (the last 50), oldest first; null when the job does not exist, so the next job
+   * pattern can be tried. `buildAfter` picks the one that took a merge in.
+   */
+  async jobBuilds(jobPath: string): Promise<JenkinsJobBuilds | null> {
+    const path = trimChar(jobPath.trim(), '/');
+    if (!path || !isSafeJenkinsPath(path)) return null;
+    const tree = 'fullName,url,builds[number,result,building,timestamp,url]{0,50}';
+    const res = await this.get(`${this.base}${jenkinsJobSegments(path)}/api/json?tree=${enc(tree)}`, true);
+    const job = res.status === 404 ? null : obj(res.data);
+    if (!job) return null;
+    const jobUrl = pageUrl(job.url, this.origin);
+    const builds = (Array.isArray(job.builds) ? job.builds : [])
+      .map(obj)
+      .filter((b): b is Json => !!b && num(b.number) !== null && num(b.timestamp) !== null)
+      .map((b) => ({ number: num(b.number)!, timestamp: num(b.timestamp)!, status: jenkinsBuildStatus(b.building, b.result), url: pageUrl(b.url, this.origin) }))
+      .sort((x, y) => x.timestamp - y.timestamp);
+    return { job: path, ...(jobUrl ? { url: jobUrl } : {}), builds };
   }
 
   async builds(p: Params): Promise<CockpitRow[]> {

@@ -45,6 +45,7 @@ import {
   type ProjectConfig,
   type StatusCategory,
   type TicketMeta,
+  type JiraProjectSource,
 } from '@kladde/shared';
 import { newUuid } from '../lib/uuid';
 import { vault } from './vault';
@@ -403,13 +404,13 @@ function noteAt(space: TicketSpace, path: string): LocalNote | undefined {
  * milestones live there), the folder a home note `<name>-Home` and `Docs/Index`. A folder that is itself called
  * `Issues` becomes the project folder directly. Returns the project folder.
  */
-export async function createProject(space: TicketSpace, folder: string, key: string, requireDocs = false): Promise<string> {
+export async function createProject(space: TicketSpace, folder: string, key: string, requireDocs = false, jira?: JiraProjectSource): Promise<string> {
   guard();
   const lang = getLang();
   const leaf = folder.split('/').pop() ?? folder;
   const nested = leaf.toLowerCase() !== ISSUES_FOLDER.toLowerCase();
   const projectFolder = nested ? `${folder}/${ISSUES_FOLDER}` : folder;
-  await createIn(space, projectFolder, databaseFileName(newUuid()).replace(/\.md$/, ''), newProjectContent(key, lang, requireDocs));
+  await createIn(space, projectFolder, databaseFileName(newUuid()).replace(/\.md$/, ''), newProjectContent(key, lang, requireDocs, jira));
   if (!nested) return projectFolder;
   const home = `${leaf.replace(/^\d+[\s._-]*/, '').trim() || leaf}-Home`;
   if (!noteAt(space, `${folder}/${home}`)) await createIn(space, folder, home, projectHomeContent(folder, key, lang));

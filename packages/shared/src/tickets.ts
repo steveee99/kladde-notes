@@ -91,7 +91,25 @@ export interface ProjectConfig {
   automations: Automation[];
   /** Checklist template per ticket type: new tickets of that type start with these items (`- [ ] …`); none by default */
   checklists?: TicketChecklists;
+  /**
+   * Tickets come from Jira instead of notes (`source: jira`): shown live with the user's own Jira connection, read
+   * only; Jira releases (fix versions) take the place of milestones. Merge requests of `repos`/`gitGroups` are tied to
+   * the tickets like in the cockpit source `jira.git`.
+   */
+  jira?: JiraProjectSource;
 }
+
+export interface JiraProjectSource {
+  /** Which issues; empty: `project = <key>` */
+  jql: string;
+  repos: string[];
+  gitGroups: string[];
+  /** Jenkins job patterns for the build after a merge (`{project}/{branch}`) */
+  jenkins: string[];
+}
+
+/** The JQL a Jira project reads */
+export const jiraProjectJql = (key: string, jira: JiraProjectSource): string => jira.jql.trim() || `project = ${key} ORDER BY rank`;
 
 /** Checklist items new tickets of each type start with */
 export type TicketChecklists = Partial<Record<TicketKind, string[]>>;
@@ -271,6 +289,7 @@ export function parseProject(dbContent: string): ProjectConfig | null {
     transitions: parseTransitions(p.transitions, wf),
     automations: parseAutomations(p.automations),
     ...withChecklists(parseChecklists(p.checklists)),
+    ...(str(p.source).toLowerCase() === 'jira' ? { jira: { jql: str(p.jql).slice(0, 2000), repos: list(p.repos).slice(0, 30), gitGroups: list(p.gitGroups).slice(0, 30), jenkins: list(p.jenkins).slice(0, 5) } } : {}),
   };
 }
 
@@ -286,6 +305,13 @@ export function writeProject(dbContent: string, project: ProjectConfig): string 
   if (automations) value.automations = automations;
   const checklists = checklistsValue(project.checklists);
   if (checklists) value.checklists = checklists;
+  if (project.jira) {
+    value.source = 'jira';
+    if (project.jira.jql.trim()) value.jql = project.jira.jql.trim();
+    if (project.jira.repos.length) value.repos = project.jira.repos;
+    if (project.jira.gitGroups.length) value.gitGroups = project.jira.gitGroups;
+    if (project.jira.jenkins.length) value.jenkins = project.jira.jenkins;
+  }
   return setFrontmatterValues(dbContent, { project: value });
 }
 
@@ -338,12 +364,15 @@ export function projectDocsIndexContent(folder: string, lang: 'de' | 'en' = 'de'
   return `# Index\n\nDokumentation zu ${name}.\n\n\`\`\`query\nLIST\nFROM "${docs}"\nSORT title\n\`\`\`\n`;
 }
 
-export function newProjectContent(key: string, lang: 'de' | 'en' = 'de', requireDocs = false): string {
+export function newProjectContent(key: string, lang: 'de' | 'en' = 'de', requireDocs = false, jira?: JiraProjectSource): string {
   const wf = defaultWorkflow(lang);
   const en = lang === 'en';
+  const jiraValue: YamlMap = jira
+    ? { source: 'jira', ...(jira.jql.trim() ? { jql: jira.jql.trim() } : {}), ...(jira.repos.length ? { repos: jira.repos } : {}), ...(jira.gitGroups.length ? { gitGroups: jira.gitGroups } : {}), ...(jira.jenkins.length ? { jenkins: jira.jenkins } : {}) }
+    : {};
   const head: Record<string, YamlValue> = {
     type: 'database',
-    project: { key, workflow: wf.workflow, active: wf.active, done: wf.done, ...(requireDocs ? { requireDocs: 'true' } : {}) },
+    project: { key, workflow: wf.workflow, active: wf.active, done: wf.done, ...(requireDocs ? { requireDocs: 'true' } : {}), ...jiraValue },
     properties: [
       { name: 'kind', type: 'select', options: [...TICKET_KINDS], default: DEFAULT_TICKET_KIND },
       { name: 'parent', type: 'link' },

@@ -80,6 +80,11 @@ import {
   type TicketKind,
   type Priority,
   type ProjectConfig,
+  blankWidget,
+  normalizeWidget,
+  jiraProjectJql,
+  type CockpitWidget,
+  type CockpitResult,
 } from '@kladde/shared';
 import { MAX_NOTE_BYTES, NoteStore } from '../NoteStore.js';
 import type { FileStore } from '../FileStore.js';
@@ -104,6 +109,8 @@ export interface ToolContext {
   pluginTools?: () => PluginToolDef[];
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
   defaultFeatures?: FeatureDefaults;
+  /** The development cockpit: widgets read with the user's own connections (`ticket_git`) */
+  cockpit?: { run(userId: string, w: CockpitWidget): Promise<CockpitResult> };
 }
 
 /** Search deps for attachments, when both the files and their texts are available */
@@ -1233,6 +1240,8 @@ export const TOOLS: ToolDef[] = [
           key: p.config.key,
           folder: p.folder,
           ...(p.group ? { group: p.group.name, read_only: p.readOnly } : {}),
+          // Tickets live in Jira: read them with ticket_git
+          ...(p.config.jira ? { source: 'jira', jql: p.config.jira.jql || undefined, repos: p.config.jira.repos, git_groups: p.config.jira.gitGroups } : {}),
           workflow: p.config.workflow,
           active: p.config.active,
           done: p.config.done,
@@ -1305,6 +1314,7 @@ export const TOOLS: ToolDef[] = [
     run(args, ctx) {
       const project = findProject(projectsOf(ctx), str(args, 'project', true)!);
       if (project.readOnly) throw new ToolError(`In der Gruppe „${project.group?.name ?? ''}“ darfst du nur lesen.`);
+      if (project.config.jira) throw new ToolError(`Die Tickets von ${project.config.key} kommen aus Jira und werden dort angelegt; Kladde zeigt sie nur an (ticket_git).`);
       const title = str(args, 'title', true)!.trim().slice(0, 200);
       const estimate = args.estimate === undefined || args.estimate === null ? null : Number(args.estimate);
       if (estimate !== null && !Number.isFinite(estimate)) throw new ToolError('Parameter "estimate" muss eine Zahl sein.');
@@ -1403,7 +1413,91 @@ export const TOOLS: ToolDef[] = [
       }
       throw new ToolError(`Meilenstein „${str(args, 'milestone')}“ nicht gefunden. Die Meilensteine stehen in list_projects.`);
     },
-  },  // Guided processes (part of the cockpit): models and runs
+  },
+  {
+    name: 'ticket_git',
+    title: 'Tickets und Merge Requests',
+    description:
+      'Ties Jira tickets to the GitLab merge requests that name their key in the title or branch, read live with the user\'s Jira and GitLab connections. Give `tickets` (keys like PAY-412) or `jql`; the repositories come from `repos`/`groups`, or from a Kladde project with Jira as its source (`project`, or the one whose key the tickets carry). Per ticket: status, git state (none/open/draft/merged/closed), the branches it was merged into, the releases (fix versions) it is still missing in, what stands out (`hygiene`: done_open_mr, missing_release, conflicts, merged_not_done, stale, done_no_mr), cycle times in hours and its merge requests with state, target branch, link and, when Jenkins job patterns are given, the build after the merge.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        tickets: { type: 'array', items: { type: 'string' }, description: 'Ticket keys, e.g. ["PAY-412"]' },
+        jql: { type: 'string', description: 'Jira query instead of keys' },
+        project: { type: 'string', description: 'Kladde project (key or folder) with Jira as its source: its query and repositories' },
+        repos: { type: 'array', items: { type: 'string' }, description: 'GitLab repository paths, e.g. ["team/api"]' },
+        groups: { type: 'array', items: { type: 'string' }, description: 'GitLab group paths (with subgroups)' },
+        jenkins: { type: 'array', items: { type: 'string' }, description: 'Jenkins job patterns like "{project}/{branch}"' },
+      },
+    },
+    write: false,
+    async run(args, ctx) {
+      if (!ctx.cockpit) throw new ToolError('Das Entwickler-Cockpit ist auf diesem Server nicht verfügbar.');
+      const keys = (Array.isArray(args.tickets) ? args.tickets : typeof args.tickets === 'string' ? String(args.tickets).split(',') : [])
+        .map((k) => String(k).trim().toUpperCase())
+        .filter((k) => /^[A-Z][A-Z0-9_]*-\d+$/.test(k))
+        .slice(0, 50);
+      const strs = (v: unknown) => (Array.isArray(v) ? v.map(String) : typeof v === 'string' ? v.split(',') : []).map((x) => x.trim()).filter(Boolean);
+      const ref = str(args, 'project');
+      const jiraProjects = projectsOf(ctx).filter((p) => p.config.jira);
+      const project = ref
+        ? findProject(projectsOf(ctx), ref)
+        : jiraProjects.find((p) => keys.length > 0 && keys.every((k) => k.startsWith(`${p.config.key}-`)));
+      if (ref && !project?.config.jira) throw new ToolError(`Projekt „${ref}“ hat Jira nicht als Quelle.`);
+      let jql = str(args, 'jql') ?? '';
+      if (!jql && keys.length) jql = `key in (${keys.join(', ')})`;
+      if (!jql && project?.config.jira) jql = jiraProjectJql(project.config.key, project.config.jira);
+      if (!jql) throw new ToolError('Gib Tickets (`tickets`), eine JQL-Abfrage (`jql`) oder ein Jira-Projekt (`project`) an.');
+      const repos = strs(args.repos).length ? strs(args.repos) : (project?.config.jira?.repos ?? []);
+      const groups = strs(args.groups).length ? strs(args.groups) : (project?.config.jira?.gitGroups ?? []);
+      if (!repos.length && !groups.length) throw new ToolError('Gib die GitLab-Repositories (`repos`) oder Gruppen (`groups`) an, deren Merge Requests zugeordnet werden sollen, oder ein Kladde-Projekt mit Jira als Quelle und Repositories.');
+      const base = blankWidget('jira.git');
+      const widget = normalizeWidget({ ...base, limit: 100, source: { kind: 'jira.git', params: { ...base.source.params, jql, projects: repos, groups, since: '365d', ...(strs(args.jenkins).length || project?.config.jira?.jenkins.length ? { jenkins: strs(args.jenkins).length ? strs(args.jenkins) : project!.config.jira!.jenkins } : {}) } } });
+      if (!widget) throw new ToolError('Ungültige Angaben.');
+      const result = await ctx.cockpit.run(ctx.userId, widget);
+      if ('problem' in result) {
+        const who = result.provider === 'gitlab' ? 'GitLab' : result.provider === 'jenkins' ? 'Jenkins' : 'Jira';
+        if (result.problem === 'not_connected') throw new ToolError(`${who} ist nicht verbunden. Die Verbindung richtet der Nutzer im Cockpit unter „Verbindungen“ ein.`);
+        throw new ToolError(`${who}: ${result.problem}${result.detail ? ` (${result.detail})` : ''}`);
+      }
+      const hours = (v: unknown) => (typeof v === 'number' ? Math.round((v / 3600) * 10) / 10 : null);
+      return {
+        ...(project ? { project: project.config.key } : {}),
+        ...(result.partial ? { partial: true } : {}),
+        tickets: result.rows.map((r) => ({
+          key: r.values.key,
+          title: r.values.title,
+          status: r.values.status,
+          category: r.values.category,
+          assignee: r.values.assignee,
+          fix_versions: r.values.fixVersions,
+          git_state: r.values.gitState,
+          merged_into: r.values.mergedInto,
+          missing_in: r.values.missingIn,
+          hygiene: r.values.hygiene,
+          cycle_hours: hours(r.values.cycleTime),
+          open_hours: hours(r.values.openFor),
+          merge_to_done_hours: hours(r.values.mergeToDone),
+          build: r.values.buildState,
+          url: r.url,
+          merge_requests: (r.related ?? []).map((m) => ({
+            ref: `${m.project}${m.ref}`,
+            title: m.title,
+            state: m.draft && m.state === 'opened' ? 'draft' : m.state,
+            branch: m.branch,
+            target: m.target,
+            matched_by: m.match,
+            conflicts: m.conflicts || undefined,
+            author: m.author,
+            merged: m.merged ? new Date(m.merged).toISOString() : null,
+            url: m.url,
+            ...(m.build ? { build: { status: m.build.status, job: m.build.job, number: m.build.number, url: m.build.url } } : {}),
+          })),
+        })),
+      };
+    },
+  },
+  // Guided processes (part of the cockpit): models and runs
   ...PROCESS_TOOLS,
 ];
 

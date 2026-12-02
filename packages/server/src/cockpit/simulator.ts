@@ -97,6 +97,9 @@ interface SimIssue {
   parent?: string;
   labels: string[];
   dueOffsetDays?: number;
+  /** Jira releases (fix versions) */
+  versions?: { name: string; released: boolean }[];
+  resolvedAgoHours?: number;
   createdAgoHours: number;
   updatedAgoHours: number;
 }
@@ -151,16 +154,21 @@ const INITIAL_MRS: SimMr[] = [
   { iid: 16, projectId: 1, project: 'team/api', title: 'PAY-412 Rechnungsnummern pro Mandant (Backport 10.101)', author: 'anna', assignees: ['anna'], reviewers: ['ben'], state: 'merged', status: 'merged', draft: false, conflicts: false, labels: ['billing', 'backport'], branch: 'cherry-pick-4f2a9c1d', target: '10.101', comments: 1, createdAgoHours: 30, updatedAgoHours: 20 },
   { iid: 9, projectId: 2, project: 'team/web', title: 'Rechnungsnummer im PDF-Kopf anzeigen', author: 'ben', assignees: ['ben'], reviewers: ['anna'], state: 'opened', status: 'mergeable', draft: false, conflicts: false, labels: ['frontend'], branch: 'feature/pay-412-rechnungsnummer-pdf', target: 'main', comments: 2, createdAgoHours: 26, updatedAgoHours: 7 },
   { iid: 11, projectId: 1, project: 'team/api', title: 'PAY-398 Partitionierung der Buchungen', author: 'anna', assignees: ['anna'], reviewers: ['ben'], state: 'merged', status: 'merged', draft: false, conflicts: false, labels: ['db'], branch: 'feature/PAY-398-partition', target: 'main', comments: 5, createdAgoHours: 240, updatedAgoHours: 150 },
+  { iid: 17, projectId: 1, project: 'team/api', title: 'PAY-430 Audit-Log schreiben', author: 'ben', assignees: ['ben'], reviewers: ['anna'], state: 'opened', status: 'not_approved', draft: false, conflicts: false, labels: ['billing'], branch: 'feature/PAY-430-audit', target: 'main', comments: 0, createdAgoHours: 380, updatedAgoHours: 300 },
+  { iid: 18, projectId: 1, project: 'team/api', title: 'PAY-425 Mandatsreferenz prüfen', author: 'anna', assignees: ['anna'], reviewers: ['ben'], state: 'merged', status: 'merged', draft: false, conflicts: false, labels: ['billing'], branch: 'feature/PAY-425-mandat', target: 'main', comments: 2, createdAgoHours: 50, updatedAgoHours: 3 },
+  { iid: 10, projectId: 2, project: 'team/web', title: 'Abhängigkeiten aktualisieren', author: 'cara', assignees: [], reviewers: ['ben'], state: 'opened', status: 'mergeable', draft: false, conflicts: false, labels: ['deps'], branch: 'renovate/deps', target: 'main', comments: 0, createdAgoHours: 20, updatedAgoHours: 9 },
 ];
 
 const ISSUES: SimIssue[] = [
-  { key: 'PAY-412', summary: 'Rechnungsnummern pro Mandant konfigurierbar machen', status: 'In Review', category: 'indeterminate', type: 'Story', priority: 'High', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', parent: 'PAY-400', labels: ['billing', 'release-10.101'], dueOffsetDays: 4, createdAgoHours: 140, updatedAgoHours: 6 },
-  { key: 'PAY-418', summary: 'SEPA-Lastschrift IBAN-Prüfung erweitern', status: 'In Arbeit', category: 'indeterminate', type: 'Task', priority: 'Medium', assignee: 'Anna Berg', reporter: 'Cara Lind', project: 'PAY', parent: 'PAY-400', labels: ['billing'], dueOffsetDays: 7, createdAgoHours: 72, updatedAgoHours: 4 },
+  { key: 'PAY-412', summary: 'Rechnungsnummern pro Mandant konfigurierbar machen', status: 'In Review', category: 'indeterminate', type: 'Story', priority: 'High', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', parent: 'PAY-400', labels: ['billing', 'release-10.101'], dueOffsetDays: 4, versions: [{ name: '10.101', released: false }, { name: '10.102', released: false }], createdAgoHours: 140, updatedAgoHours: 6 },
+  { key: 'PAY-418', summary: 'SEPA-Lastschrift IBAN-Prüfung erweitern', status: 'In Arbeit', category: 'indeterminate', type: 'Task', priority: 'Medium', assignee: 'Anna Berg', reporter: 'Cara Lind', project: 'PAY', parent: 'PAY-400', labels: ['billing'], dueOffsetDays: 7, versions: [{ name: '10.102', released: false }], createdAgoHours: 72, updatedAgoHours: 4 },
+  { key: 'PAY-425', summary: 'Mandatsreferenz bei Lastschriften prüfen', status: 'In Test', category: 'indeterminate', type: 'Task', priority: 'Medium', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', labels: ['billing'], versions: [{ name: '10.102', released: false }], createdAgoHours: 60, updatedAgoHours: 2 },
   { key: 'PAY-421', summary: 'CSV-Export für Monatsabschluss', status: 'Offen', category: 'new', type: 'Story', priority: 'Low', assignee: 'Anna Berg', reporter: 'Anna Berg', project: 'PAY', labels: ['export'], createdAgoHours: 24, updatedAgoHours: 5 },
   { key: 'SHOP-412', summary: 'Gutscheincode im Checkout einlösen', status: 'In Review', category: 'indeterminate', type: 'Story', priority: 'High', assignee: 'Ben Weber', reporter: 'Anna Berg', project: 'SHOP', labels: ['frontend', 'checkout'], dueOffsetDays: 2, createdAgoHours: 96, updatedAgoHours: 10 },
   { key: 'SHOP-415', summary: 'Zahlungsarten nach Nutzung sortieren', status: 'In Arbeit', category: 'indeterminate', type: 'Bug', priority: 'High', assignee: 'Anna Berg', reporter: 'Cara Lind', project: 'SHOP', labels: ['checkout'], dueOffsetDays: 1, createdAgoHours: 48, updatedAgoHours: 3 },
   { key: 'INFRA-88', summary: 'CI-Runner Cache-Timeout im Deploy-Job beheben', status: 'Offen', category: 'new', type: 'Bug', priority: 'High', assignee: 'Cara Lind', reporter: 'Ben Weber', project: 'INFRA', labels: ['ci', 'k8s'], createdAgoHours: 16, updatedAgoHours: 2 },
-  { key: 'PAY-398', summary: 'Buchungstabelle nach Quartal partitionieren', status: 'Erledigt', category: 'done', type: 'Task', priority: 'Medium', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', labels: ['db'], createdAgoHours: 300, updatedAgoHours: 150 },
+  { key: 'PAY-398', summary: 'Buchungstabelle nach Quartal partitionieren', status: 'Erledigt', category: 'done', type: 'Task', priority: 'Medium', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', labels: ['db'], versions: [{ name: '10.100', released: true }], resolvedAgoHours: 120, createdAgoHours: 300, updatedAgoHours: 120 },
+  { key: 'PAY-430', summary: 'Audit-Log für Rechnungsänderungen', status: 'Erledigt', category: 'done', type: 'Task', priority: 'Medium', assignee: 'Ben Weber', reporter: 'Anna Berg', project: 'PAY', labels: ['billing'], versions: [{ name: '10.101', released: false }], resolvedAgoHours: 30, createdAgoHours: 400, updatedAgoHours: 30 },
 ];
 
 interface SimBuild {
@@ -617,6 +625,8 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
             ...(i.parent ? { parent: { key: i.parent } } : {}),
             labels: i.labels,
             ...(i.dueOffsetDays !== undefined ? { duedate: dueDay(now, i.dueOffsetDays) } : {}),
+            fixVersions: (i.versions ?? []).map((v) => ({ name: v.name, released: v.released, archived: false })),
+            ...(i.resolvedAgoHours !== undefined ? { resolutiondate: isoAgo(now, i.resolvedAgoHours) } : {}),
             created: isoAgo(now, i.createdAgoHours),
             updated: isoAgo(now, i.updatedAgoHours),
           },

@@ -10,6 +10,7 @@ import { handle, rateLimit, requireUser } from '../http.js';
 import { McpGrant, McpTokenStore, OAuthClient } from './McpTokenStore.js';
 import { handleBody } from './protocol.js';
 import type { PluginToolDef } from '../plugins/PluginHost.js';
+import type { ToolContext } from './tools.js';
 
 /** An authorization code must be redeemed this fast */
 const CODE_MAX_AGE_MS = 5 * 60 * 1000;
@@ -33,6 +34,8 @@ export interface McpOptions {
   pluginTools?: (userId: string) => PluginToolDef[];
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
   defaultFeatures?: FeatureDefaults;
+  /** The development cockpit, for `ticket_git` */
+  cockpit?: ToolContext['cockpit'];
 }
 
 interface PendingCode {
@@ -276,6 +279,7 @@ export function mcpRouters(opts: McpOptions): { publicRouter: express.Router; ac
         attachmentTexts: opts.attachmentTexts,
         pluginTools: opts.pluginTools ? () => opts.pluginTools!(grant.userId) : undefined,
         defaultFeatures: opts.defaultFeatures,
+        cockpit: opts.cockpit,
       });
       if (answer === null) res.status(202).end();
       else res.json(answer);

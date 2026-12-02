@@ -28,6 +28,7 @@ import {
   ticketKindOf,
   ticketMeta,
   writeProject,
+  jiraProjectJql,
 } from '../src/index.js';
 
 describe('projects', () => {
@@ -39,6 +40,19 @@ describe('projects', () => {
     expect(db.properties.map((p) => p.name)).toEqual(['kind', 'parent', 'status', 'priority', 'milestone', 'assignee', 'estimate', 'labels']);
     expect(db.views.map((v) => v.type)).toEqual(['board', 'table']);
     expect(db.views[0].group).toBe('status');
+  });
+
+  it('reads and writes Jira as the source of a project', () => {
+    const jira = { jql: 'project = PAY AND fixVersion in unreleasedVersions()', repos: ['team/api', 'team/web'], gitGroups: ['team/shop'], jenkins: ['{project}/{branch}'] };
+    const content = newProjectContent('PAY', 'de', false, jira);
+    const project = parseProject(content)!;
+    expect(project.jira).toEqual(jira);
+    expect(jiraProjectJql('PAY', project.jira!)).toBe(jira.jql);
+    expect(jiraProjectJql('PAY', { ...jira, jql: '' })).toBe('project = PAY ORDER BY rank');
+    // Saving the project settings keeps the source; without it the project is an ordinary one again
+    expect(parseProject(writeProject(content, { ...project, jira: { ...jira, repos: ['team/api'] } }))!.jira!.repos).toEqual(['team/api']);
+    expect(parseProject(writeProject(content, { ...project, jira: undefined }))!.jira).toBeUndefined();
+    expect(parseProject(newProjectContent('KLD'))!.jira).toBeUndefined();
   });
 
   it('needs a valid key and keeps statuses of the categories inside the workflow', () => {

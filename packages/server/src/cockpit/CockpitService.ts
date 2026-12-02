@@ -20,6 +20,8 @@ import {
   type CockpitWidget,
   type JenkinsCredentialInfo,
   type TicketMatchMode,
+  type RelateOptions,
+  type TicketMergeRequest,
 } from '@kladde/shared';
 import type { RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
@@ -27,7 +29,7 @@ import { httpOrHttpsTransport, type HttpTransport } from '../confluence/Confluen
 import { isPrivateAddress } from '../RecipeImport.js';
 import type { CockpitStore, GitlabConnection, JenkinsConnection, JiraConnection } from './CockpitStore.js';
 import type { CockpitSimulator } from './simulator.js';
-import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabTicketMergeRequests, gitlabWhoAmI, JenkinsClient, JiraClient, type GitlabAccess } from './sources.js';
+import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabTicketMergeRequests, gitlabUnlinkedMergeRequests, gitlabWhoAmI, buildAfter, jenkinsJobFor, pool, JenkinsClient, JiraClient, type GitlabAccess, type JenkinsJobBuilds } from './sources.js';
 
 /** A source's rows are read again after this long (all widgets of a dashboard with the same source share one read) */
 const FRESH_MS = 60_000;
@@ -69,6 +71,8 @@ export interface CockpitServiceOptions {
 }
 
 const MAX_JENKINS_INSTANCES = 20;
+/** Jenkins jobs read per ticket widget to find the builds after the merges */
+const MAX_BUILD_JOBS = 30;
 
 const jenkinsHostLabel = (url: string): string => {
   try {
@@ -384,6 +388,7 @@ export class CockpitService {
     if (kind === 'gitlab.projects') return { rows: await gitlabProjects(access, params), partial: false };
     if (kind === 'gitlab.groups') return { rows: await gitlabGroups(access, params), partial: false };
     if (kind === 'gitlab.branches') return { rows: await gitlabBranches(access, params), partial: false };
+    if (kind === 'gitlab.unlinked') return gitlabUnlinkedMergeRequests(access, params);
     return { rows: await gitlabMergeRequests(access, params), partial: false };
   }
 
@@ -401,8 +406,51 @@ export class CockpitService {
       throw err instanceof CockpitError && err.problem !== 'invalid' ? new CockpitError(err.problem, 'gitlab') : err;
     });
     const [tickets, git] = await Promise.all([new JiraClient(jiraConn, this.jiraTransportFor(jiraConn.url)).search(jql.slice(0, 2000)), fromGitlab]);
-    const mode: TicketMatchMode = params.match === 'title' || params.match === 'branch' ? params.match : 'both';
-    return { rows: relateTickets(tickets, git.mrs, mode), partial: git.partial };
+    const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+    const opts: RelateOptions = {
+      mode: params.match === 'title' || params.match === 'branch' ? (params.match as TicketMatchMode) : 'both',
+      releaseBranches: strings(params.releaseBranches),
+      mainline: strings(params.mainline),
+      staleAfter: typeof params.staleAfter === 'number' ? params.staleAfter : 7,
+    };
+    const rows = relateTickets(tickets, git.mrs, opts);
+    const jobs = strings(params.jenkins);
+    if (!jobs.length) return { rows, partial: git.partial };
+    const built = await this.withBuilds(userId, rows, git.mrs, jobs, params.instance);
+    return { rows: built.changed ? relateTickets(tickets, built.mrs, opts) : rows, partial: git.partial || built.partial };
+  }
+
+  /**
+   * The Jenkins build that took each merge of the shown tickets in: the job of its repository and target branch comes
+   * from the first pattern whose job exists. Each job is read once; at most `MAX_BUILD_JOBS` per read. Without a
+   * Jenkins connection, or when Jenkins cannot be read, the tickets are shown without builds (`partial`).
+   */
+  private async withBuilds(userId: string, rows: CockpitRow[], mrs: TicketMergeRequest[], patterns: string[], instance: unknown): Promise<{ mrs: TicketMergeRequest[]; changed: boolean; partial: boolean }> {
+    const conn = resolveJenkinsInstance(this.store.jenkinsList(userId), typeof instance === 'string' ? instance : undefined);
+    if (!conn) return { mrs, changed: false, partial: true };
+    const client = new JenkinsClient(conn, this.jenkinsTransportFor(conn.url));
+    const wanted = new Set(rows.flatMap((r) => (r.related ?? []).filter((m) => m.state === 'merged' && m.merged !== null).map((m) => m.id)));
+    const pairs = new Map<string, { project: string; target: string }>();
+    for (const m of mrs) if (wanted.has(m.id) && m.target) pairs.set(`${m.project}\n${m.target}`, { project: m.project, target: m.target });
+    const jobsOf = new Map<string, JenkinsJobBuilds | null>();
+    let partial = pairs.size > MAX_BUILD_JOBS;
+    try {
+      await pool([...pairs.entries()].slice(0, MAX_BUILD_JOBS), 4, async ([key, { project, target }]) => {
+        for (const pattern of patterns.slice(0, 5)) {
+          const job = await client.jobBuilds(jenkinsJobFor(pattern, project, target));
+          if (job) return void jobsOf.set(key, job);
+        }
+        jobsOf.set(key, null);
+      });
+    } catch {
+      return { mrs, changed: false, partial: true };
+    }
+    const next = mrs.map((m) => {
+      if (!wanted.has(m.id) || m.merged === null) return m;
+      const job = jobsOf.get(`${m.project}\n${m.target}`);
+      return job ? { ...m, build: buildAfter(job, m.merged) } : m;
+    });
+    return { mrs: next, changed: jobsOf.size > 0, partial };
   }
 
   /** The account `{{me}}` stands for in a widget's filters: the user name of the source's connection */

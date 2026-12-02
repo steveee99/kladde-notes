@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { PRIORITIES, TICKET_KINDS, PARENT_KINDS, checklistOf, cleanProjectKey, projectDisplayName, rankBetween, roadmapOffset, roadmapWeeks, type MilestoneStatus, type Priority, type TicketKind } from '@kladde/shared';
+import { PRIORITIES, TICKET_KINDS, PARENT_KINDS, checklistOf, cleanProjectKey, projectDisplayName, rankBetween, roadmapOffset, roadmapWeeks, type JiraProjectSource, type MilestoneStatus, type Priority, type TicketKind } from '@kladde/shared';
 import { vault, useVault } from '../data/vault';
 import {
   assignees,
@@ -30,6 +30,7 @@ import { Avatar } from './Avatar';
 import { Switch } from './Switch';
 import { ProjectSettingsDialog } from './ProjectSettings';
 import { KindIcon, kindLabel } from './TicketKind';
+import { JiraProjectView, JiraSourceFields } from './JiraProjectView';
 
 type Tab = 'board' | 'backlog' | 'roadmap';
 const DRAG = 'application/x-kladde-ticket';
@@ -481,7 +482,7 @@ const isoToday = (d = new Date()) => `${d.getFullYear()}-${String(d.getMonth() +
 /** A new ticket; without `project` the sheet asks for one (the "Projects" page) */
 export function NewTicketSheet({ project: fixed, onClose, milestone: presetMilestone, parent: presetParent, kind: presetKind }: { project?: ProjectInfo; onClose: () => void; milestone?: string; parent?: TicketInfo; kind?: TicketKind }) {
   useVault();
-  const writable = allProjects().filter((p) => p.canWrite);
+  const writable = allProjects().filter((p) => p.canWrite && !p.config.jira);
   const [projectId, setProjectId] = useState(fixed?.id ?? writable[0]?.id ?? '');
   const project = fixed ?? writable.find((p) => p.id === projectId);
   const [title, setTitle] = useState('');
@@ -653,12 +654,14 @@ function MilestoneSheet({ project, onClose }: { project: ProjectInfo; onClose: (
 export function MakeProjectSheet({ space, folder, onClose }: { space: TicketSpace; folder: string; onClose: () => void }) {
   const [key, setKey] = useState(() => cleanProjectKey(folder.split('/').pop()?.replace(/^\d+\s*/, '') ?? '') ?? '');
   const [requireDocs, setRequireDocs] = useState(false);
+  const [source, setSource] = useState<'notes' | 'jira'>('notes');
+  const [jira, setJira] = useState<JiraProjectSource>({ jql: '', repos: [], gitGroups: [], jenkins: [] });
   const [error, setError] = useState('');
   const save = async () => {
     const clean = cleanProjectKey(key);
     if (!clean) return setError(t('tickets.keyInvalid'));
     try {
-      const projectFolder = await createProject(space, folder, clean, requireDocs);
+      const projectFolder = await createProject(space, folder, clean, requireDocs, source === 'jira' ? jira : undefined);
       onClose();
       if (projectFolder !== folder) navigate(space.group ? `/g/${encodeURIComponent(space.group)}/${encodeURIComponent(projectFolder)}` : `/f/${encodeURIComponent(projectFolder)}`);
     } catch (err) {
@@ -674,16 +677,30 @@ export function MakeProjectSheet({ space, folder, onClose }: { space: TicketSpac
           void save();
         }}
       >
-        <p className="text-body-m text-muted">{t('tickets.makeProjectIntro')}</p>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-label-l text-muted">{t('tickets.source')}</span>
+          <div className="segmented" role="radiogroup" aria-label={t('tickets.source')}>
+            {(['notes', 'jira'] as const).map((s) => (
+              <button key={s} type="button" role="radio" aria-checked={source === s} onClick={() => setSource(s)} data-project-source={s}>
+                {t(s === 'jira' ? 'tickets.sourceJira' : 'tickets.sourceNotes')}
+              </button>
+            ))}
+          </div>
+        </div>
+        <p className="text-body-m text-muted">{t(source === 'jira' ? 'tickets.jiraIntro' : 'tickets.makeProjectIntro')}</p>
         <label className="block text-label-l text-muted">
           {t('tickets.key')}
           <input className="input mt-1 font-mono uppercase" autoFocus value={key} maxLength={10} onChange={(e) => setKey(e.target.value)} data-project-key />
           <span className="mt-1 block text-body-s">{t('tickets.keyHint')}</span>
         </label>
-        <label className="flex items-center justify-between gap-3 text-body-l">
-          {t('tickets.requireDocs')}
-          <Switch id="new-project-require-docs" checked={requireDocs} label={t('tickets.requireDocs')} onChange={setRequireDocs} />
-        </label>
+        {source === 'jira' ? (
+          <JiraSourceFields value={jira} onChange={setJira} />
+        ) : (
+          <label className="flex items-center justify-between gap-3 text-body-l">
+            {t('tickets.requireDocs')}
+            <Switch id="new-project-require-docs" checked={requireDocs} label={t('tickets.requireDocs')} onChange={setRequireDocs} />
+          </label>
+        )}
         {error && <p className="text-sm text-red">{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-text" onClick={onClose}>
@@ -728,7 +745,12 @@ export function MilestoneBanner({ m }: { m: MilestoneInfo }) {
 }
 
 /** A folder that is a project: board, backlog and roadmap over its tickets */
+/** A project: its tickets as notes, or live from Jira when that is its source */
 export function ProjectView({ project }: { project: ProjectInfo }) {
+  return project.config.jira ? <JiraProjectView project={project} /> : <NoteProjectView project={project} />;
+}
+
+function NoteProjectView({ project }: { project: ProjectInfo }) {
   useVault();
   useLang();
   const readOnly = useReadOnly();
