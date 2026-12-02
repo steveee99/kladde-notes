@@ -3,7 +3,7 @@
  * list, a table, a count or a board, keeps the last rows while offline and explains what is missing (a connection,
  * a variable, access). Values are text only; links go through `safeUrl`.
  */
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   builtInWidgetActions,
   COCKPIT_HEATMAP_RUNS,
@@ -63,7 +63,7 @@ import {
   Zap,
 } from '../lib/icons';
 import { compareText, locale, tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
-import { TicketDetailSheet } from './TicketDetail';
+import { openTicketNote } from '../data/jiraNotes';
 
 const TONE: Record<CockpitTone, string> = {
   amber: 'bg-amber-bg text-amber',
@@ -223,11 +223,38 @@ const SourceIcon = ({ w, size = 16 }: { w: CockpitWidget; size?: number }) => {
   return <Icon size={size} />;
 };
 
+/**
+ * Jira widgets open a ticket as a note (`/jira/KEY`) instead of leaving for Jira; Ctrl/Cmd-click still opens Jira.
+ * Null for every other source.
+ */
+const TicketOpener = createContext<((row: CockpitRow) => void) | null>(null);
+
+const isJiraSource = (w: CockpitWidget) => w.source.kind === 'jira.git' || w.source.kind === 'jira.issues';
+
+function ticketOpenerFor(w: CockpitWidget): ((row: CockpitRow) => void) | null {
+  if (!isJiraSource(w)) return null;
+  return (row) => {
+    const key = typeof row.values.key === 'string' ? row.values.key : '';
+    if (key && row.url) openTicketNote(key, row.url, w.source.params);
+  };
+}
+
+/** A click that opens the ticket note, unless a modifier asks for the browser's own way */
+function ticketClick(open: ((row: CockpitRow) => void) | null, row: CockpitRow | undefined) {
+  if (!open || !row || typeof row.values.key !== 'string') return undefined;
+  return (e: React.MouseEvent) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    open(row);
+  };
+}
+
 function RowLink({ row, children, className = '' }: { row: CockpitRow; children: ReactNode; className?: string }) {
+  const open = useContext(TicketOpener);
   const href = row.url ? safeUrl(row.url) : '';
   if (!href) return <span className={className}>{children}</span>;
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className={`hover:underline ${className}`}>
+    <a href={href} target="_blank" rel="noopener noreferrer" className={`hover:underline ${className}`} onClick={ticketClick(open, row)} data-ticket-open={open ? String(row.values.key ?? '') : undefined}>
       {children}
     </a>
   );
@@ -246,10 +273,13 @@ function resolveFieldHref(row: CockpitRow, fieldKey: string, defType: CockpitFie
   return '';
 }
 
-function CellLink({ href, field, children, className = '' }: { href: string; field?: string; children: ReactNode; className?: string }) {
+function CellLink({ href, field, children, className = '', row }: { href: string; field?: string; children: ReactNode; className?: string; row?: CockpitRow }) {
+  const open = useContext(TicketOpener);
   if (!href) return <>{children}</>;
+  // The ticket's own link (its key or title) opens the ticket note in Jira widgets
+  const own = !!row && (field === 'key' || href === (row.url ? safeUrl(row.url) : null));
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className={`hover:text-acc-hi hover:underline ${className}`} data-cockpit-cell-link={field}>
+    <a href={href} target="_blank" rel="noopener noreferrer" className={`hover:text-acc-hi hover:underline ${className}`} data-cockpit-cell-link={field} onClick={own ? ticketClick(open, row) : undefined}>
       {children}
     </a>
   );
@@ -277,7 +307,7 @@ function ListView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                     if (!fd) return null;
                     const href = resolveFieldHref(r, f, fd.type, titleField, jiraUrl);
                     return (
-                      <CellLink key={f} href={href} field={f}>
+                      <CellLink key={f} href={href} field={f} row={r}>
                         <FieldValue type={fd.type} value={r.values[f]} lang={lang} />
                       </CellLink>
                     );
@@ -317,7 +347,7 @@ function TableView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                   const href = resolveFieldHref(r, f, fd?.type, titleField, jiraUrl);
                   return (
                     <td key={f} className={`${tv ? 'truncate px-2 py-1' : 'px-3.5 py-2'} align-top text-body`}>
-                      <CellLink href={href} field={f}>
+                      <CellLink href={href} field={f} row={r}>
                         {cell}
                       </CellLink>
                     </td>
@@ -369,7 +399,7 @@ function BoardView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                       if (!fd) return null;
                       const href = resolveFieldHref(r, f, fd.type, titleField, jiraUrl);
                       return (
-                        <CellLink key={f} href={href} field={f}>
+                        <CellLink key={f} href={href} field={f} row={r}>
                           <FieldValue type={fd.type} value={r.values[f]} lang={lang} />
                         </CellLink>
                       );
@@ -450,7 +480,7 @@ function HeatmapView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                 const href = resolveFieldHref(latest, f, fd.type, titleField, jiraUrl);
                 return (
                   <span key={f} className="text-caption text-muted">
-                    <CellLink href={href} field={f}>
+                    <CellLink href={href} field={f} row={latest}>
                       <FieldValue type={fd.type} value={latest.values[f]} lang={lang} />
                     </CellLink>
                   </span>
@@ -581,7 +611,6 @@ function RelatedCard({ m, lang }: { m: CockpitRelated; lang: Lang }) {
 function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [query, setQuery] = useState('');
-  const [detailOf, setDetailOf] = useState<string | null>(null);
   const titleField = def?.titleField ?? 'title';
   const rest = w.fields.filter((f) => f !== titleField && f !== 'key');
   const q = query.trim().toLowerCase();
@@ -649,13 +678,13 @@ function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
         <div className="min-w-[280px] flex-[2] border-t border-line px-3.5 py-3 sm:border-t-0" data-cockpit-ticket-detail={key}>
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
-              <CellLink href={keyHref} field="key">
+              <CellLink href={keyHref} field="key" row={current}>
                 <span className="font-mono text-caption text-acc-hi">{key}</span>
               </CellLink>
               <p className="mt-0.5 text-title-s text-text">{String(current.values[titleField] ?? '')}</p>
             </div>
             {current.values.status ? <FieldValue type="state" value={current.values.status} lang={lang} /> : null}
-            <button type="button" className="btn-text !h-7 shrink-0 !px-2" onClick={() => setDetailOf(key)} data-ticket-details={key}>
+            <button type="button" className="btn-text !h-7 shrink-0 !px-2" onClick={() => current.url && openTicketNote(key, current.url, w.source.params)} data-ticket-details={key}>
               <FileText size={14} /> {tl(lang, 'cockpit.detail.open')}
             </button>
           </div>
@@ -694,7 +723,6 @@ function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
           )}
         </div>
       )}
-      {detailOf && <TicketDetailSheet ticketKey={detailOf} params={w.source.params} onClose={() => setDetailOf(null)} />}
     </div>
   );
 }
@@ -813,7 +841,7 @@ function ReleasesView({ rows, lang, def, jiraUrl, tv }: ViewProps) {
                   <tr key={r.id} className="border-t border-line" data-cockpit-ticket={String(r.values.key ?? r.id)}>
                     <td className="max-w-[320px] px-3 py-1.5">
                       <span className="flex min-w-0 items-center gap-2">
-                        <CellLink href={href} field="key">
+                        <CellLink href={href} field="key" row={r}>
                           <span className="font-mono text-caption text-acc-hi">{String(r.values.key ?? '')}</span>
                         </CellLink>
                         <span className="min-w-0 truncate text-text">{String(r.values[titleField] ?? '')}</span>
@@ -1060,6 +1088,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
       ) : (
         <ListView {...viewProps} />
       );
+    body = <TicketOpener.Provider value={ticketOpenerFor(shownWidget)}>{body}</TicketOpener.Provider>;
   } else if (!problem) {
     body = (
       <div className="px-3.5 py-4" role="status">

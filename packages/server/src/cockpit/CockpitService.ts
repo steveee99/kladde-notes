@@ -74,6 +74,18 @@ export interface CockpitServiceOptions {
 }
 
 const MAX_JENKINS_INSTANCES = 20;
+/** Whether an issue address (`…/browse/KEY`) lives on the connected Jira (same origin and base path) */
+export function sameJira(url: string, base: string): boolean {
+  try {
+    const u = new URL(url);
+    const b = new URL(base);
+    const prefix = b.pathname.replace(/\/+$/, '');
+    return u.origin === b.origin && u.pathname.startsWith(`${prefix}/browse/`);
+  } catch {
+    return false;
+  }
+}
+
 /** Jenkins jobs read per ticket widget to find the builds after the merges */
 const MAX_BUILD_JOBS = 30;
 
@@ -475,10 +487,12 @@ export class CockpitService {
    * row (with the widget's repositories, release patterns and Jenkins jobs), its description and its branches in the
    * listed repositories and those of its merge requests. Without repositories or a GitLab connection only Jira is read.
    */
-  async ticketDetail(userId: string, key: string, params: CockpitWidget['source']['params']): Promise<CockpitTicketDetail> {
+  async ticketDetail(userId: string, key: string, params: CockpitWidget['source']['params'], url?: string): Promise<CockpitTicketDetail> {
     if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key)) throw new CockpitError('invalid', 'key');
     const jiraConn = this.store.connection(userId, 'jira');
     if (!jiraConn) throw new CockpitError('not_connected', 'jira');
+    // A note names its ticket by address: the same key on another Jira instance is another ticket
+    if (url && !sameJira(url, jiraConn.url)) throw new CockpitError('invalid', 'jira_host');
     const jira = new JiraClient(jiraConn, this.jiraTransportFor(jiraConn.url));
     const jql = `key = ${key}`;
     const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);

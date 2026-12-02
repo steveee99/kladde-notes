@@ -8,7 +8,9 @@ import { remoteProblemText, type RemoteNoteView } from '../data/remoteNotes';
 import type { LocalNote } from '../data/db';
 import { vault } from '../data/vault';
 import { Editor } from '../editor/Editor';
-import { ExternalLink, GitBranch, Info, Loader2, Pencil, RefreshCw, RemoteDoc } from '../lib/icons';
+import { ExternalLink, GitBranch, Info, Loader2, Pencil, RefreshCw, RemoteDoc, Ticket } from '../lib/icons';
+import type { JiraNoteView } from '../data/jiraNotes';
+import { problemText } from './CockpitWidget';
 import { locale, t, useLang } from '../lib/i18n';
 import { openDialog } from '../lib/dialogs';
 
@@ -36,6 +38,81 @@ export function RemoteNotePanel({
   onView: (view: EditorView | null) => void;
 }) {
   const lang = useLang();
+  if ('jira' in view) return <JiraNotePanel note={note} view={view as JiraNoteView} canEdit={canEdit} stamp={stamp} callouts={callouts} onView={onView} />;
+  return <RemoteDocPanel note={note} view={view} canEdit={canEdit} stamp={stamp} callouts={callouts} onView={onView} lang={lang} />;
+}
+
+type PanelProps = { note: LocalNote; view: RemoteNoteView; canEdit: boolean; stamp: number; callouts: boolean; onView: (view: EditorView | null) => void };
+
+/**
+ * A Jira ticket as the document (`source: https://jira…/browse/KEY`): the same frame as a document from GitLab, with
+ * the ticket's address and when it was read; the text is the ticket with its merge requests and branches. `virtual`:
+ * the note was opened by a click and is not saved.
+ */
+export function JiraNotePanel({ note, view, canEdit, stamp, callouts, onView, virtual }: Omit<PanelProps, 'view'> & { view: JiraNoteView; virtual?: boolean }) {
+  const lang = useLang();
+  const { jira, loading } = view;
+  const href = safeUrl(jira.url);
+  const short = jira.url.replace(/^https?:\/\//, '');
+  const clock = (ms: number) => new Date(ms).toLocaleTimeString(locale(lang), { timeStyle: 'short' });
+  const l = jira.loaded;
+  return (
+    <div data-remote-note data-jira-note={jira.key} data-remote-state={view.result.state}>
+      <div className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border border-line bg-panel px-3 py-2 sm:mt-6">
+        <Ticket size={18} className="shrink-0 text-muted" />
+        <div className="min-w-0 flex-1 basis-56">
+          {href ? (
+            <a href={href} target="_blank" rel="noopener noreferrer" className="flex min-w-0 items-center gap-1.5 text-body-m text-acc-hi hover:underline" data-remote-source title={t('jiraNote.open')}>
+              <span className="truncate">{short}</span>
+              <ExternalLink size={14} className="shrink-0" />
+            </a>
+          ) : (
+            <span className="block truncate text-body-m" data-remote-source>
+              {short}
+            </span>
+          )}
+          <div className="flex flex-wrap items-center gap-x-3 text-caption text-muted">
+            <span>{virtual ? t('jiraNote.virtual') : t('jiraNote.readOnly')}</span>
+            {l.state === 'ok' && <span data-remote-fetched>{t('remote.fetched', { time: clock(l.fetchedAt) })}</span>}
+            {l.state === 'ok' && l.detail.partial && <span className="text-amber">{t('jiraNote.partial')}</span>}
+          </div>
+        </div>
+        <div className="no-print flex shrink-0 items-center gap-1">
+          <button type="button" className="btn-icon" onClick={view.reload} disabled={loading} title={t('remote.reload')} aria-label={t('remote.reload')} data-remote-reload>
+            {loading ? <Loader2 size={18} className="animate-spin" /> : <RefreshCw size={18} />}
+          </button>
+          {canEdit && !virtual && (
+            <button type="button" className="btn-icon" onClick={() => openDialog({ kind: 'remote', noteId: note.id })} title={t('remote.editSource')} aria-label={t('remote.editSource')} data-remote-edit>
+              <Pencil size={18} />
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="note-sheet mt-4 border-t border-outline-variant pb-12 pt-6 sm:mt-6 sm:pt-8 print:mt-0 print:border-0 print:pt-0" aria-busy={loading}>
+        {l.state === 'ok' ? (
+          <Editor docKey={`jira:${note.id}`} value={view.text} readOnly foreign stamp={stamp} onView={onView} callouts={callouts} />
+        ) : (
+          <div role={l.state === 'loading' ? 'status' : 'alert'} className="rounded-lg border border-line bg-panel px-4 py-8 text-center text-body-m text-muted">
+            <p>
+              {l.state === 'loading'
+                ? t('jiraNote.loading')
+                : l.detail === 'jira_host'
+                  ? t('jiraNote.otherJira')
+                  : problemText({ problem: l.problem, ...(l.detail ? { detail: l.detail } : {}), ...(l.provider ? { provider: l.provider as 'jira' } : {}) }, lang)}
+            </p>
+            {l.state === 'problem' && (
+              <button type="button" className="btn-outlined mt-4" onClick={view.reload}>
+                {t('online.retry')}
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function RemoteDocPanel({ note, view, canEdit, stamp, callouts, onView, lang }: PanelProps & { lang: ReturnType<typeof useLang> }) {
   const { result, resolved, loading } = view;
   const href = result.state === 'ok' ? safeUrl(result.url) : resolved.complete && /^https?:/i.test(resolved.url) ? safeUrl(resolved.url) : null;
   const ref = result.state === 'ok' ? (result.base.ref === 'HEAD' ? t('remote.defaultBranch') : result.base.ref) : resolved.ref;

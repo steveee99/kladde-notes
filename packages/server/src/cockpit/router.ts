@@ -132,10 +132,11 @@ export function cockpitRouter(opts: CockpitRouterOptions): express.Router {
     rateLimit(120, 10 * 60_000),
     handle(async (req, res) => {
       const key = typeof req.body?.key === 'string' ? req.body.key.trim().toUpperCase() : '';
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim().slice(0, 2000) : '';
       const raw = req.body?.params && typeof req.body.params === 'object' ? req.body.params : {};
       const widget = normalizeWidget({ ...blankWidget('jira.git'), source: { kind: 'jira.git', params: { ...raw, jql: `key = ${key}` } } });
       try {
-        res.json(await service.ticketDetail(req.user!.id, key, widget?.source.params ?? {}));
+        res.json(await service.ticketDetail(req.user!.id, key, widget?.source.params ?? {}, url || undefined));
       } catch (err) {
         if (!(err instanceof CockpitError)) throw err;
         res.status(err.problem === 'not_found' ? 404 : 400).json({ problem: err.problem, ...(err.message !== err.problem ? { detail: err.message.slice(0, 300) } : {}) });

@@ -16,7 +16,7 @@ import { VariablesDialog } from './VariablesDialog';
 import { RemoteNoteDialog } from './RemoteNoteDialog';
 import { WebClipDialog } from './WebClipDialog';
 
-export function Sheet({ title, onClose, children, wide }: { title: string; onClose: () => void; children: React.ReactNode; /** Room for a note-like page */ wide?: boolean }) {
+export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const lang = useLang();
   const vp = useVisualViewport();
   const panel = useRef<HTMLDivElement>(null);
@@ -34,7 +34,7 @@ export function Sheet({ title, onClose, children, wide }: { title: string; onClo
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
-        className={`relative max-h-[min(90vh,100%)] w-full ${wide ? 'max-w-3xl' : 'max-w-lg'} overflow-y-auto rounded-t-xl border border-line2 bg-panel px-5 pt-5 shadow-elevation-3 outline-none anim-sheet [--pad-bottom:1.25rem] safe-bottom sm:rounded-xl`}
+        className="relative max-h-[min(90vh,100%)] w-full max-w-lg overflow-y-auto rounded-t-xl border border-line2 bg-panel px-5 pt-5 shadow-elevation-3 outline-none anim-sheet [--pad-bottom:1.25rem] safe-bottom sm:rounded-xl"
       >
         <div className="mb-4 flex items-center gap-2">
           <h2 id={titleId} className="min-w-0 flex-1 truncate text-headline-s">

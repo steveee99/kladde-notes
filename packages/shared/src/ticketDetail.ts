@@ -196,7 +196,6 @@ const L = {
     type: 'Typ',
     assignee: 'Bearbeiter',
     releases: 'Releases',
-    openInJira: 'In Jira öffnen',
     git: 'Git',
     mergedInto: 'Gemergt in',
     expectedIn: 'Erwartet in',
@@ -215,7 +214,6 @@ const L = {
     no: 'nein',
     gitScope: 'Ohne Repositories oder Gruppen wurden keine Merge Requests gelesen.',
     gitConnect: 'GitLab ist nicht verbunden: Merge Requests und Branches fehlen.',
-    snapshot: 'Stand',
     states: { opened: 'offen', draft: 'Entwurf', merged: 'gemergt', closed: 'geschlossen', locked: 'gesperrt' } as Record<string, string>,
   },
   en: {
@@ -225,7 +223,6 @@ const L = {
     type: 'Type',
     assignee: 'Assignee',
     releases: 'Releases',
-    openInJira: 'Open in Jira',
     git: 'Git',
     mergedInto: 'Merged into',
     expectedIn: 'Expected in',
@@ -244,7 +241,6 @@ const L = {
     no: 'no',
     gitScope: 'No repositories or groups named: no merge requests were read.',
     gitConnect: 'GitLab is not connected: merge requests and branches are missing.',
-    snapshot: 'As of',
     states: { opened: 'open', draft: 'draft', merged: 'merged', closed: 'closed', locked: 'locked' } as Record<string, string>,
   },
 };
@@ -270,17 +266,14 @@ export function spanText(seconds: number): string {
 /**
  * The ticket as a note: title, facts, what stands out (as a callout, `hints` written by the caller in the reader's
  * language), the description, then Git: branches it went into, releases, times, merge requests and branches.
- * `snapshot` (a time) adds frontmatter for a saved copy: it names the ticket and when it was taken.
+ * `heading: false` leaves out the title line: a note shows its title on its own.
  */
-export function ticketDetailMarkdown(d: CockpitTicketDetail, lang: 'de' | 'en' = 'de', opts: { hint?: string; snapshot?: number } = {}): string {
+export function ticketDetailMarkdown(d: CockpitTicketDetail, lang: 'de' | 'en' = 'de', opts: { hint?: string; heading?: boolean } = {}): string {
   const l = L[lang];
   const v = d.row.values;
   const key = text(v.key);
   const out: string[] = [];
-  if (opts.snapshot !== undefined) {
-    out.push('---', `jira: ${key}`, ...(d.row.url ? [`source: "${d.row.url.replace(/"/g, '')}"`] : []), `snapshot: ${new Date(opts.snapshot).toISOString().slice(0, 16)}`, 'tags: [jira]', '---', '');
-  }
-  out.push(`# ${key} ${text(v.title)}`.trim(), '');
+  if (opts.heading !== false) out.push(`# ${key} ${text(v.title)}`.trim(), '');
   const facts = [
     v.status ? `**${l.status}:** ${escapeInline(text(v.status))}` : '',
     v.type ? `**${l.type}:** ${escapeInline(text(v.type))}` : '',
@@ -288,8 +281,6 @@ export function ticketDetailMarkdown(d: CockpitTicketDetail, lang: 'de' | 'en' =
     list(v.fixVersions).length ? `**${l.releases}:** ${list(v.fixVersions).map(code).join(', ')}` : '',
   ].filter(Boolean);
   if (facts.length) out.push(facts.join(' · '), '');
-  // The live view has its own button; a saved note keeps the way back
-  if (opts.snapshot !== undefined && d.row.url && safeHref(d.row.url)) out.push(`[${l.openInJira}](${d.row.url})`, '');
   if (opts.hint) out.push(`> [!warning] ${escapeInline(opts.hint)}`, '');
   out.push(`## ${l.description}`, '', d.description.trim() || l.noDescription, '');
   out.push(`## ${l.git}`, '');
@@ -332,6 +323,55 @@ export function ticketDetailMarkdown(d: CockpitTicketDetail, lang: 'de' | 'en' =
       out.push(`| ${cell(b.project)} | ${name} | ${cell(commit || '–')} | ${b.hasMr ? l.yes : l.no} |`);
     }
   } else out.push(l.noBranches);
-  if (opts.snapshot !== undefined) out.push('', `*${l.snapshot}: ${new Date(opts.snapshot).toISOString().slice(0, 16).replace('T', ' ')} UTC*`);
   return `${out.join('\n').trim()}\n`;
+}
+
+// ------------------------------------------------------------------ Jira tickets as embedded notes
+
+/**
+ * The ticket key of a Jira issue address (`https://jira.example.com/browse/PAY-412`, also below a context path), or
+ * null: such an address as the `source` of a remote note makes it show that ticket.
+ */
+export function jiraIssueKeyOfUrl(url: string): string | null {
+  const m = /^https?:\/\/[^/?#\s]+(?:\/[^?#\s]*)?\/browse\/([A-Za-z][A-Za-z0-9_]*-\d+)\/?(?:[?#].*)?$/.exec(url.trim());
+  return m ? m[1].toUpperCase() : null;
+}
+
+/** Where a ticket note looks for Git: frontmatter lists of a remote note with a Jira source */
+export interface JiraNoteContext {
+  repos: string[];
+  gitGroups: string[];
+  releaseBranches: string[];
+  jenkins: string[];
+}
+
+// `parseFrontmatter` gives the keys in lower case
+const fmList = (data: Record<string, string>, key: string): string[] =>
+  (data[key] ?? data[key.toLowerCase()] ?? '')
+    .replace(/^\[|\]$/g, '')
+    .split(',')
+    .map((x) => x.trim().replace(/^["']|["']$/g, ''))
+    .filter(Boolean)
+    .slice(0, 30);
+
+/** The Git context of a ticket note from its frontmatter values (`repos: [team/api]`, `gitGroups`, …) */
+export function jiraNoteContext(data: Record<string, string>): JiraNoteContext {
+  return { repos: fmList(data, 'repos'), gitGroups: fmList(data, 'gitGroups'), releaseBranches: fmList(data, 'releaseBranches'), jenkins: fmList(data, 'jenkins') };
+}
+
+/** The parameters of the cockpit's ticket detail for a context */
+export const jiraNoteParams = (c: JiraNoteContext): Record<string, string[]> => ({
+  ...(c.repos.length ? { projects: c.repos } : {}),
+  ...(c.gitGroups.length ? { groups: c.gitGroups } : {}),
+  ...(c.releaseBranches.length ? { releaseBranches: c.releaseBranches } : {}),
+  ...(c.jenkins.length ? { jenkins: c.jenkins } : {}),
+});
+
+const yamlList = (xs: string[]): string => `[${xs.map((x) => (/[,[\]"':#{}]/.test(x) ? JSON.stringify(x) : x)).join(', ')}]`;
+
+/** A remote note that shows a Jira ticket (also the content of the note opened by a click, which is never saved) */
+export function jiraRemoteNoteMarkdown(url: string, c: JiraNoteContext): string {
+  const lines = ['---', 'type: remote', `source: "${url.replace(/["\r\n]/g, '')}"`];
+  for (const [k, v] of Object.entries({ repos: c.repos, gitGroups: c.gitGroups, releaseBranches: c.releaseBranches, jenkins: c.jenkins })) if (v.length) lines.push(`${k}: ${yamlList(v)}`);
+  return `${lines.join('\n')}\n---\n`;
 }

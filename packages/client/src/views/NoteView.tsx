@@ -150,6 +150,7 @@ import { releaseRenderOptions } from '../editor/releases';
 import { useVariables, variablesOfNote } from '../data/variables';
 import { currentRemote, remoteDisplayText, remoteExportText, remoteProblemText, useRemoteNote } from '../data/remoteNotes';
 import { RemoteNotePanel } from './RemoteNotePanel';
+import { useJiraNote } from '../data/jiraNotes';
 import { DEMO } from '../demo/demoApi';
 import { useComments } from '../data/comments';
 import { onCommentOpen, setCommentRanges } from '../editor/comments';
@@ -1429,8 +1430,10 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
 
   // Variables of the note's folder (`{{var:name}}`): change with them and when the note moves
   const variables = useVariables(note);
-  // A remote note shows a document from GitLab/GitHub: live, read-only, nothing of it in the note itself
-  const remote = useRemoteNote(note, variables);
+  // A remote note shows a document from GitLab/GitHub or a Jira ticket: live, read-only, nothing of it in the note itself
+  const remoteDoc = useRemoteNote(note, variables);
+  const jiraNote = useJiraNote(note, lang);
+  const remote = jiraNote ?? remoteDoc;
   // Headings for the outline, live from the editor while the side panel is open
   const outline = useOutline(splitOpen && !focusMode ? view : null, remote ? remote.text : (note?.content ?? ''));
   // Tasks of the note for the tasks tab, live from the editor as well
@@ -1526,6 +1529,8 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
 
   /** A remote note's document as it is now, for exports (`anywhere`: images by their address on the host, not through this server) */
   const remoteText = async (anywhere: boolean): Promise<string> => {
+    // A Jira ticket: the text as shown (it is read with the reader's own connection)
+    if (jiraNote) return jiraNote.text || `*${t('remote.exportMissing', { problem: remoteProblemText(jiraNote.result.state) })}*\n`;
     const r = await currentRemote(id);
     if (r.state === 'ok') return anywhere ? remoteExportText(r) : remoteDisplayText(id, r);
     return `*${t('remote.exportMissing', { problem: remoteProblemText(r.state) })}*\n`;
@@ -1543,7 +1548,7 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
   );
 
   const copyMarkdown = async () => {
-    const clean = remote ? (remote.result.state === 'ok' ? remoteExportText(remote.result) : '') : stripFrontmatter(note.content);
+    const clean = jiraNote ? jiraNote.text : remote ? (remote.result.state === 'ok' ? remoteExportText(remote.result) : '') : stripFrontmatter(note.content);
     if (remote && !clean) return;
     if (!(await copyText(clean))) return;
     setCopiedMd(true);

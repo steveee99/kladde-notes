@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { adfToMarkdown, jiraWikiToMarkdown, ticketDetailMarkdown, type CockpitTicketDetail } from '../src';
+import { adfToMarkdown, jiraIssueKeyOfUrl, jiraNoteContext, jiraNoteParams, jiraRemoteNoteMarkdown, jiraWikiToMarkdown, parseFrontmatter, ticketDetailMarkdown, type CockpitTicketDetail } from '../src';
 
 describe('Jira descriptions as Markdown', () => {
   it('turns the Atlassian Document Format into Markdown, text only', () => {
@@ -66,11 +66,13 @@ describe('a ticket as a note', () => {
     expect(md.startsWith('---')).toBe(false);
   });
 
-  it('saves a copy with frontmatter and the way back to Jira', () => {
-    const md = ticketDetailMarkdown(detail, 'en', { snapshot: Date.UTC(2026, 11, 2, 20, 0) });
-    expect(md.startsWith('---\njira: PAY-412\nsource: "https://jira.example.com/browse/PAY-412"\nsnapshot: 2026-12-02T20:00\ntags: [jira]\n---\n')).toBe(true);
-    expect(md).toContain('[Open in Jira](https://jira.example.com/browse/PAY-412)');
-    expect(md).toContain('*As of: 2026-12-02 20:00 UTC*');
-    expect(ticketDetailMarkdown({ ...detail, branches: [], row: { ...detail.row, related: [] }, gitMissing: 'scope' }, 'en')).toContain('> [!info] No repositories or groups named');
+  it('makes a remote note of a Jira ticket and reads its Git context back', () => {
+    expect(jiraIssueKeyOfUrl('https://jira.example.com/jira/browse/pay-412?focus=1')).toBe('PAY-412');
+    expect(jiraIssueKeyOfUrl('https://gitlab.example.com/team/api/-/blob/main/README.md')).toBeNull();
+    const ctx = { repos: ['team/api'], gitGroups: ['team'], releaseBranches: ['release/{version}*'], jenkins: [] };
+    const content = jiraRemoteNoteMarkdown('https://jira.example.com/browse/PAY-412', ctx);
+    expect(jiraNoteContext(parseFrontmatter(content).data)).toEqual(ctx);
+    expect(jiraNoteParams(ctx)).toEqual({ projects: ['team/api'], groups: ['team'], releaseBranches: ['release/{version}*'] });
+    expect(ticketDetailMarkdown({ ...detail, branches: [], row: { ...detail.row, related: [] }, gitMissing: 'scope' }, 'en', { heading: false })).not.toContain('# PAY-412');
   });
 });
