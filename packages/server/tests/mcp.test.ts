@@ -11,6 +11,8 @@ import { AuditLog } from '../src/security/AuditLog';
 import { McpTokenStore, isAllowedRedirectUri } from '../src/mcp/McpTokenStore';
 import { mcpRouters } from '../src/mcp/router';
 import { GroupStore } from '../src/GroupStore';
+import { TOOLS } from '../src/mcp/tools';
+import type { CockpitResult, CockpitWidget } from '@kladde/shared';
 
 const db = openDatabase(':memory:');
 const users = new UserStore(db);
@@ -410,5 +412,37 @@ describe('MCP organizing tools (#90)', () => {
     expect(moved).toMatchObject({ path: 'Chor/Archiv/Partitur.md', relinked: 1 });
     expect(notes.groupNotes(owner.id).find((n) => n.id === 'chor-00001')!.path).toBe('Archiv/Partitur.md');
     expect(notes.groupNotes(owner.id).find((n) => n.id === 'chor-00002')!.content).toBe('Siehe [[Partitur]]');
+  });
+});
+
+describe('ticket_git', () => {
+  const tool = TOOLS.find((t) => t.name === 'ticket_git')!;
+  it('reads the tickets with their merge requests through the cockpit and explains what is missing', async () => {
+    const seen: CockpitWidget[] = [];
+    const cockpit = {
+      run: async (_userId: string, w: CockpitWidget): Promise<CockpitResult> => {
+        seen.push(w);
+        return {
+          fetchedAt: 0,
+          total: 1,
+          rows: [
+            {
+              id: 'jira:PAY-412',
+              values: { key: 'PAY-412', title: 'Rechnungsnummern', status: 'In Review', gitState: 'open', mergedInto: ['10.101'], missingIn: [], hygiene: null, cycleTime: null, openFor: 7200 },
+              related: [{ id: 'mr:1!16', ref: '!16', project: 'team/api', title: 'PAY-412 Backport', branch: 'cp', target: '10.101', state: 'merged', draft: false, conflicts: false, author: 'anna', created: 0, updated: 0, merged: 0, match: 'title', build: { status: 'success', job: 'team/api/release-10.101', number: 14 } }],
+            },
+          ],
+        };
+      },
+    };
+    const ctx = { userId: anna.id, canWrite: false, notes, cockpit };
+    const out = (await tool.run({ tickets: ['pay-412'], repos: ['team/api'], jenkins: ['{project}/{branch}'] }, ctx)) as { tickets: Record<string, unknown>[] };
+    expect(seen[0].source).toMatchObject({ kind: 'jira.git', params: { jql: 'key in (PAY-412)', projects: ['team/api'], jenkins: ['{project}/{branch}'] } });
+    expect(out.tickets[0]).toMatchObject({ key: 'PAY-412', git_state: 'open', merged_into: ['10.101'], open_hours: 2 });
+    expect(out.tickets[0].merge_requests).toEqual([expect.objectContaining({ ref: 'team/api!16', state: 'merged', build: expect.objectContaining({ status: 'success', number: 14 }) })]);
+
+    await expect(tool.run({ tickets: ['PAY-412'] }, ctx)).rejects.toThrow(/repos/);
+    await expect(tool.run({ tickets: ['PAY-412'], repos: ['team/api'] }, { ...ctx, cockpit: { run: async () => ({ problem: 'not_connected' as const, provider: 'gitlab' }) } })).rejects.toThrow(/GitLab ist nicht verbunden/);
+    await expect(tool.run({ repos: ['team/api'] }, { ...ctx, cockpit: undefined })).rejects.toThrow(/Cockpit/);
   });
 });

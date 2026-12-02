@@ -85,6 +85,7 @@ const VIEW_KEYS: Record<CockpitWidget['view'], I18nKey> = {
   board: 'cockpit.view.board',
   heatmap: 'cockpit.view.heatmap',
   relations: 'cockpit.view.relations',
+  releases: 'cockpit.view.releases',
 };
 const TONE_KEYS: Record<CockpitTone, I18nKey> = {
   amber: 'cockpit.tone.amber',

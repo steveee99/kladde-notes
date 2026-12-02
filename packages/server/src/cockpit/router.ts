@@ -1,5 +1,5 @@
 import express from 'express';
-import { normalizeWidget, type CockpitProvider } from '@kladde/shared';
+import { blankWidget, normalizeWidget, type CockpitProvider } from '@kladde/shared';
 import type { UserRecord, UserStore } from '../UserStore.js';
 import type { AuditLog } from '../security/AuditLog.js';
 import { handle, rateLimit, requireUser } from '../http.js';
@@ -123,6 +123,24 @@ export function cockpitRouter(opts: CockpitRouterOptions): express.Router {
       const widget = normalizeWidget(req.body?.widget, service.sourceDefsFor(req.user!.id));
       if (!widget) return void res.status(400).json({ problem: 'invalid' });
       res.json(await service.run(req.user!.id, widget, vars(req.body?.vars), req.body?.fresh === true));
+    })
+  );
+
+  // The detail of one ticket (opened by hand): Jira, GitLab and Jenkins in one go
+  router.post(
+    '/ticket',
+    rateLimit(120, 10 * 60_000),
+    handle(async (req, res) => {
+      const key = typeof req.body?.key === 'string' ? req.body.key.trim().toUpperCase() : '';
+      const url = typeof req.body?.url === 'string' ? req.body.url.trim().slice(0, 2000) : '';
+      const raw = req.body?.params && typeof req.body.params === 'object' ? req.body.params : {};
+      const widget = normalizeWidget({ ...blankWidget('jira.git'), source: { kind: 'jira.git', params: { ...raw, jql: `key = ${key}` } } });
+      try {
+        res.json(await service.ticketDetail(req.user!.id, key, widget?.source.params ?? {}, url || undefined));
+      } catch (err) {
+        if (!(err instanceof CockpitError)) throw err;
+        res.status(err.problem === 'not_found' ? 404 : 400).json({ problem: err.problem, ...(err.message !== err.problem ? { detail: err.message.slice(0, 300) } : {}) });
+      }
     })
   );
 

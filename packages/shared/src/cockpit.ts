@@ -49,6 +49,7 @@ export type CockpitBuiltInSourceKind =
   | 'gitlab.branches'
   | 'jira.issues'
   | 'jira.git'
+  | 'gitlab.unlinked'
   | 'jenkins.builds';
 export type CockpitPluginSourceKind = `plugin:${string}:${string}`;
 export type CockpitSourceKind = CockpitBuiltInSourceKind | CockpitPluginSourceKind;
@@ -86,9 +87,21 @@ export interface CockpitRelated {
   draft: boolean;
   conflicts: boolean;
   author: string | null;
+  /** When the merge request was opened (cycle times) */
+  created: number | null;
   updated: number | null;
   merged: number | null;
   match: CockpitRelationMatch;
+  /** The first Jenkins build of the target branch after the merge (only merged requests, only with job templates) */
+  build?: CockpitBuild | null;
+}
+
+/** A Jenkins build that took a merge in: `pending` while no build ran since the merge */
+export interface CockpitBuild {
+  status: string;
+  job: string;
+  number: number | null;
+  url?: string;
 }
 
 export type CockpitFieldType = 'text' | 'key' | 'number' | 'date' | 'duration' | 'person' | 'state' | 'labels' | 'bool';
@@ -169,10 +182,14 @@ export interface CockpitState {
   tone: CockpitStateTone;
 }
 
-export type CockpitView = 'list' | 'table' | 'count' | 'board' | 'heatmap' | 'relations';
-export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'relations'];
-/** Views a source offers: `relations` only for sources whose rows carry linked items */
-export const viewsOf = (kind: CockpitSourceKind): CockpitView[] => (kind === 'jira.git' ? COCKPIT_VIEWS : COCKPIT_VIEWS.filter((v) => v !== 'relations'));
+export type CockpitView = 'list' | 'table' | 'count' | 'board' | 'heatmap' | 'relations' | 'releases';
+export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'relations', 'releases'];
+/**
+ * Views a source offers: `relations` only for sources whose rows carry linked items, `releases` (tickets by Jira
+ * release and branch) only for Jira tickets
+ */
+export const viewsOf = (kind: CockpitSourceKind): CockpitView[] =>
+  COCKPIT_VIEWS.filter((v) => (v === 'relations' ? kind === 'jira.git' : v === 'releases' ? kind === 'jira.git' || kind === 'jira.issues' : true));
 
 export type CockpitActionPosition = 'footer' | 'header';
 export const COCKPIT_ACTION_POSITIONS: CockpitActionPosition[] = ['footer', 'header'];
@@ -350,8 +367,11 @@ const ISSUE_FIELDS: CockpitFieldDef[] = [
   { key: 'parent', label: L('Übergeordnet', 'Parent'), type: 'key' },
   { key: 'labels', label: L('Labels', 'Labels'), type: 'labels' },
   { key: 'due', label: L('Fällig', 'Due'), type: 'date' },
+  { key: 'fixVersions', label: L('Releases', 'Fix versions'), type: 'labels' },
+  { key: 'unreleased', label: L('Offene Releases', 'Unreleased versions'), type: 'labels' },
   { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
   { key: 'updated', label: L('Aktualisiert', 'Updated'), type: 'date' },
+  { key: 'resolved', label: L('Erledigt am', 'Resolved'), type: 'date' },
 ];
 
 const TICKET_GIT_FIELDS: CockpitFieldDef[] = [
@@ -363,7 +383,57 @@ const TICKET_GIT_FIELDS: CockpitFieldDef[] = [
   { key: 'mergedInto', label: L('Gemergt in', 'Merged into'), type: 'labels' },
   { key: 'repos', label: L('Repositories', 'Repositories'), type: 'labels' },
   { key: 'lastMerge', label: L('Letzter Merge', 'Last merge'), type: 'date' },
+  { key: 'hygiene', label: L('Auffälligkeit', 'Issue'), type: 'state' },
+  { key: 'conflicts', label: L('MRs mit Konflikten', 'MRs with conflicts'), type: 'number' },
+  { key: 'staleDays', label: L('Tage ohne MR-Aktivität', 'Days without MR activity'), type: 'number' },
+  { key: 'expectedIn', label: L('Erwartet in', 'Expected in'), type: 'labels' },
+  { key: 'missingIn', label: L('Fehlt in Release', 'Missing in release'), type: 'labels' },
+  { key: 'firstMr', label: L('Erster MR', 'First MR'), type: 'date' },
+  { key: 'cycleTime', label: L('Durchlaufzeit (MR bis Merge)', 'Cycle time (MR to merge)'), type: 'duration' },
+  { key: 'openFor', label: L('Offen seit (erster MR)', 'Open for (first MR)'), type: 'duration' },
+  { key: 'mergeToDone', label: L('Merge bis Erledigt', 'Merge to done'), type: 'duration' },
+  { key: 'buildState', label: L('Build nach Merge', 'Build after merge'), type: 'state' },
 ];
+
+const UNLINKED_MR_FIELDS: CockpitFieldDef[] = [
+  { key: 'iid', label: L('MR', 'MR'), type: 'key' },
+  { key: 'title', label: L('Titel', 'Title'), type: 'text' },
+  { key: 'project', label: L('Projekt', 'Project'), type: 'text' },
+  { key: 'author', label: L('Autor', 'Author'), type: 'person' },
+  { key: 'state', label: L('Zustand', 'State'), type: 'state' },
+  { key: 'draft', label: L('Draft', 'Draft'), type: 'bool' },
+  { key: 'conflicts', label: L('Konflikte', 'Conflicts'), type: 'bool' },
+  { key: 'branch', label: L('Branch', 'Branch'), type: 'text' },
+  { key: 'target', label: L('Ziel-Branch', 'Target branch'), type: 'text' },
+  { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
+  { key: 'updated', label: L('Aktualisiert', 'Updated'), type: 'date' },
+  { key: 'merged', label: L('Gemergt', 'Merged'), type: 'date' },
+];
+
+/** The repositories and groups whose merge requests are read (`jira.git`, `gitlab.unlinked`) */
+const GIT_SCOPE_PARAMS: CockpitParamDef[] = [
+  { key: 'projects', label: L('Repositories', 'Repositories'), type: 'list', placeholder: 'gruppe/api, gruppe/web' },
+  {
+    key: 'groups',
+    label: L('Gruppen', 'Groups'),
+    type: 'list',
+    placeholder: 'gruppe, gruppe/team',
+    hint: L('Merge Requests dieser Repositories und Gruppen (mit Untergruppen) werden gelesen', 'Merge requests of these repositories and groups (with subgroups) are read'),
+  },
+];
+
+const SINCE_PARAM: CockpitParamDef = {
+  key: 'since',
+  label: L('Merge Requests der letzten', 'Merge requests of the last'),
+  type: 'enum',
+  default: '90d',
+  options: [
+    { value: '30d', label: L('30 Tage', '30 days') },
+    { value: '90d', label: L('90 Tage', '90 days') },
+    { value: '180d', label: L('180 Tage', '180 days') },
+    { value: '365d', label: L('365 Tage', '365 days') },
+  ],
+};
 
 const JENKINS_BUILD_FIELDS: CockpitFieldDef[] = [
   { key: 'job', label: L('Job', 'Job'), type: 'text' },
@@ -574,14 +644,7 @@ export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef>
         default: 'assignee = currentUser() AND statusCategory != Done ORDER BY updated DESC',
         placeholder: 'project = PAY AND sprint in openSprints()',
       },
-      { key: 'projects', label: L('Repositories', 'Repositories'), type: 'list', placeholder: 'gruppe/api, gruppe/web' },
-      {
-        key: 'groups',
-        label: L('Gruppen', 'Groups'),
-        type: 'list',
-        placeholder: 'gruppe, gruppe/team',
-        hint: L('Merge Requests dieser Repositories und Gruppen (mit Untergruppen) werden zugeordnet', 'Merge requests of these repositories and groups (with subgroups) are matched'),
-      },
+      ...GIT_SCOPE_PARAMS,
       {
         key: 'match',
         label: L('Zuordnung über', 'Match by'),
@@ -594,21 +657,71 @@ export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef>
         ],
         hint: L('Der Branch darf neben dem Key auch den Titel tragen: feature/PAY-412-rechnungsnummern', 'The branch may carry the title next to the key: feature/PAY-412-invoice-numbers'),
       },
+      SINCE_PARAM,
       {
-        key: 'since',
-        label: L('Merge Requests der letzten', 'Merge requests of the last'),
-        type: 'enum',
-        default: '90d',
-        options: [
-          { value: '30d', label: L('30 Tage', '30 days') },
-          { value: '90d', label: L('90 Tage', '90 days') },
-          { value: '180d', label: L('180 Tage', '180 days') },
-          { value: '365d', label: L('365 Tage', '365 days') },
-        ],
+        key: 'releaseBranches',
+        label: L('Release-Branches', 'Release branches'),
+        type: 'list',
+        default: ['{version}', 'release/{version}', 'release-{version}'],
+        placeholder: '{version}, release/{version}, hotfix/{version}*',
+        hint: L(
+          'Muster für die Branches eines Jira-Release, mehrere möglich: {version} = Name des Release, * = beliebiger Text. Die passenden Branches werden in GitLab gesucht; damit wird geprüft, ob ein Ticket in jedem seiner Releases gemergt ist.',
+          'Patterns for the branches of a Jira release, several allowed: {version} = the release name, * = any text. Matching branches are looked up in GitLab and used to check that an issue is merged into each of its releases.'
+        ),
       },
+      {
+        key: 'mainline',
+        label: L('Hauptlinie', 'Mainline'),
+        type: 'list',
+        default: ['main', 'master', 'develop'],
+        hint: L('Ein noch nicht veröffentlichtes Release gilt als erfüllt, wenn der MR hier gemergt ist', 'An unreleased version counts as covered when the merge request went in here'),
+      },
+      { key: 'staleAfter', label: L('MR gilt als liegengeblieben nach (Tagen)', 'MR counts as stale after (days)'), type: 'number', default: 7, min: 1, max: 90 },
+      {
+        key: 'jenkins',
+        label: L('Jenkins-Jobs nach dem Merge', 'Jenkins jobs after the merge'),
+        type: 'list',
+        placeholder: '{project}/{branch}, {repo}/release-{branch}',
+        hint: L(
+          'Optional: Job-Pfade, die den Ziel-Branch bauen ({project} = GitLab-Pfad, {repo} = letzter Teil, {branch} = Ziel-Branch). Der erste vorhandene Job zählt.',
+          'Optional: job paths that build the target branch ({project} = GitLab path, {repo} = its last part, {branch} = target branch). The first job that exists counts.'
+        ),
+      },
+      { key: 'instance', label: L('Jenkins-Instanz', 'Jenkins instance'), type: 'text', placeholder: 'Prod Jenkins', hint: L('Leer: erste verbundene Instanz', 'Empty: first connected instance') },
     ],
     fields: TICKET_GIT_FIELDS,
     defaultFields: ['key', 'title', 'status', 'gitState', 'mergedInto'],
+    titleField: 'title',
+  },
+  'gitlab.unlinked': {
+    kind: 'gitlab.unlinked',
+    provider: 'gitlab',
+    label: L('GitLab · Merge Requests ohne Ticket', 'GitLab · merge requests without an issue'),
+    description: L('Merge Requests, deren Titel und Branch keinen Ticket-Key nennen', 'Merge requests whose title and branch name no issue key'),
+    params: [
+      ...GIT_SCOPE_PARAMS,
+      {
+        key: 'keys',
+        label: L('Projekt-Keys', 'Project keys'),
+        type: 'list',
+        placeholder: 'PAY, OPS',
+        hint: L('Leer: jeder Key wie ABC-123 zählt', 'Empty: any key like ABC-123 counts'),
+      },
+      {
+        key: 'state',
+        label: L('Zustand', 'State'),
+        type: 'enum',
+        default: 'opened',
+        options: [
+          { value: 'opened', label: L('Offen', 'Open') },
+          { value: 'merged', label: L('Gemergt', 'Merged') },
+          { value: 'all', label: L('Alle', 'All') },
+        ],
+      },
+      SINCE_PARAM,
+    ],
+    fields: UNLINKED_MR_FIELDS,
+    defaultFields: ['iid', 'title', 'project', 'author', 'updated'],
     titleField: 'title',
   },
   'jenkins.builds': {

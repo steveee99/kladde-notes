@@ -53,6 +53,7 @@ const ImportSettingsView = lazy(() => import('./views/ImportSettings').then((m) 
 const HabitsView = lazy(() => import('./views/HabitsView').then((m) => ({ default: m.HabitsView })));
 const ProcessesView = lazy(() => import('./views/ProcessesView').then((m) => ({ default: m.ProcessesView })));
 const CockpitView = lazy(() => import('./views/CockpitView').then((m) => ({ default: m.CockpitView })));
+const JiraTicketPage = lazy(() => import('./views/JiraTicketPage').then((m) => ({ default: m.JiraTicketPage })));
 const CockpitBlock = lazy(() => import('./views/CockpitBlock').then((m) => ({ default: m.CockpitBlock })));
 const CockpitBlockEditor = lazy(() => import('./views/CockpitBlock').then((m) => ({ default: m.CockpitBlockEditor })));
 const WebhookSettingsView = lazy(() => import('./views/WebhookSettings').then((m) => ({ default: m.WebhookSettingsView })));
@@ -317,6 +318,9 @@ export function App() {
   else if (path === '/calendar') page = <CalendarView />;
   else if (path === '/habits') page = <HabitsView />;
   else if (path === '/cockpit' || path.startsWith('/cockpit/')) page = <CockpitView id={match(path, '/cockpit/:id')?.id} />;
+  // A Jira ticket opened by a click: a note that is never saved
+  else if (match(path, '/jira/:key') && /^[A-Z][A-Z0-9_]*-\d+$/.test(decodeURIComponent(match(path, '/jira/:key')!.key)))
+    page = <JiraTicketPage key={path} ticketKey={decodeURIComponent(match(path, '/jira/:key')!.key)} />;
   else if (path === '/processes' || path.startsWith('/processes/')) page = <ProcessesView path={path} />;
   else if (path.startsWith('/p/')) page = <PluginRoute path={path} />;
   else if (path === '/notifications' && !me.standalone) page = <NotificationsView />;

@@ -7,6 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   currentSnapshot,
+  jiraIssueKeyOfUrl,
   encodeRemotePath,
   prepareRemoteMarkdown,
   remoteNoteOf,
@@ -165,7 +166,11 @@ export interface RemoteNoteView {
 /** The document of a remote note, loaded when the note opens and whenever its source changes; null for other notes */
 export function useRemoteNote(note: LocalNote | undefined, variables: VariableScope): RemoteNoteView | null {
   useVault();
-  const source = useMemo(() => (note && !note.partial ? remoteNoteOf(note.content) : null), [note]);
+  // Jira tickets as the source are read by `useJiraNote`
+  const source = useMemo(() => {
+    const src = note && !note.partial ? remoteNoteOf(note.content) : null;
+    return src && !jiraIssueKeyOfUrl(src.source) ? src : null;
+  }, [note]);
   const resolved = useMemo(() => source && resolveRemoteSource(source, variables), [source, variables]);
   const id = note?.id ?? '';
   // The version too: recipients do not see the variables of the folder, but a moved or changed note

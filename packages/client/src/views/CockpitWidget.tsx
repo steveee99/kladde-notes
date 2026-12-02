@@ -3,11 +3,12 @@
  * list, a table, a count or a board, keeps the last rows while offline and explains what is missing (a connection,
  * a variable, access). Values are text only; links go through `safeUrl`.
  */
-import { useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from 'react';
 import {
   builtInWidgetActions,
   COCKPIT_HEATMAP_RUNS,
   highlightOf,
+  HYGIENE,
   highlightRuleOf,
   resolveHighlights,
   resolveJenkinsInstance,
@@ -31,6 +32,7 @@ import {
   type CockpitTone,
   type CockpitValue,
   type CockpitWidget,
+  type TicketHygiene,
 } from '@kladde/shared';
 import { ensureConnections, runWidget, useConnections, useResults, widgetState } from '../data/cockpit';
 import {
@@ -61,6 +63,7 @@ import {
   Zap,
 } from '../lib/icons';
 import { compareText, locale, tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
+import { openTicketNote } from '../data/jiraNotes';
 
 const TONE: Record<CockpitTone, string> = {
   amber: 'bg-amber-bg text-amber',
@@ -116,6 +119,17 @@ const HEATMAP_BOX: Record<CockpitStateTone, string> = {
 const STATE_TILE: Record<CockpitStateTone, string> = { ...TONE, neutral: 'bg-raised text-soft' };
 export const STATE_ICONS: Record<Exclude<CockpitStateIcon, 'none'>, typeof Info> = { check: CheckCircle2, warning: AlertTriangle, error: Ban, clock: Clock, info: Info };
 
+/** What stands out about a ticket (`jira.git`): red for what is wrong, amber for what wants a look */
+const HYGIENE_TONE: Record<TicketHygiene, CockpitTone> = {
+  done_open_mr: 'red',
+  missing_release: 'red',
+  conflicts: 'red',
+  merged_not_done: 'amber',
+  stale: 'amber',
+  done_no_mr: 'amber',
+};
+const isHygiene = (v: unknown): v is TicketHygiene => typeof v === 'string' && (HYGIENE as readonly string[]).includes(v);
+
 /** States of GitLab, Jenkins, Jira and plugins in the colors of the design */
 function stateTone(v: string): CockpitTone | null {
   const s = v.toLowerCase();
@@ -137,6 +151,12 @@ export function relativeTime(ms: number, lang: Lang, now = Date.now()): string {
 }
 
 function duration(seconds: number): string {
+  // Cycle times run into days: "3d 4h" reads better than "76:00:00"
+  if (seconds >= 86_400) {
+    const d = Math.floor(seconds / 86_400);
+    const h = Math.floor((seconds % 86_400) / 3600);
+    return h ? `${d}d ${h}h` : `${d}d`;
+  }
   const m = Math.floor(seconds / 60);
   const s = seconds % 60;
   return m >= 60 ? `${Math.floor(m / 60)}:${String(m % 60).padStart(2, '0')}:${String(s).padStart(2, '0')}` : `${m}:${String(s).padStart(2, '0')}`;
@@ -163,6 +183,7 @@ export function FieldValue({ type, value, lang }: { type: CockpitFieldType; valu
     case 'number':
       return <span className="font-mono text-caption">{String(value)}</span>;
     case 'state': {
+      if (isHygiene(value)) return <span className={`pill whitespace-nowrap ${TONE[HYGIENE_TONE[value]]}`}>{tl(lang, `cockpit.hygiene.${value}` as I18nKey)}</span>;
       const tone = stateTone(String(value));
       return <span className={`pill whitespace-nowrap ${tone ? TONE[tone] : 'bg-raised text-soft'}`}>{String(value).replace(/_/g, ' ')}</span>;
     }
@@ -202,11 +223,38 @@ const SourceIcon = ({ w, size = 16 }: { w: CockpitWidget; size?: number }) => {
   return <Icon size={size} />;
 };
 
+/**
+ * Jira widgets open a ticket as a note (`/jira/KEY`) instead of leaving for Jira; Ctrl/Cmd-click still opens Jira.
+ * Null for every other source.
+ */
+const TicketOpener = createContext<((row: CockpitRow) => void) | null>(null);
+
+const isJiraSource = (w: CockpitWidget) => w.source.kind === 'jira.git' || w.source.kind === 'jira.issues';
+
+function ticketOpenerFor(w: CockpitWidget): ((row: CockpitRow) => void) | null {
+  if (!isJiraSource(w)) return null;
+  return (row) => {
+    const key = typeof row.values.key === 'string' ? row.values.key : '';
+    if (key && row.url) openTicketNote(key, row.url, w.source.params);
+  };
+}
+
+/** A click that opens the ticket note, unless a modifier asks for the browser's own way */
+function ticketClick(open: ((row: CockpitRow) => void) | null, row: CockpitRow | undefined) {
+  if (!open || !row || typeof row.values.key !== 'string') return undefined;
+  return (e: React.MouseEvent) => {
+    if (e.ctrlKey || e.metaKey || e.shiftKey || e.button !== 0) return;
+    e.preventDefault();
+    open(row);
+  };
+}
+
 function RowLink({ row, children, className = '' }: { row: CockpitRow; children: ReactNode; className?: string }) {
+  const open = useContext(TicketOpener);
   const href = row.url ? safeUrl(row.url) : '';
   if (!href) return <span className={className}>{children}</span>;
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className={`hover:underline ${className}`}>
+    <a href={href} target="_blank" rel="noopener noreferrer" className={`hover:underline ${className}`} onClick={ticketClick(open, row)} data-ticket-open={open ? String(row.values.key ?? '') : undefined}>
       {children}
     </a>
   );
@@ -225,10 +273,13 @@ function resolveFieldHref(row: CockpitRow, fieldKey: string, defType: CockpitFie
   return '';
 }
 
-function CellLink({ href, field, children, className = '' }: { href: string; field?: string; children: ReactNode; className?: string }) {
+function CellLink({ href, field, children, className = '', row }: { href: string; field?: string; children: ReactNode; className?: string; row?: CockpitRow }) {
+  const open = useContext(TicketOpener);
   if (!href) return <>{children}</>;
+  // The ticket's own link (its key or title) opens the ticket note in Jira widgets
+  const own = !!row && (field === 'key' || href === (row.url ? safeUrl(row.url) : null));
   return (
-    <a href={href} target="_blank" rel="noopener noreferrer" className={`hover:text-acc-hi hover:underline ${className}`} data-cockpit-cell-link={field}>
+    <a href={href} target="_blank" rel="noopener noreferrer" className={`hover:text-acc-hi hover:underline ${className}`} data-cockpit-cell-link={field} onClick={own ? ticketClick(open, row) : undefined}>
       {children}
     </a>
   );
@@ -256,7 +307,7 @@ function ListView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                     if (!fd) return null;
                     const href = resolveFieldHref(r, f, fd.type, titleField, jiraUrl);
                     return (
-                      <CellLink key={f} href={href} field={f}>
+                      <CellLink key={f} href={href} field={f} row={r}>
                         <FieldValue type={fd.type} value={r.values[f]} lang={lang} />
                       </CellLink>
                     );
@@ -296,7 +347,7 @@ function TableView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                   const href = resolveFieldHref(r, f, fd?.type, titleField, jiraUrl);
                   return (
                     <td key={f} className={`${tv ? 'truncate px-2 py-1' : 'px-3.5 py-2'} align-top text-body`}>
-                      <CellLink href={href} field={f}>
+                      <CellLink href={href} field={f} row={r}>
                         {cell}
                       </CellLink>
                     </td>
@@ -348,7 +399,7 @@ function BoardView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                       if (!fd) return null;
                       const href = resolveFieldHref(r, f, fd.type, titleField, jiraUrl);
                       return (
-                        <CellLink key={f} href={href} field={f}>
+                        <CellLink key={f} href={href} field={f} row={r}>
                           <FieldValue type={fd.type} value={r.values[f]} lang={lang} />
                         </CellLink>
                       );
@@ -429,7 +480,7 @@ function HeatmapView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                 const href = resolveFieldHref(latest, f, fd.type, titleField, jiraUrl);
                 return (
                   <span key={f} className="text-caption text-muted">
-                    <CellLink href={href} field={f}>
+                    <CellLink href={href} field={f} row={latest}>
                       <FieldValue type={fd.type} value={latest.values[f]} lang={lang} />
                     </CellLink>
                   </span>
@@ -484,6 +535,34 @@ function RelatedDots({ related }: { related: CockpitRelated[] }) {
   );
 }
 
+/** The Jenkins build that took a merge in */
+function BuildBadge({ build, lang }: { build: NonNullable<CockpitRelated['build']>; lang: Lang }) {
+  const tone = stateTone(build.status === 'pending' ? 'skipped' : build.status);
+  const href = (build.url ? safeUrl(build.url) : '') ?? '';
+  const label = `${tl(lang, 'cockpit.rel.build', { number: build.number !== null ? `#${build.number}` : '' }).trim()} · ${tl(lang, `cockpit.build.${build.status}` as I18nKey)}`;
+  const body = (
+    <span className={`pill inline-flex items-center gap-1 ${tone ? TONE[tone] : 'bg-raised text-soft'}`} title={tl(lang, 'cockpit.rel.buildTitle', { job: build.job })} data-build={build.status}>
+      <Activity size={12} />
+      {label}
+    </span>
+  );
+  return href ? (
+    <a href={href} target="_blank" rel="noopener noreferrer" className="hover:opacity-80">
+      {body}
+    </a>
+  ) : (
+    body
+  );
+}
+
+/** Why a ticket stands out, in a sentence */
+function hygieneHint(r: CockpitRow, lang: Lang): string {
+  const h = r.values.hygiene;
+  if (!isHygiene(h)) return '';
+  const versions = Array.isArray(r.values.missingIn) ? r.values.missingIn.join(', ') : '';
+  return tl(lang, `cockpit.hygieneHint.${h}` as I18nKey, { versions, days: String(r.values.staleDays ?? '') });
+}
+
 function RelatedCard({ m, lang }: { m: CockpitRelated; lang: Lang }) {
   const st = relState(m);
   const href = (m.url ? safeUrl(m.url) : '') ?? '';
@@ -498,6 +577,7 @@ function RelatedCard({ m, lang }: { m: CockpitRelated; lang: Lang }) {
           </span>
         </CellLink>
         {m.conflicts && <span className="pill bg-red-bg text-red">{tl(lang, 'cockpit.rel.conflicts')}</span>}
+        {m.build && <BuildBadge build={m.build} lang={lang} />}
         <span className="flex-1" />
         <span className="pill inline-flex items-center gap-1 bg-raised text-soft" title={tl(lang, byBranch ? 'cockpit.rel.byBranchHint' : 'cockpit.rel.byTitleHint')}>
           {byBranch ? <GitBranch size={12} /> : <FileText size={12} />}
@@ -571,6 +651,11 @@ function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
                   <span className="flex items-center gap-2">
                     <span className="font-mono text-caption text-acc-hi">{String(r.values.key ?? '')}</span>
                     <span className="flex-1" />
+                    {isHygiene(r.values.hygiene) && (
+                      <span className={HYGIENE_TONE[r.values.hygiene] === 'red' ? 'text-red' : 'text-amber'} title={hygieneHint(r, lang)} data-hygiene={r.values.hygiene}>
+                        <AlertTriangle size={14} />
+                      </span>
+                    )}
                     {r.related?.length ? <RelatedDots related={r.related} /> : <span className="text-caption text-faint">–</span>}
                   </span>
                   <span className={`mt-0.5 block truncate ${tv ? 'text-body-s' : 'text-body-m'} text-text`}>{String(r.values[titleField] ?? r.id)}</span>
@@ -593,13 +678,25 @@ function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
         <div className="min-w-[280px] flex-[2] border-t border-line px-3.5 py-3 sm:border-t-0" data-cockpit-ticket-detail={key}>
           <div className="flex items-start gap-2">
             <div className="min-w-0 flex-1">
-              <CellLink href={keyHref} field="key">
+              <CellLink href={keyHref} field="key" row={current}>
                 <span className="font-mono text-caption text-acc-hi">{key}</span>
               </CellLink>
               <p className="mt-0.5 text-title-s text-text">{String(current.values[titleField] ?? '')}</p>
             </div>
             {current.values.status ? <FieldValue type="state" value={current.values.status} lang={lang} /> : null}
+            <button type="button" className="btn-text !h-7 shrink-0 !px-2" onClick={() => current.url && openTicketNote(key, current.url, w.source.params)} data-ticket-details={key}>
+              <FileText size={14} /> {tl(lang, 'cockpit.detail.open')}
+            </button>
           </div>
+          {isHygiene(current.values.hygiene) && (
+            <p
+              className={`mt-2 flex items-start gap-2 rounded-md px-2.5 py-1.5 text-body-s ${TONE[HYGIENE_TONE[current.values.hygiene]]}`}
+              data-cockpit-hygiene={current.values.hygiene}
+            >
+              <AlertTriangle size={16} className="mt-0.5 shrink-0" />
+              {hygieneHint(current, lang)}
+            </p>
+          )}
           <p className="section-label mt-3">{tl(lang, 'cockpit.rel.mergedInto')}</p>
           <div className="mt-1 flex flex-wrap gap-1.5" data-cockpit-merged-into>
             {mergedInto.length ? (
@@ -613,6 +710,7 @@ function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
               <span className="text-body-s text-muted">{tl(lang, 'cockpit.rel.notMerged')}</span>
             )}
           </div>
+          <TimingLine row={current} lang={lang} />
           <p className="section-label mt-3">{tl(lang, 'cockpit.rel.mrs', { count: related.length })}</p>
           {related.length ? (
             <ul className="mt-1 flex flex-col gap-2">
@@ -625,6 +723,154 @@ function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
           )}
         </div>
       )}
+    </div>
+  );
+}
+
+/** How long the ticket's merge requests took: to the merge, open so far, from the merge to done */
+function TimingLine({ row, lang }: { row: CockpitRow; lang: Lang }) {
+  const items = (['cycleTime', 'openFor', 'mergeToDone'] as const)
+    .map((k) => ({ k, v: row.values[k] }))
+    .filter((x): x is { k: 'cycleTime' | 'openFor' | 'mergeToDone'; v: number } => typeof x.v === 'number');
+  if (!items.length) return null;
+  const label = { cycleTime: 'cockpit.rel.cycle', openFor: 'cockpit.rel.openFor', mergeToDone: 'cockpit.rel.mergeToDone' } as const;
+  return (
+    <>
+      <p className="section-label mt-3">{tl(lang, 'cockpit.rel.timing')}</p>
+      <dl className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-body-s" data-cockpit-timing>
+        {items.map(({ k, v }) => (
+          <div key={k} className="flex items-baseline gap-1.5">
+            <dt className="text-muted">{tl(lang, label[k])}</dt>
+            <dd className="font-mono text-text">{duration(v)}</dd>
+          </div>
+        ))}
+      </dl>
+    </>
+  );
+}
+
+const MAINLINE_FIRST = ['main', 'master', 'develop'];
+/** Branches newest release first, the mainline before them */
+const compareBranches = (a: string, b: string): number => {
+  const ma = MAINLINE_FIRST.indexOf(a);
+  const mb = MAINLINE_FIRST.indexOf(b);
+  if (ma >= 0 || mb >= 0) return (ma < 0 ? 99 : ma) - (mb < 0 ? 99 : mb);
+  return b.localeCompare(a, undefined, { numeric: true });
+};
+const stringList = (v: CockpitValue | undefined): string[] => (Array.isArray(v) ? v : []);
+
+type CellState = 'merged' | 'open' | 'missing' | 'expected';
+const CELL_CLASS: Record<CellState, string> = {
+  merged: 'bg-green-bg text-green',
+  open: 'bg-acc-bg text-acc-hi',
+  missing: 'bg-red-bg text-red',
+  expected: 'border border-dashed border-line2 text-faint',
+};
+const CELL_MARK: Record<CellState, string> = { merged: '✓', open: '○', missing: '✕', expected: '·' };
+
+/**
+ * Tickets by Jira release (fix version), and per branch whether they went in: merged, an open merge request, missing
+ * (expected by its release, not there) or still expected. The branches are those the tickets went into, are heading
+ * for or are expected in, so a missing backport stands out in its column.
+ */
+function ReleasesView({ rows, lang, def, jiraUrl, tv }: ViewProps) {
+  const titleField = def?.titleField ?? 'title';
+  const branches = [
+    ...new Set(
+      rows.flatMap((r) => [
+        ...stringList(r.values.mergedInto),
+        ...stringList(r.values.expectedIn),
+        ...(r.related ?? []).filter((m) => m.state === 'opened' || m.state === 'locked').map((m) => m.target),
+      ])
+    ),
+  ]
+    .filter(Boolean)
+    .sort(compareBranches)
+    .slice(0, 8);
+  const groups = new Map<string, { unreleased: boolean; rows: CockpitRow[] }>();
+  for (const r of rows) {
+    const versions = stringList(r.values.fixVersions);
+    const unreleased = stringList(r.values.unreleased);
+    for (const v of versions.length ? versions : ['']) {
+      const g = groups.get(v) ?? { unreleased: unreleased.includes(v), rows: [] };
+      g.rows.push(r);
+      groups.set(v, g);
+    }
+  }
+  const ordered = [...groups.entries()].sort(([a], [b]) => (a === '' ? 1 : b === '' ? -1 : b.localeCompare(a, undefined, { numeric: true })));
+  if (!ordered.some(([v]) => v)) return <p className="px-3.5 py-3 text-body-s text-muted">{tl(lang, 'cockpit.rel.noReleases')}</p>;
+  const cell = (r: CockpitRow, b: string, version: string): CellState | null => {
+    if (stringList(r.values.mergedInto).includes(b)) return 'merged';
+    if ((r.related ?? []).some((m) => (m.state === 'opened' || m.state === 'locked') && m.target === b)) return 'open';
+    const expected = stringList(r.values.expectedIn);
+    if (!expected.includes(b)) return null;
+    // The branch of this group's release (patterns put the version into the name) is where it is missing
+    return version && b.includes(version) && stringList(r.values.missingIn).includes(version) ? 'missing' : 'expected';
+  };
+  return (
+    <div className={`overflow-x-auto ${tv ? 'min-h-0 flex-1' : ''}`} data-cockpit-rows data-cockpit-releases aria-label={tl(lang, 'cockpit.rel.matrixLabel')}>
+      <table className="w-full border-collapse text-body-s">
+        <thead>
+          <tr className="text-left text-label-m text-muted">
+            <th className="px-3 py-1.5 font-normal" />
+            {branches.map((b) => (
+              <th key={b} className="whitespace-nowrap px-1.5 py-1.5 text-center font-mono font-normal text-caption" scope="col">
+                {b}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        {ordered.map(([version, g]) => {
+          const done = g.rows.filter((r) => r.values.category === 'done').length;
+          const missing = g.rows.filter((r) => version && stringList(r.values.missingIn).includes(version)).length;
+          return (
+            <tbody key={version || '-'} data-cockpit-release={version || '-'}>
+              <tr className="border-t border-line bg-bar">
+                <th colSpan={branches.length + 1} scope="rowgroup" className="px-3 py-1.5 text-left font-normal">
+                  <span className="inline-flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-label-l text-strong">{version || tl(lang, 'cockpit.rel.noRelease')}</span>
+                    {version && g.unreleased && <span className="pill bg-raised text-soft">{tl(lang, 'cockpit.rel.unreleased')}</span>}
+                    <span className="text-caption text-muted">{tl(lang, 'cockpit.rel.releaseDone', { done: String(done), total: String(g.rows.length) })}</span>
+                    {missing > 0 && <span className="pill bg-red-bg text-red">{tl(lang, 'cockpit.rel.releaseMissing', { count: String(missing) })}</span>}
+                  </span>
+                </th>
+              </tr>
+              {g.rows.map((r) => {
+                const href = resolveFieldHref(r, 'key', 'key', titleField, jiraUrl);
+                return (
+                  <tr key={r.id} className="border-t border-line" data-cockpit-ticket={String(r.values.key ?? r.id)}>
+                    <td className="max-w-[320px] px-3 py-1.5">
+                      <span className="flex min-w-0 items-center gap-2">
+                        <CellLink href={href} field="key" row={r}>
+                          <span className="font-mono text-caption text-acc-hi">{String(r.values.key ?? '')}</span>
+                        </CellLink>
+                        <span className="min-w-0 truncate text-text">{String(r.values[titleField] ?? '')}</span>
+                        {r.values.status ? <FieldValue type="state" value={r.values.status} lang={lang} /> : null}
+                      </span>
+                    </td>
+                    {branches.map((b) => {
+                      const st = cell(r, b, version);
+                      return (
+                        <td key={b} className="px-1.5 py-1 text-center">
+                          {st && (
+                            <span
+                              className={`inline-flex h-6 min-w-[2rem] items-center justify-center rounded px-1.5 font-mono text-caption ${CELL_CLASS[st]}`}
+                              title={`${b}: ${tl(lang, `cockpit.rel.cell.${st}` as I18nKey)}`}
+                              data-cell={st}
+                            >
+                              {CELL_MARK[st]}
+                            </span>
+                          )}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                );
+              })}
+            </tbody>
+          );
+        })}
+      </table>
     </div>
   );
 }
@@ -837,9 +1083,12 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         <HeatmapView {...viewProps} />
       ) : w.view === 'relations' ? (
         <RelationsView {...viewProps} />
+      ) : w.view === 'releases' ? (
+        <ReleasesView {...viewProps} />
       ) : (
         <ListView {...viewProps} />
       );
+    body = <TicketOpener.Provider value={ticketOpenerFor(shownWidget)}>{body}</TicketOpener.Provider>;
   } else if (!problem) {
     body = (
       <div className="px-3.5 py-4" role="status">

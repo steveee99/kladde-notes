@@ -4,6 +4,14 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: The Jira ↔ GitLab cockpit source points out what stands out about an issue: done in Jira with a merge request still open, missing in one of its releases, a merge request with conflicts, everything merged but the issue still open, a stalled merge request, or done without any merge request. The "Issues ↔ Git" view marks such issues and explains why.
+- New: Release check and the "Releases" view: issues grouped by Jira release (fix version) with a column per branch showing merged, open, missing or expected. A release counts as reached when the issue is merged into one of its release branches or, while unreleased, into the mainline; missing backports show in red. Release branches are looked up in GitLab by several patterns (`{version}` is the release name, `*` any text, e.g. `release/{version}`, `hotfix/{version}*`), also in Jira projects and `ticket_git`.
+- New: Cycle times per issue (first merge request to merge, open since the first merge request, merge to done) as fields and in the issue's detail.
+- New: With Jenkins job patterns (e.g. `{project}/{branch}`) the cockpit shows the first Jenkins build after each merge and its state on the merge request and the issue.
+- New: Cockpit source "GitLab · merge requests without an issue" lists merge requests whose title and branch name no issue key, optionally limited to given project keys.
+- New: Projects can take their tickets from Jira: when making a folder a project, choose Jira as the source with an optional JQL query, GitLab repositories or groups and Jenkins job patterns. The project then shows a board, "Issues ↔ Git" and "Releases" live from Jira with your own connection, read only; Jira releases take the place of milestones.
+- New: "Details" on an issue in "Issues ↔ Git" (also in Jira projects) shows it like a note: title, status, releases, the description from Jira, what stands out, the branches it went into, cycle times, its merge requests with their builds and the branches carrying its key in GitLab. "Save as note" keeps a copy with a link back to Jira in the inbox.
+- New: MCP tool `ticket_git` reads Jira issues with their merge requests, releases, cycle times, what stands out and the builds after the merges; `list_projects` shows which projects come from Jira, and `ticket_create` refuses them.
 - New: Cockpit source "Jira ↔ GitLab · issues with merge requests": issues from a JQL query linked to the merge requests of the listed repositories and groups that carry the issue key in their title or source branch (the branch may carry the title too, e.g. `feature/PAY-412-invoices`). The new "Issues ↔ Git" view lists the issues as the way in and shows the selected one's merge requests (state, match by title or branch, source → target) and the branches it was merged into.
 
 ## [2.37.0] – 2026-12-02

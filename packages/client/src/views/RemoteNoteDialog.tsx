@@ -3,7 +3,7 @@
  * the editor), an optional branch, and what the address comes out as.
  */
 import { useId, useRef, useState } from 'react';
-import { INBOX_FOLDER, parseRemoteUrl, remoteNoteMarkdown, remoteNoteOf, resolveRemoteSource, resolveVariables, setRemoteSource, splitPath, type SharedFolder, type VariableScope } from '@kladde/shared';
+import { INBOX_FOLDER, jiraIssueKeyOfUrl, parseRemoteUrl, remoteNoteMarkdown, remoteNoteOf, resolveRemoteSource, resolveVariables, setRemoteSource, splitPath, type SharedFolder, type VariableScope } from '@kladde/shared';
 import { spaceOf, useVault, vault } from '../data/vault';
 import type { LocalNote } from '../data/db';
 import { useVariables } from '../data/variables';
@@ -149,7 +149,9 @@ export function RemoteNoteDialog({ folder, title: givenTitle = '', shared, group
 
   const typed = { source: source.trim(), ref: ref.trim(), sync };
   const resolved = resolveRemoteSource(typed, scope);
-  const parsed = typed.source && resolved.complete ? parseRemoteUrl(resolved.url, hosts ?? [], resolved.ref) : null;
+  // A Jira issue address (`…/browse/KEY`) shows that ticket with its merge requests and branches
+  const jira = resolved.complete && !!jiraIssueKeyOfUrl(resolved.url);
+  const parsed = typed.source && resolved.complete && !jira ? parseRemoteUrl(resolved.url, hosts ?? [], resolved.ref) : null;
   // Without the list of hosts (offline) only the server can tell
   const problem = !typed.source ? null : !resolved.complete ? 'unknown_variable' : parsed && !parsed.ok && (hosts || parsed.problem !== 'host_not_configured') ? parsed.problem : null;
   const usable = /^https?:\/\//i.test(typed.source) || typed.source.startsWith('{{var:');
