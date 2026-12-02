@@ -75,6 +75,24 @@ describe('cockpit dev simulator', () => {
     }
   });
 
+  it('links Jira tickets to the merge requests of the listed repositories and groups', async () => {
+    await service.connectGitlab(userId, sim.credentials.gitlabInstanceId, sim.credentials.gitlabToken);
+    await service.connectJira(userId, { kind: sim.credentials.jiraKind, url: sim.credentials.jiraUrl, email: sim.credentials.jiraEmail, token: sim.credentials.jiraToken });
+    const base = blankWidget('jira.git');
+    const w = { ...base, limit: 50, source: { kind: 'jira.git' as const, params: { ...base.source.params, jql: 'project = PAY', projects: ['team/api'], groups: ['team/web'] } } };
+    const res = await service.run(userId, w, {}, true);
+    if (!('rows' in res)) throw new Error(JSON.stringify(res));
+    const pay412 = res.rows.find((r) => r.values.key === 'PAY-412');
+    expect(pay412?.related?.map((m) => `${m.project}${m.ref}:${m.match}`).sort()).toEqual(['team/api!12:title', 'team/api!16:title', 'team/web!9:branch']);
+    expect(pay412?.values.mergedInto).toEqual(['10.101']);
+    expect(res.rows.find((r) => r.values.key === 'PAY-398')?.values.gitState).toBe('merged');
+
+    const noScope = await service.run(userId, { ...w, source: { kind: 'jira.git' as const, params: { jql: 'project = PAY' } } }, {}, true);
+    expect(noScope).toMatchObject({ problem: 'invalid', detail: 'scope' });
+    const missing = await service.run(userId, { ...w, source: { kind: 'jira.git' as const, params: { jql: 'project = PAY', projects: ['team/nope'] } } }, {}, true);
+    expect(missing).toMatchObject({ problem: 'not_found', provider: 'gitlab' });
+  });
+
   it('serves Jenkins builds with masked secrets, running builds and views', async () => {
     await service.connectJenkins(userId, { url: sim.credentials.jenkinsUrl, username: sim.credentials.jenkinsUser, token: sim.credentials.jenkinsToken });
     const all = await service.run(userId, blankWidget('jenkins.builds'), {}, true);

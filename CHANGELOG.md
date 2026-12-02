@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: Cockpit source "Jira ↔ GitLab · issues with merge requests": issues from a JQL query linked to the merge requests of the listed repositories and groups that carry the issue key in their title or source branch (the branch may carry the title too, e.g. `feature/PAY-412-invoices`). The new "Issues ↔ Git" view lists the issues as the way in and shows the selected one's merge requests (state, match by title or branch, source → target) and the branches it was merged into.
+
 ## [2.37.0] – 2026-12-02
 
 - Fixed: Cockpit widget filters and highlight rules now fill `{{var:name}}`, `{{this.key}}` and `{{me}}` (the account of the widget's connection) like the query does; a filter whose variable has no value reports the missing variable, and notifications use the filled filters too.

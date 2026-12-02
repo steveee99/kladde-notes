@@ -21,7 +21,7 @@ import {
   COCKPIT_STATE_OPS,
   COCKPIT_STATE_TONES,
   COCKPIT_TONES,
-  COCKPIT_VIEWS,
+  viewsOf,
   isCockpitColor,
   isLayoutWidget,
   listCockpitSources,
@@ -84,6 +84,7 @@ const VIEW_KEYS: Record<CockpitWidget['view'], I18nKey> = {
   count: 'cockpit.view.count',
   board: 'cockpit.view.board',
   heatmap: 'cockpit.view.heatmap',
+  relations: 'cockpit.view.relations',
 };
 const TONE_KEYS: Record<CockpitTone, I18nKey> = {
   amber: 'cockpit.tone.amber',
@@ -739,7 +740,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                   <div className="grid grid-cols-2 gap-2.5">
                     <label className="block min-w-0">
                       <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.view')}</span>
-                      <Dropdown aria-label={tl(lang, 'cockpit.view')} value={w.view} options={COCKPIT_VIEWS.map((v) => ({ value: v, label: tl(lang, VIEW_KEYS[v]) }))} onChange={(v) => setView(v as CockpitWidget['view'])} />
+                      <Dropdown aria-label={tl(lang, 'cockpit.view')} value={w.view} options={viewsOf(w.source.kind).map((v) => ({ value: v, label: tl(lang, VIEW_KEYS[v]) }))} onChange={(v) => setView(v as CockpitWidget['view'])} />
                     </label>
                     {w.view !== 'count' && (
                       <label className="block min-w-0" data-cockpit-fields>

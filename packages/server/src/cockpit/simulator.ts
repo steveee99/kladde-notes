@@ -148,6 +148,8 @@ const INITIAL_MRS: SimMr[] = [
   { iid: 15, projectId: 1, project: 'team/api', title: 'WIP: PAY-421 Export als CSV', author: 'anna', assignees: [], reviewers: [], state: 'opened', status: 'draft_status', draft: true, conflicts: false, labels: ['export'], branch: 'feature/PAY-421-csv', target: 'main', comments: 0, createdAgoHours: 10, updatedAgoHours: 5 },
   { iid: 3, projectId: 2, project: 'team/web', title: 'SHOP-412 Gutschein im Checkout einlösen', author: 'ben', assignees: ['ben'], reviewers: ['anna'], state: 'opened', status: 'not_approved', draft: false, conflicts: false, labels: ['frontend', 'review'], branch: 'feature/SHOP-412-gutschein', target: 'main', comments: 4, createdAgoHours: 36, updatedAgoHours: 28 },
   { iid: 7, projectId: 3, project: 'team/shop/checkout', title: 'SHOP-415 Zahlungsarten sortieren', author: 'cara', assignees: ['anna'], reviewers: ['anna'], state: 'opened', status: 'conflict', draft: false, conflicts: true, labels: ['checkout'], branch: 'feature/SHOP-415-sort', target: 'main', comments: 2, createdAgoHours: 12, updatedAgoHours: 3 },
+  { iid: 16, projectId: 1, project: 'team/api', title: 'PAY-412 Rechnungsnummern pro Mandant (Backport 10.101)', author: 'anna', assignees: ['anna'], reviewers: ['ben'], state: 'merged', status: 'merged', draft: false, conflicts: false, labels: ['billing', 'backport'], branch: 'cherry-pick-4f2a9c1d', target: '10.101', comments: 1, createdAgoHours: 30, updatedAgoHours: 20 },
+  { iid: 9, projectId: 2, project: 'team/web', title: 'Rechnungsnummer im PDF-Kopf anzeigen', author: 'ben', assignees: ['ben'], reviewers: ['anna'], state: 'opened', status: 'mergeable', draft: false, conflicts: false, labels: ['frontend'], branch: 'feature/pay-412-rechnungsnummer-pdf', target: 'main', comments: 2, createdAgoHours: 26, updatedAgoHours: 7 },
   { iid: 11, projectId: 1, project: 'team/api', title: 'PAY-398 Partitionierung der Buchungen', author: 'anna', assignees: ['anna'], reviewers: ['ben'], state: 'merged', status: 'merged', draft: false, conflicts: false, labels: ['db'], branch: 'feature/PAY-398-partition', target: 'main', comments: 5, createdAgoHours: 240, updatedAgoHours: 150 },
 ];
 
@@ -324,6 +326,7 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
     user_notes_count: m.comments,
     created_at: isoAgo(now, m.createdAgoHours),
     updated_at: isoAgo(now, m.updatedAgoHours),
+    merged_at: m.state === 'merged' ? isoAgo(now, m.updatedAgoHours) : null,
     web_url: `${baseUrl}/${m.project}/-/merge_requests/${m.iid}`,
   });
 

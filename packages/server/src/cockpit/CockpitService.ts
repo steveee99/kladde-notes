@@ -5,6 +5,7 @@ import {
   COCKPIT_SOURCES,
   normalizeRemoteHost,
   PLUGIN_SOURCE_RE,
+  relateTickets,
   resolveFilters,
   resolveJenkinsInstance,
   resolveParams,
@@ -18,6 +19,7 @@ import {
   type CockpitSourceDef,
   type CockpitWidget,
   type JenkinsCredentialInfo,
+  type TicketMatchMode,
 } from '@kladde/shared';
 import type { RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
@@ -25,7 +27,7 @@ import { httpOrHttpsTransport, type HttpTransport } from '../confluence/Confluen
 import { isPrivateAddress } from '../RecipeImport.js';
 import type { CockpitStore, GitlabConnection, JenkinsConnection, JiraConnection } from './CockpitStore.js';
 import type { CockpitSimulator } from './simulator.js';
-import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabWhoAmI, JenkinsClient, JiraClient, type GitlabAccess } from './sources.js';
+import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabTicketMergeRequests, gitlabWhoAmI, JenkinsClient, JiraClient, type GitlabAccess } from './sources.js';
 
 /** A source's rows are read again after this long (all widgets of a dashboard with the same source share one read) */
 const FRESH_MS = 60_000;
@@ -358,6 +360,7 @@ export class CockpitService {
       return this.opts.pluginSources.fetch(userId, kind, params);
     }
     const def = COCKPIT_SOURCES[kind as keyof typeof COCKPIT_SOURCES];
+    if (kind === 'jira.git') return this.readTicketGit(userId, params, fresh);
     if (def.provider === 'jira') {
       const conn = this.store.connection(userId, 'jira');
       if (!conn) throw new CockpitError('not_connected');
@@ -382,6 +385,24 @@ export class CockpitService {
     if (kind === 'gitlab.groups') return { rows: await gitlabGroups(access, params), partial: false };
     if (kind === 'gitlab.branches') return { rows: await gitlabBranches(access, params), partial: false };
     return { rows: await gitlabMergeRequests(access, params), partial: false };
+  }
+
+  /** Tickets from JQL with the merge requests of the listed repositories and groups that name them */
+  private async readTicketGit(userId: string, params: CockpitWidget['source']['params'], fresh: boolean): Promise<{ rows: CockpitRow[]; partial: boolean }> {
+    const jiraConn = this.store.connection(userId, 'jira');
+    const glConn = this.store.connection(userId, 'gitlab');
+    const host = glConn && this.host(glConn.instanceId);
+    if (!jiraConn || !glConn || !host) throw new CockpitError('not_connected', !jiraConn ? 'jira' : 'gitlab');
+    const jql = typeof params.jql === 'string' ? params.jql.trim() : '';
+    if (!jql) throw new CockpitError('invalid', 'jql');
+    const access: GitlabAccess = { fetcher: this.opts.fetcher, host, connection: glConn, fresh };
+    // GitLab's problems are named as GitLab's (the source itself counts as Jira's)
+    const fromGitlab = gitlabTicketMergeRequests(access, params).catch((err: unknown) => {
+      throw err instanceof CockpitError && err.problem !== 'invalid' ? new CockpitError(err.problem, 'gitlab') : err;
+    });
+    const [tickets, git] = await Promise.all([new JiraClient(jiraConn, this.jiraTransportFor(jiraConn.url)).search(jql.slice(0, 2000)), fromGitlab]);
+    const mode: TicketMatchMode = params.match === 'title' || params.match === 'branch' ? params.match : 'both';
+    return { rows: relateTickets(tickets, git.mrs, mode), partial: git.partial };
   }
 
   /** The account `{{me}}` stands for in a widget's filters: the user name of the source's connection */
@@ -409,7 +430,10 @@ export class CockpitService {
       const applied = applyWidget(got.rows, { ...w, filters });
       return { rows: applied.rows, total: applied.total, fetchedAt: Date.now(), ...(got.partial ? { partial: true } : {}) };
     } catch (err) {
-      if (err instanceof CockpitError) return { problem: err.problem, provider, ...(err.message !== err.problem ? { detail: err.message.slice(0, 300) } : {}) };
+      if (err instanceof CockpitError) {
+        if (err.message === 'gitlab' || (err.problem === 'not_connected' && err.message === 'jira')) return { problem: err.problem, provider: err.message };
+        return { problem: err.problem, provider, ...(err.message !== err.problem ? { detail: err.message.slice(0, 300) } : {}) };
+      }
       throw err;
     }
   }
