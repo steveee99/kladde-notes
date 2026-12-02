@@ -102,14 +102,14 @@ describe('cockpit dev simulator', () => {
     const byKey = (k: string) => res.rows.find((r) => r.values.key === k)!;
 
     // 10.101 went in by the backport, 10.102 is unreleased and its merge request into main is still open
-    expect(byKey('PAY-412').values).toMatchObject({ fixVersions: ['10.101', '10.102'], missingIn: [], hygiene: null, buildState: 'unstable' });
+    expect(byKey('PAY-412').values).toMatchObject({ fixVersions: ['10.101', '10.102'], expectedIn: ['10.101', 'release/10.102'], missingIn: [], hygiene: null, buildState: 'unstable' });
     expect(byKey('PAY-412').related?.find((m) => m.ref === '!16')?.build).toMatchObject({ job: 'team/api/release-10.101', number: 14, status: 'unstable' });
     // Done, merged into main only, but released as 10.100: the backport is missing
     expect(byKey('PAY-398').values).toMatchObject({ hygiene: 'missing_release', missingIn: ['10.100'], expectedIn: ['10.100'], mergeToDone: 30 * 3600, buildState: 'failed' });
     // Done in Jira while its merge request is still open (and stale for 12 days)
     expect(byKey('PAY-430').values).toMatchObject({ hygiene: 'done_open_mr', staleDays: 12, openFor: 380 * 3600 });
     // Merged into main (covers the unreleased 10.102), but the ticket is still in progress
-    expect(byKey('PAY-425').values).toMatchObject({ hygiene: 'merged_not_done', missingIn: [], cycleTime: 47 * 3600, buildState: 'success' });
+    expect(byKey('PAY-425').values).toMatchObject({ hygiene: 'merged_not_done', expectedIn: ['release/10.102'], missingIn: [], cycleTime: 47 * 3600, buildState: 'success' });
 
     const unlinked = await service.run(userId, { ...blankWidget('gitlab.unlinked'), source: { kind: 'gitlab.unlinked' as const, params: { projects: ['team/api'], groups: ['team/web'], keys: ['PAY', 'SHOP'] } } }, {}, true);
     if (!('rows' in unlinked)) throw new Error(JSON.stringify(unlinked));

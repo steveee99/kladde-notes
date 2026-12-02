@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { blankWidget, buildStateOf, gitStateOf, mentionsTicket, namesAnyTicket, normalizeWidget, relateTickets, releaseCoverage, ticketMatch, viewsOf, type CockpitRow, type TicketMergeRequest } from '../src';
+import { blankWidget, buildStateOf, gitStateOf, mentionsTicket, namesAnyTicket, normalizeWidget, relateTickets, releaseBranchMatcher, releaseCoverage, ticketMatch, viewsOf, type CockpitRow, type TicketMergeRequest } from '../src';
 
 const mr = (over: Partial<TicketMergeRequest> & { id: string }): TicketMergeRequest => ({
   url: undefined,
@@ -139,6 +139,23 @@ describe('releases', () => {
     // An open merge request into the release branch is on its way
     expect(releaseCoverage(['10.100'], [], ['main'], known, { check: true, openTargets: ['10.100'] }).missingIn).toEqual([]);
     expect(releaseCoverage(['R1'], [], [], new Set(), { check: true, releaseBranches: ['rel-{version}'] }).expectedIn).toEqual(['rel-R1']);
+  });
+
+  it('matches several patterns with wildcards against the branches GitLab has', () => {
+    const fits = releaseBranchMatcher('release/{version}*', '10.1');
+    expect(['release/10.1', 'release/10.1-hotfix', 'RELEASE/10.1'].every(fits)).toBe(true);
+    expect(['release/10.10', 'release/10.1.5', 'xrelease/10.1', 'release/1031'].some(fits)).toBe(false);
+    const patterns = ['hotfix/{version}*', 'release/{version}'];
+    const branches = new Set(['main', 'release/10.1', 'hotfix/10.1-a', 'hotfix/10.1-b']);
+    // The first pattern with a branch wins, its first branch in version order
+    expect(releaseCoverage(['10.1'], [], [], branches, { check: true, releaseBranches: patterns })).toEqual({ expectedIn: ['hotfix/10.1-a'], missingIn: ['10.1'] });
+    // A merge into any branch of any pattern covers the release
+    expect(releaseCoverage(['10.1'], [], ['hotfix/10.1-b'], branches, { check: true, releaseBranches: patterns })).toEqual({ expectedIn: ['hotfix/10.1-b'], missingIn: [] });
+    // Without a known branch: the name of the first pattern without a wildcard
+    expect(releaseCoverage(['9.9'], [], [], new Set(), { check: false, releaseBranches: patterns }).expectedIn).toEqual(['release/9.9']);
+    // Branches read from GitLab count like the targets of merge requests
+    const [row] = relateTickets([issue('D-1', { fixVersions: ['10.1'], unreleased: [] })], [mr({ id: '1', title: 'D-1', state: 'merged', target: 'main', merged: NOW })], { now: NOW, releaseBranches: patterns, knownBranches: ['release/10.1'] });
+    expect(row.values).toMatchObject({ expectedIn: ['release/10.1'], missingIn: ['10.1'] });
   });
 
   it('flags a ticket whose release lacks its merge', () => {

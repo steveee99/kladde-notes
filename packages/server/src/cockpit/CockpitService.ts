@@ -21,6 +21,7 @@ import {
   type JenkinsCredentialInfo,
   type TicketMatchMode,
   type RelateOptions,
+  DEFAULT_RELEASE_BRANCHES,
   type TicketMergeRequest,
 } from '@kladde/shared';
 import type { RemoteFetcher } from '../remote/RemoteFetcher.js';
@@ -29,7 +30,7 @@ import { httpOrHttpsTransport, type HttpTransport } from '../confluence/Confluen
 import { isPrivateAddress } from '../RecipeImport.js';
 import type { CockpitStore, GitlabConnection, JenkinsConnection, JiraConnection } from './CockpitStore.js';
 import type { CockpitSimulator } from './simulator.js';
-import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabTicketMergeRequests, gitlabUnlinkedMergeRequests, gitlabWhoAmI, buildAfter, jenkinsJobFor, pool, JenkinsClient, JiraClient, type GitlabAccess, type JenkinsJobBuilds } from './sources.js';
+import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabReleaseBranches, gitlabTicketMergeRequests, gitlabUnlinkedMergeRequests, gitlabWhoAmI, buildAfter, jenkinsJobFor, pool, JenkinsClient, JiraClient, type GitlabAccess, type JenkinsJobBuilds } from './sources.js';
 
 /** A source's rows are read again after this long (all widgets of a dashboard with the same source share one read) */
 const FRESH_MS = 60_000;
@@ -413,11 +414,25 @@ export class CockpitService {
       mainline: strings(params.mainline),
       staleAfter: typeof params.staleAfter === 'number' ? params.staleAfter : 7,
     };
+    // Release branches as GitLab has them: in the listed repositories and those of the matched merge requests
+    const versions = [...new Set(tickets.flatMap((t) => (Array.isArray(t.values.fixVersions) ? t.values.fixVersions : [])))];
+    let partial = git.partial;
+    if (versions.length) {
+      const first = relateTickets(tickets, git.mrs, opts);
+      const repos = [...strings(params.projects), ...first.flatMap((r) => (r.related ?? []).map((m) => m.project))];
+      const releases = await gitlabReleaseBranches(access, [...new Set(repos)].slice(0, 20), versions, opts.releaseBranches?.length ? opts.releaseBranches : DEFAULT_RELEASE_BRANCHES).catch(
+        (err: unknown) => {
+          throw err instanceof CockpitError ? new CockpitError(err.problem, 'gitlab') : err;
+        }
+      );
+      opts.knownBranches = releases.branches;
+      partial ||= releases.partial;
+    }
     const rows = relateTickets(tickets, git.mrs, opts);
     const jobs = strings(params.jenkins);
-    if (!jobs.length) return { rows, partial: git.partial };
+    if (!jobs.length) return { rows, partial };
     const built = await this.withBuilds(userId, rows, git.mrs, jobs, params.instance);
-    return { rows: built.changed ? relateTickets(tickets, built.mrs, opts) : rows, partial: git.partial || built.partial };
+    return { rows: built.changed ? relateTickets(tickets, built.mrs, opts) : rows, partial: partial || built.partial };
   }
 
   /**

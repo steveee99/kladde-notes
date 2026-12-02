@@ -1428,6 +1428,7 @@ export const TOOLS: ToolDef[] = [
         repos: { type: 'array', items: { type: 'string' }, description: 'GitLab repository paths, e.g. ["team/api"]' },
         groups: { type: 'array', items: { type: 'string' }, description: 'GitLab group paths (with subgroups)' },
         jenkins: { type: 'array', items: { type: 'string' }, description: 'Jenkins job patterns like "{project}/{branch}"' },
+        release_branches: { type: 'array', items: { type: 'string' }, description: 'Release branch patterns like "release/{version}" ({version} the Jira release, * any text); looked up in GitLab' },
       },
     },
     write: false,
@@ -1451,8 +1452,9 @@ export const TOOLS: ToolDef[] = [
       const repos = strs(args.repos).length ? strs(args.repos) : (project?.config.jira?.repos ?? []);
       const groups = strs(args.groups).length ? strs(args.groups) : (project?.config.jira?.gitGroups ?? []);
       if (!repos.length && !groups.length) throw new ToolError('Gib die GitLab-Repositories (`repos`) oder Gruppen (`groups`) an, deren Merge Requests zugeordnet werden sollen, oder ein Kladde-Projekt mit Jira als Quelle und Repositories.');
+      const releaseBranches = strs(args.release_branches).length ? strs(args.release_branches) : (project?.config.jira?.releaseBranches ?? []);
       const base = blankWidget('jira.git');
-      const widget = normalizeWidget({ ...base, limit: 100, source: { kind: 'jira.git', params: { ...base.source.params, jql, projects: repos, groups, since: '365d', ...(strs(args.jenkins).length || project?.config.jira?.jenkins.length ? { jenkins: strs(args.jenkins).length ? strs(args.jenkins) : project!.config.jira!.jenkins } : {}) } } });
+      const widget = normalizeWidget({ ...base, limit: 100, source: { kind: 'jira.git', params: { ...base.source.params, jql, projects: repos, groups, since: '365d', ...(releaseBranches.length ? { releaseBranches } : {}), ...(strs(args.jenkins).length || project?.config.jira?.jenkins.length ? { jenkins: strs(args.jenkins).length ? strs(args.jenkins) : project!.config.jira!.jenkins } : {}) } } });
       if (!widget) throw new ToolError('Ungültige Angaben.');
       const result = await ctx.cockpit.run(ctx.userId, widget);
       if ('problem' in result) {

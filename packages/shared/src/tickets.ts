@@ -106,6 +106,8 @@ export interface JiraProjectSource {
   gitGroups: string[];
   /** Jenkins job patterns for the build after a merge (`{project}/{branch}`) */
   jenkins: string[];
+  /** Release branch patterns (`release/{version}`, `*` any text); empty: the defaults */
+  releaseBranches: string[];
 }
 
 /** The JQL a Jira project reads */
@@ -289,7 +291,7 @@ export function parseProject(dbContent: string): ProjectConfig | null {
     transitions: parseTransitions(p.transitions, wf),
     automations: parseAutomations(p.automations),
     ...withChecklists(parseChecklists(p.checklists)),
-    ...(str(p.source).toLowerCase() === 'jira' ? { jira: { jql: str(p.jql).slice(0, 2000), repos: list(p.repos).slice(0, 30), gitGroups: list(p.gitGroups).slice(0, 30), jenkins: list(p.jenkins).slice(0, 5) } } : {}),
+    ...(str(p.source).toLowerCase() === 'jira' ? { jira: { jql: str(p.jql).slice(0, 2000), repos: list(p.repos).slice(0, 30), gitGroups: list(p.gitGroups).slice(0, 30), jenkins: list(p.jenkins).slice(0, 5), releaseBranches: list(p.releaseBranches).slice(0, 10) } } : {}),
   };
 }
 
@@ -311,6 +313,7 @@ export function writeProject(dbContent: string, project: ProjectConfig): string 
     if (project.jira.repos.length) value.repos = project.jira.repos;
     if (project.jira.gitGroups.length) value.gitGroups = project.jira.gitGroups;
     if (project.jira.jenkins.length) value.jenkins = project.jira.jenkins;
+    if (project.jira.releaseBranches.length) value.releaseBranches = project.jira.releaseBranches;
   }
   return setFrontmatterValues(dbContent, { project: value });
 }
@@ -368,7 +371,7 @@ export function newProjectContent(key: string, lang: 'de' | 'en' = 'de', require
   const wf = defaultWorkflow(lang);
   const en = lang === 'en';
   const jiraValue: YamlMap = jira
-    ? { source: 'jira', ...(jira.jql.trim() ? { jql: jira.jql.trim() } : {}), ...(jira.repos.length ? { repos: jira.repos } : {}), ...(jira.gitGroups.length ? { gitGroups: jira.gitGroups } : {}), ...(jira.jenkins.length ? { jenkins: jira.jenkins } : {}) }
+    ? { source: 'jira', ...(jira.jql.trim() ? { jql: jira.jql.trim() } : {}), ...(jira.repos.length ? { repos: jira.repos } : {}), ...(jira.gitGroups.length ? { gitGroups: jira.gitGroups } : {}), ...(jira.jenkins.length ? { jenkins: jira.jenkins } : {}), ...(jira.releaseBranches.length ? { releaseBranches: jira.releaseBranches } : {}) }
     : {};
   const head: Record<string, YamlValue> = {
     type: 'database',

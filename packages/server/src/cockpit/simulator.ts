@@ -136,6 +136,7 @@ const INITIAL_BRANCHES: SimBranch[] = [
   { project: 'team/api', name: 'main', default: true, protected: true, merged: false, commitTitle: 'chore: release v10.101', author: 'Ben Weber', updatedAgoHours: 3 },
   { project: 'team/api', name: '10.100', default: false, protected: true, merged: false, commitTitle: 'fix(PAY-412): Rundung korrigiert', author: 'Anna Berg', updatedAgoHours: 14 },
   { project: 'team/api', name: '10.101', default: false, protected: true, merged: false, commitTitle: 'chore: release branch 10.101', author: 'Ben Weber', updatedAgoHours: 4 },
+  { project: 'team/api', name: 'release/10.102', default: false, protected: true, merged: false, commitTitle: 'chore: release branch 10.102', author: 'Ben Weber', updatedAgoHours: 26 },
   { project: 'team/api', name: 'feature/PAY-412-rechnungsnummern', default: false, protected: false, merged: false, commitTitle: 'feat: Rechnungsnummern pro Mandant', author: 'Anna Berg', updatedAgoHours: 2 },
   { project: 'team/web', name: 'main', default: true, protected: true, merged: false, commitTitle: 'feat: neue Filterleiste', author: 'Ben Weber', updatedAgoHours: 5 },
   { project: 'team/web', name: 'feature/SHOP-412-gutschein', default: false, protected: false, merged: false, commitTitle: 'feat: Gutscheinfeld im Checkout', author: 'Ben Weber', updatedAgoHours: 6 },

@@ -663,10 +663,10 @@ export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef>
         label: L('Release-Branches', 'Release branches'),
         type: 'list',
         default: ['{version}', 'release/{version}', 'release-{version}'],
-        placeholder: '{version}, release/{version}',
+        placeholder: '{version}, release/{version}, hotfix/{version}*',
         hint: L(
-          'Wie der Branch eines Jira-Release heißt ({version} = Name des Release). Damit wird geprüft, ob ein Ticket in jedem seiner Releases gemergt ist.',
-          'What the branch of a Jira release is called ({version} = the release name). Used to check that a ticket is merged into each of its releases.'
+          'Muster für die Branches eines Jira-Release, mehrere möglich: {version} = Name des Release, * = beliebiger Text. Die passenden Branches werden in GitLab gesucht; damit wird geprüft, ob ein Ticket in jedem seiner Releases gemergt ist.',
+          'Patterns for the branches of a Jira release, several allowed: {version} = the release name, * = any text. Matching branches are looked up in GitLab and used to check that an issue is merged into each of its releases.'
         ),
       },
       {

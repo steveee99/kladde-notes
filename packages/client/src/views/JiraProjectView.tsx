@@ -27,7 +27,7 @@ export function jiraProjectWidget(project: Pick<ProjectInfo, 'id' | 'config'>, t
   const params = {
     ...base.source.params,
     jql: jiraProjectJql(project.config.key, jira),
-    ...(git ? { projects: jira.repos, groups: jira.gitGroups, since: '180d', ...(jira.jenkins.length ? { jenkins: jira.jenkins } : {}) } : {}),
+    ...(git ? { projects: jira.repos, groups: jira.gitGroups, since: '180d', ...(jira.jenkins.length ? { jenkins: jira.jenkins } : {}), ...(jira.releaseBranches.length ? { releaseBranches: jira.releaseBranches } : {}) } : {}),
   };
   const view = tab === 'board' ? 'board' : tab === 'releases' ? 'releases' : git ? 'relations' : 'list';
   const fields = tab === 'board' ? ['key', 'title', 'assignee', ...(git ? ['gitState', 'hygiene'] : ['priority'])] : base.fields.concat(git ? ['hygiene'] : []);
@@ -114,6 +114,7 @@ export function JiraSourceFields({ value, onChange }: { value: JiraProjectSource
   const [repos, setRepos] = useState(value.repos.join(', '));
   const [groups, setGroups] = useState(value.gitGroups.join(', '));
   const [jenkins, setJenkins] = useState(value.jenkins.join(', '));
+  const [branches, setBranches] = useState(value.releaseBranches.join(', '));
   return (
     <div className="space-y-3">
       <label className="block text-label-l text-muted">
@@ -147,6 +148,20 @@ export function JiraSourceFields({ value, onChange }: { value: JiraProjectSource
           data-jira-groups
         />
         <span className="mt-1 block text-body-s">{t('tickets.jiraScopeHint')}</span>
+      </label>
+      <label className="block text-label-l text-muted">
+        {t('tickets.jiraReleaseBranches')}
+        <input
+          className="input mt-1 font-mono"
+          value={branches}
+          placeholder="{version}, release/{version}, release-{version}*"
+          onChange={(e) => {
+            setBranches(e.target.value);
+            onChange({ ...value, releaseBranches: splitList(e.target.value) });
+          }}
+          data-jira-release-branches
+        />
+        <span className="mt-1 block text-body-s">{t('tickets.jiraReleaseBranchesHint')}</span>
       </label>
       <label className="block text-label-l text-muted">
         {t('tickets.jiraJenkins')}

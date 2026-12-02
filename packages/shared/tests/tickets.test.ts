@@ -43,7 +43,7 @@ describe('projects', () => {
   });
 
   it('reads and writes Jira as the source of a project', () => {
-    const jira = { jql: 'project = PAY AND fixVersion in unreleasedVersions()', repos: ['team/api', 'team/web'], gitGroups: ['team/shop'], jenkins: ['{project}/{branch}'] };
+    const jira = { jql: 'project = PAY AND fixVersion in unreleasedVersions()', repos: ['team/api', 'team/web'], gitGroups: ['team/shop'], jenkins: ['{project}/{branch}'], releaseBranches: ['release/{version}*', '{version}'] };
     const content = newProjectContent('PAY', 'de', false, jira);
     const project = parseProject(content)!;
     expect(project.jira).toEqual(jira);

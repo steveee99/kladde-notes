@@ -61,6 +61,8 @@ export interface RelateOptions {
   mainline?: readonly string[];
   /** Days without activity after which an open merge request counts as stale */
   staleAfter?: number;
+  /** Branches read from GitLab (release branches); the merge requests' targets count as known too */
+  knownBranches?: readonly string[];
   now?: number;
 }
 
@@ -78,36 +80,56 @@ export type TicketHygiene = (typeof HYGIENE)[number];
 const lower = (s: string) => s.toLowerCase();
 
 /**
+ * A release branch pattern as a test for branch names: `{version}` is the release's name, `*` any text (also none);
+ * case does not matter. `release/{version}*` finds `release/10.101` and `release/10.101-hotfix`, but not
+ * `release/10.1010` or `release/10.101.2`: no further version digits may follow the version.
+ */
+export function releaseBranchMatcher(pattern: string, version: string): (branch: string) => boolean {
+  const part = (s: string) => escapeRe(s).replace(/\\\*/g, '.*');
+  // No further version digits after the version: `release/{version}*` for 10.1 is not `release/10.10` or `release/10.1.5`
+  const re = new RegExp(`^${pattern.split('{version}').map(part).join(`${escapeRe(version)}(?!\\.?\\d)`)}$`, 'i');
+  return (branch) => re.test(branch);
+}
+
+/** The branch name a pattern gives for a version when no branch of it is known (`*` left out) */
+export const releaseBranchName = (pattern: string, version: string): string => pattern.split('{version}').join(version).replace(/\*/g, '');
+
+/** Whether a pattern can match many branches (`*`) */
+const isWild = (pattern: string) => pattern.includes('*');
+
+/**
  * Which releases (Jira fix versions) of a ticket its merges reached. A version is covered when a merge request went
- * into one of its release branches, or, while it is not released yet, into the mainline. `expectedIn` names a branch
- * per version: the one it went into, else the release branch that exists among all known targets, else the first
- * pattern. Only checked when `check` says so (something merged or the ticket finished); before, nothing is missing yet.
+ * into a branch that fits one of the release patterns, or, while it is not released yet, into the mainline.
+ * `expectedIn` names a branch per version: the one it went into, else a branch of `knownBranches` (read from GitLab,
+ * and the targets of all merge requests) that fits a pattern (the first pattern's first), else the first pattern's
+ * name. Only checked when `check` says so (something merged or the ticket finished); before, nothing is missing yet.
  * A version an open merge request is heading for (`openTargets`) is not missing either: it is on its way.
  */
 export function releaseCoverage(
   versions: readonly string[],
   unreleased: readonly string[],
   mergedInto: readonly string[],
-  knownTargets: ReadonlySet<string>,
+  knownBranches: ReadonlySet<string>,
   opts: { releaseBranches?: readonly string[]; mainline?: readonly string[]; check: boolean; openTargets?: readonly string[] }
 ): { expectedIn: string[]; missingIn: string[] } {
   const patterns = opts.releaseBranches?.length ? opts.releaseBranches : DEFAULT_RELEASE_BRANCHES;
   const mainline = new Set((opts.mainline?.length ? opts.mainline : DEFAULT_MAINLINE).map(lower));
-  const merged = new Set(mergedInto.map(lower));
-  const pending = new Set((opts.openTargets ?? []).map(lower));
+  const pending = opts.openTargets ?? [];
   const open = new Set(unreleased.map(lower));
-  const known = new Set([...knownTargets].map(lower));
+  const known = [...knownBranches].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   const expectedIn: string[] = [];
   const missingIn: string[] = [];
   for (const v of versions) {
-    const candidates = patterns.map((p) => p.split('{version}').join(v));
-    const hit = candidates.find((c) => merged.has(lower(c)));
-    const branch = hit ?? candidates.find((c) => known.has(lower(c))) ?? candidates[0];
+    const matchers = patterns.map((p) => releaseBranchMatcher(p, v));
+    const fits = (b: string) => matchers.some((m) => m(b));
+    const hit = mergedInto.find(fits);
+    const existing = matchers.map((m) => known.find(m)).find((b) => b !== undefined);
+    const branch = hit ?? existing ?? releaseBranchName(patterns.find((p) => !isWild(p)) ?? patterns[0], v);
     if (!expectedIn.includes(branch)) expectedIn.push(branch);
     const unreleasedHere = open.has(lower(v));
     const covered = !!hit || (unreleasedHere && mergedInto.some((b) => mainline.has(lower(b))));
-    // On its way: an open merge request goes into the release branch (or, unreleased, into the mainline)
-    const onItsWay = candidates.some((c) => pending.has(lower(c))) || (unreleasedHere && [...pending].some((b) => mainline.has(b)));
+    // On its way: an open merge request goes into a release branch (or, unreleased, into the mainline)
+    const onItsWay = pending.some(fits) || (unreleasedHere && pending.some((b) => mainline.has(lower(b))));
     if (opts.check && !covered && !onItsWay) missingIn.push(v);
   }
   return { expectedIn, missingIn };
@@ -129,7 +151,7 @@ export function relateTickets(tickets: readonly CockpitRow[], mrs: readonly Tick
   const mode = opts.mode ?? 'both';
   const now = opts.now ?? Date.now();
   const staleAfter = Math.max(1, opts.staleAfter ?? 7);
-  const knownTargets = new Set(mrs.map((m) => m.target).filter(Boolean));
+  const knownTargets = new Set([...mrs.map((m) => m.target), ...(opts.knownBranches ?? [])].filter(Boolean));
   const byNumber = new Map<string, TicketMergeRequest[]>();
   for (const mr of mrs) {
     const text = `${mode !== 'branch' ? mr.title : ''} ${mode !== 'title' ? mr.branch : ''}`;

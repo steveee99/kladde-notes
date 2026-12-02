@@ -655,7 +655,7 @@ export function MakeProjectSheet({ space, folder, onClose }: { space: TicketSpac
   const [key, setKey] = useState(() => cleanProjectKey(folder.split('/').pop()?.replace(/^\d+\s*/, '') ?? '') ?? '');
   const [requireDocs, setRequireDocs] = useState(false);
   const [source, setSource] = useState<'notes' | 'jira'>('notes');
-  const [jira, setJira] = useState<JiraProjectSource>({ jql: '', repos: [], gitGroups: [], jenkins: [] });
+  const [jira, setJira] = useState<JiraProjectSource>({ jql: '', repos: [], gitGroups: [], jenkins: [], releaseBranches: [] });
   const [error, setError] = useState('');
   const save = async () => {
     const clean = cleanProjectKey(key);

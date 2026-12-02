@@ -1,4 +1,4 @@
-import { namesAnyTicket, trimChar, type CockpitBuild, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
+import { namesAnyTicket, releaseBranchMatcher, trimChar, type CockpitBuild, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
 import { RemoteError, type RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
 import type { HttpTransport } from '../confluence/ConfluenceClient.js';
@@ -551,6 +551,43 @@ function ticketMr(raw: unknown, origin: string, fallbackProject: string): Ticket
     updated: time(mr.updated_at),
     merged: time(mr.merged_at),
   };
+}
+
+/** Requests for release branches per read: repositories × releases */
+const RELEASE_BRANCH_CALLS = 60;
+
+/**
+ * The branches of the repositories that fit a release pattern for one of the versions: GitLab is asked once per
+ * repository and version for branches containing the version (`search`), the names are then tested against the
+ * patterns. At most `RELEASE_BRANCH_CALLS` requests; a repository that cannot be read is left out (`partial`).
+ */
+export async function gitlabReleaseBranches(
+  a: GitlabAccess,
+  repos: readonly string[],
+  versions: readonly string[],
+  patterns: readonly string[]
+): Promise<{ branches: string[]; partial: boolean }> {
+  const paths = [...new Set(repos.map((r) => trimChar(r.trim(), '/')).filter(isPath))];
+  const vs = [...new Set(versions.map((v) => v.trim()).filter((v) => v && v.length <= 100))];
+  const pairs = paths.flatMap((path) => vs.map((version) => ({ path, version })));
+  let partial = pairs.length > RELEASE_BRANCH_CALLS;
+  const found = new Set<string>();
+  await pool(pairs.slice(0, RELEASE_BRANCH_CALLS), 4, async ({ path, version }) => {
+    try {
+      const q = new URLSearchParams({ search: version, per_page: '100' });
+      const data = await gitlabGet(a, `/projects/${enc(path)}/repository/branches?${q.toString().replace(/\+/g, '%20')}`);
+      if (!Array.isArray(data)) return;
+      const matchers = patterns.map((p) => releaseBranchMatcher(p, version));
+      for (const raw of data.slice(0, 100)) {
+        const name = text(obj(raw)?.name, 250);
+        if (name && matchers.some((m) => m(name))) found.add(name);
+      }
+    } catch (err) {
+      if (problemOf(err).problem === 'upstream_limit') throw err;
+      partial = true;
+    }
+  });
+  return { branches: [...found], partial };
 }
 
 /** Rows of merge requests that name no ticket (`gitlab.unlinked`), newest first */
