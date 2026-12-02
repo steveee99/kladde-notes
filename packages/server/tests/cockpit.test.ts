@@ -308,6 +308,22 @@ describe('cockpit queries', () => {
     expect((await call<CockpitResult>('POST', '/query', { widget: w, vars: { repo: '../../admin' } })).data).toMatchObject({ problem: 'invalid' });
   });
 
+  it('fills variables and {{me}} in the widget filters', async () => {
+    const all = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.mrs', params: { scope: 'all' } } }) })).data;
+    expect('rows' in all).toBe(true);
+    if (!('rows' in all)) return;
+    const byAnna = all.rows.filter((r) => r.values.author === 'anna').map((r) => r.id);
+    expect(byAnna.length).toBeGreaterThan(0);
+    const mine = widget({ source: { kind: 'gitlab.mrs', params: { scope: 'all' } }, filters: [{ field: 'author', op: 'eq', value: '{{me}}' }] });
+    const got = (await call<CockpitResult>('POST', '/query', { widget: mine })).data;
+    expect('rows' in got && got.rows.map((r) => r.id)).toEqual(byAnna);
+
+    const byVar = widget({ source: { kind: 'gitlab.mrs', params: { scope: 'all' } }, filters: [{ field: 'author', op: 'eq', value: '{{var:who}}' }] });
+    expect((await call<CockpitResult>('POST', '/query', { widget: byVar })).data).toEqual({ problem: 'missing_var', missing: ['who'] });
+    const filled = (await call<CockpitResult>('POST', '/query', { widget: byVar, vars: { who: 'anna' } })).data;
+    expect('rows' in filled && filled.rows.map((r) => r.id)).toEqual(byAnna);
+  });
+
   it('finds failed CI jobs across repositories, latest run only', async () => {
     const { data } = await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.jobs', params: { since: '24h' } }, sort: { field: 'finished', dir: 'desc' } }) });
     expect('rows' in data).toBe(true);

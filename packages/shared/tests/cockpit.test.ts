@@ -20,7 +20,10 @@ import {
   parseSpan,
   readShared,
   resolveJenkinsInstance,
+  resolveFilters,
+  resolveHighlights,
   resolveParams,
+  dashboardVariables,
   resolveWidgetActionUrl,
   serializeDashboard,
   shareDashboard,
@@ -161,6 +164,44 @@ describe('cockpit model', () => {
     const { params, missing } = resolveParams({ project: '{{var:repo}}', group: '{{var:team|platform}}', labels: ['{{this.area}}', 'x'], search: '{{me}}' }, { 'this.area': 'billing' });
     expect(params).toEqual({ project: '', group: 'platform', labels: ['billing', 'x'], search: '{{me}}' });
     expect(missing).toEqual(['repo']);
+  });
+
+  it('fills variables in filters and highlights', () => {
+    const filters = [
+      { field: 'author', op: 'eq' as const, value: '{{me}}' },
+      { field: 'ref', op: 'eq' as const, value: '{{var:branch|main}}' },
+      { field: 'project', op: 'contains' as const, value: '{{var:repo}}' },
+    ];
+    expect(resolveFilters(filters, { repo: 'api' }, 'anna')).toEqual({
+      filters: [
+        { field: 'author', op: 'eq', value: 'anna' },
+        { field: 'ref', op: 'eq', value: 'main' },
+        { field: 'project', op: 'contains', value: 'api' },
+      ],
+      missing: [],
+    });
+    expect(resolveFilters(filters, {}).missing.sort()).toEqual(['me', 'repo']);
+    const kept = resolveHighlights(
+      [
+        { when: { field: 'ref', op: 'eq', value: '{{this.branch}}' }, tone: 'red' },
+        { when: { field: 'ref', op: 'eq', value: '{{var:nope}}' }, tone: 'amber' },
+      ],
+      { 'this.branch': 'feature/x' }
+    );
+    expect(kept).toEqual([{ when: { field: 'ref', op: 'eq', value: 'feature/x' }, tone: 'red' }]);
+
+    const w = { ...blankWidget('gitlab.mrs'), filters: [filters[2]], highlight: [{ when: { field: 'ref', op: 'eq' as const, value: '{{var:hot}}' }, tone: 'red' as const }] };
+    expect(widgetVariables(w).sort()).toEqual(['hot', 'repo']);
+    expect(dashboardVariables([w, blankLayoutWidget('divider')])).toEqual(expect.arrayContaining(['hot', 'repo']));
+  });
+
+  it('shares a dashboard with its variable values only on request', () => {
+    const w = { ...blankWidget('gitlab.mrs'), filters: [{ field: 'project', op: 'contains' as const, value: '{{var:repo}}' }] };
+    const d = { ...defaultDashboard('en'), vars: { team: 'platform' }, widgets: [w] };
+    const plain = readShared(shareDashboard(d));
+    expect(plain?.kind === 'dashboard' && plain.dashboard.vars).toEqual({ team: '', repo: '' });
+    const full = readShared(shareDashboard(d, { withValues: true }));
+    expect(full?.kind === 'dashboard' && full.dashboard.vars).toEqual({ team: 'platform', repo: '' });
   });
 
   it('filters, sorts, cuts and highlights rows generically', () => {
