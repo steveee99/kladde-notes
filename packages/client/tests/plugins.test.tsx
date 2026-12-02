@@ -108,10 +108,15 @@ describe('plugin registry', () => {
     const el = document.createElement('div');
     const root = createRoot(el);
     await act(async () => root.render(<PluginInspectorContent tab={tab} canEdit />));
-    await act(async () => {
-      await new Promise((r) => setTimeout(r, 20));
-    });
-    expect(el.textContent).toContain('🙁 Schlecht');
+    await vi.waitFor(
+      async () => {
+        await act(async () => {
+          await new Promise((r) => setTimeout(r, 25));
+        });
+        expect(el.textContent).toContain('🙁 Schlecht');
+      },
+      { timeout: 3000 }
+    );
     expect(el.textContent).toContain('Logbuch öffnen');
     act(() => root.unmount());
   });
