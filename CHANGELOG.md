@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+## [2.37.0] – 2026-12-02
+
 - Fixed: Cockpit widget filters and highlight rules now fill `{{var:name}}`, `{{this.key}}` and `{{me}}` (the account of the widget's connection) like the query does; a filter whose variable has no value reports the missing variable, and notifications use the filled filters too.
 - New: Text fields of the widget editor (query, filter and highlight values, action URLs) suggest placeholders after `{{`: the dashboard's or note's variables, note properties and `{{me}}`.
 - New: "Copy dashboard with variable values" copies a dashboard including its variables; the plain copy also lists the variables the widgets use. Pasting a dashboard or widgets whose variables have no value asks for them in a second step.
