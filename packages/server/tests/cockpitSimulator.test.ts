@@ -111,6 +111,19 @@ describe('cockpit dev simulator', () => {
     // Merged into main (covers the unreleased 10.102), but the ticket is still in progress
     expect(byKey('PAY-425').values).toMatchObject({ hygiene: 'merged_not_done', expectedIn: ['release/10.102'], missingIn: [], cycleTime: 47 * 3600, buildState: 'success' });
 
+    // The detail of one ticket: description from Jira, merge requests with builds, branches that carry the key
+    const detail = await service.ticketDetail(userId, 'PAY-412', params);
+    expect(detail.description).toContain('- Präfix und Zähler pro Mandant');
+    expect(detail.row.related?.map((m) => `${m.project}${m.ref}`).sort()).toEqual(['team/api!12', 'team/api!16', 'team/web!9']);
+    expect(detail.branches.map((b) => [b.name, b.hasMr])).toEqual([
+      ['feature/PAY-412-rechnungsnummern', true],
+      ['bugfix/pay-412-rundung', false],
+    ]);
+    const jiraOnly = await service.ticketDetail(userId, 'PAY-412', { jql: 'x' });
+    expect(jiraOnly).toMatchObject({ gitMissing: 'scope', branches: [] });
+    await expect(service.ticketDetail(userId, 'PAY-9999', params)).rejects.toMatchObject({ problem: 'not_found' });
+    await expect(service.ticketDetail(userId, 'pay 1', params)).rejects.toMatchObject({ problem: 'invalid' });
+
     const unlinked = await service.run(userId, { ...blankWidget('gitlab.unlinked'), source: { kind: 'gitlab.unlinked' as const, params: { projects: ['team/api'], groups: ['team/web'], keys: ['PAY', 'SHOP'] } } }, {}, true);
     if (!('rows' in unlinked)) throw new Error(JSON.stringify(unlinked));
     const refs = unlinked.rows.map((r) => r.values.iid);

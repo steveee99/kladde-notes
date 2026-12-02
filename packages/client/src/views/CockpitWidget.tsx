@@ -63,6 +63,7 @@ import {
   Zap,
 } from '../lib/icons';
 import { compareText, locale, tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
+import { TicketDetailSheet } from './TicketDetail';
 
 const TONE: Record<CockpitTone, string> = {
   amber: 'bg-amber-bg text-amber',
@@ -580,6 +581,7 @@ function RelatedCard({ m, lang }: { m: CockpitRelated; lang: Lang }) {
 function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
   const [selected, setSelected] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [detailOf, setDetailOf] = useState<string | null>(null);
   const titleField = def?.titleField ?? 'title';
   const rest = w.fields.filter((f) => f !== titleField && f !== 'key');
   const q = query.trim().toLowerCase();
@@ -653,6 +655,9 @@ function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
               <p className="mt-0.5 text-title-s text-text">{String(current.values[titleField] ?? '')}</p>
             </div>
             {current.values.status ? <FieldValue type="state" value={current.values.status} lang={lang} /> : null}
+            <button type="button" className="btn-text !h-7 shrink-0 !px-2" onClick={() => setDetailOf(key)} data-ticket-details={key}>
+              <FileText size={14} /> {tl(lang, 'cockpit.detail.open')}
+            </button>
           </div>
           {isHygiene(current.values.hygiene) && (
             <p
@@ -689,6 +694,7 @@ function RelationsView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
           )}
         </div>
       )}
+      {detailOf && <TicketDetailSheet ticketKey={detailOf} params={w.source.params} onClose={() => setDetailOf(null)} />}
     </div>
   );
 }

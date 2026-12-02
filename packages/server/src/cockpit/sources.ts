@@ -1,4 +1,4 @@
-import { namesAnyTicket, releaseBranchMatcher, trimChar, type CockpitBuild, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
+import { adfToMarkdown, jiraWikiToMarkdown, mentionsTicket, namesAnyTicket, releaseBranchMatcher, trimChar, type TicketBranch, type CockpitBuild, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
 import { RemoteError, type RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
 import type { HttpTransport } from '../confluence/ConfluenceClient.js';
@@ -553,6 +553,36 @@ function ticketMr(raw: unknown, origin: string, fallbackProject: string): Ticket
   };
 }
 
+/**
+ * The branches of the repositories that carry a ticket's key (GitLab's `search` finds the key in any case, the name
+ * is then checked like a merge request's branch). Newest commit first; a repository that cannot be read is left out.
+ */
+export async function gitlabTicketBranches(a: GitlabAccess, repos: readonly string[], key: string): Promise<{ branches: TicketBranch[]; partial: boolean }> {
+  const origin = new URL(a.host.url).origin;
+  const paths = [...new Set(repos.map((r) => trimChar(r.trim(), '/')).filter(isPath))].slice(0, 20);
+  let partial = false;
+  const perRepo = await pool(paths, 4, async (path): Promise<TicketBranch[]> => {
+    try {
+      const q = new URLSearchParams({ search: key, per_page: '50' });
+      const data = await gitlabGet(a, `/projects/${enc(path)}/repository/branches?${q}`);
+      if (!Array.isArray(data)) return [];
+      return data.slice(0, 50).flatMap((raw): TicketBranch[] => {
+        const b = obj(raw);
+        const name = text(b?.name, 250);
+        if (!b || !name || !mentionsTicket(name, key)) return [];
+        const commit = obj(b.commit);
+        const url = pageUrl(b.web_url, origin);
+        return [{ project: path, name, ...(url ? { url } : {}), updated: time(commit?.committed_date), author: text(commit?.author_name, 100), commit: text(commit?.title, 200), hasMr: false }];
+      });
+    } catch (err) {
+      if (problemOf(err).problem === 'upstream_limit') throw err;
+      partial = true;
+      return [];
+    }
+  });
+  return { branches: perRepo.flat().sort((x, y) => (y.updated ?? 0) - (x.updated ?? 0)), partial };
+}
+
 /** Requests for release branches per read: repositories × releases */
 const RELEASE_BRANCH_CALLS = 60;
 
@@ -739,6 +769,13 @@ export class JiraClient {
     const accountId = text(me?.accountId, 200) ?? text(me?.name, 200) ?? text(me?.key, 200);
     if (!me || !accountId) throw new CockpitError('no_access');
     return { accountName: text(me.displayName, 200) ?? accountId, accountId };
+  }
+
+  /** An issue's description as Markdown ('' without one); Cloud sends a document, Data Center wiki markup */
+  async description(key: string): Promise<string> {
+    const data = obj(await this.call('GET', `${this.api}/issue/${enc(key)}?fields=description`));
+    const d = obj(data?.fields)?.description;
+    return typeof d === 'string' ? jiraWikiToMarkdown(d) : adfToMarkdown(d);
   }
 
   async search(jql: string, max = 100): Promise<CockpitRow[]> {

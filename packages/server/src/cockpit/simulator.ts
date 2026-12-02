@@ -99,6 +99,8 @@ interface SimIssue {
   dueOffsetDays?: number;
   /** Jira releases (fix versions) */
   versions?: { name: string; released: boolean }[];
+  /** Plain text: paragraphs split by blank lines, `- ` lists */
+  description?: string;
   resolvedAgoHours?: number;
   createdAgoHours: number;
   updatedAgoHours: number;
@@ -137,6 +139,7 @@ const INITIAL_BRANCHES: SimBranch[] = [
   { project: 'team/api', name: '10.100', default: false, protected: true, merged: false, commitTitle: 'fix(PAY-412): Rundung korrigiert', author: 'Anna Berg', updatedAgoHours: 14 },
   { project: 'team/api', name: '10.101', default: false, protected: true, merged: false, commitTitle: 'chore: release branch 10.101', author: 'Ben Weber', updatedAgoHours: 4 },
   { project: 'team/api', name: 'release/10.102', default: false, protected: true, merged: false, commitTitle: 'chore: release branch 10.102', author: 'Ben Weber', updatedAgoHours: 26 },
+  { project: 'team/api', name: 'bugfix/pay-412-rundung', default: false, protected: false, merged: false, commitTitle: 'fix: Rundung der Zählerstände', author: 'Ben Weber', updatedAgoHours: 30 },
   { project: 'team/api', name: 'feature/PAY-412-rechnungsnummern', default: false, protected: false, merged: false, commitTitle: 'feat: Rechnungsnummern pro Mandant', author: 'Anna Berg', updatedAgoHours: 2 },
   { project: 'team/web', name: 'main', default: true, protected: true, merged: false, commitTitle: 'feat: neue Filterleiste', author: 'Ben Weber', updatedAgoHours: 5 },
   { project: 'team/web', name: 'feature/SHOP-412-gutschein', default: false, protected: false, merged: false, commitTitle: 'feat: Gutscheinfeld im Checkout', author: 'Ben Weber', updatedAgoHours: 6 },
@@ -161,7 +164,7 @@ const INITIAL_MRS: SimMr[] = [
 ];
 
 const ISSUES: SimIssue[] = [
-  { key: 'PAY-412', summary: 'Rechnungsnummern pro Mandant konfigurierbar machen', status: 'In Review', category: 'indeterminate', type: 'Story', priority: 'High', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', parent: 'PAY-400', labels: ['billing', 'release-10.101'], dueOffsetDays: 4, versions: [{ name: '10.101', released: false }, { name: '10.102', released: false }], createdAgoHours: 140, updatedAgoHours: 6 },
+  { key: 'PAY-412', summary: 'Rechnungsnummern pro Mandant konfigurierbar machen', status: 'In Review', category: 'indeterminate', type: 'Story', priority: 'High', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', parent: 'PAY-400', labels: ['billing', 'release-10.101'], dueOffsetDays: 4, description: 'Jeder Mandant soll sein eigenes Format für Rechnungsnummern festlegen können.\n\n- Präfix und Zähler pro Mandant\n- Jahreswechsel setzt den Zähler zurück\n- Rechnungsnummer im PDF-Kopf\n\nDer Backport nach 10.101 ist für Mandant Nord nötig.', versions: [{ name: '10.101', released: false }, { name: '10.102', released: false }], createdAgoHours: 140, updatedAgoHours: 6 },
   { key: 'PAY-418', summary: 'SEPA-Lastschrift IBAN-Prüfung erweitern', status: 'In Arbeit', category: 'indeterminate', type: 'Task', priority: 'Medium', assignee: 'Anna Berg', reporter: 'Cara Lind', project: 'PAY', parent: 'PAY-400', labels: ['billing'], dueOffsetDays: 7, versions: [{ name: '10.102', released: false }], createdAgoHours: 72, updatedAgoHours: 4 },
   { key: 'PAY-425', summary: 'Mandatsreferenz bei Lastschriften prüfen', status: 'In Test', category: 'indeterminate', type: 'Task', priority: 'Medium', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', labels: ['billing'], versions: [{ name: '10.102', released: false }], createdAgoHours: 60, updatedAgoHours: 2 },
   { key: 'PAY-421', summary: 'CSV-Export für Monatsabschluss', status: 'Offen', category: 'new', type: 'Story', priority: 'Low', assignee: 'Anna Berg', reporter: 'Anna Berg', project: 'PAY', labels: ['export'], createdAgoHours: 24, updatedAgoHours: 5 },
@@ -583,6 +586,27 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
 
     if (subPath === '/myself' && req.method === 'GET') {
       return sendJson(res, 200, { accountId: 'sim-anna', name: 'anna', displayName: 'Anna Berg' });
+    }
+    const issueMatch = /^\/issue\/([A-Z][A-Z0-9_]*-\d+)$/.exec(subPath);
+    if (issueMatch && req.method === 'GET') {
+      const issue = ISSUES.find((i) => i.key === issueMatch[1]);
+      if (!issue) return sendJson(res, 404, { errorMessages: ['Issue does not exist'] });
+      const paragraphs = (issue.description ?? '').split('\n\n').filter(Boolean);
+      // Cloud (v3) sends the Atlassian Document Format, Data Center (v2) wiki markup
+      const description = subPath && req.url?.includes('/rest/api/2/')
+        ? issue.description ?? null
+        : paragraphs.length
+          ? {
+              type: 'doc',
+              version: 1,
+              content: paragraphs.map((p) =>
+                p.startsWith('- ')
+                  ? { type: 'bulletList', content: p.split('\n').map((l) => ({ type: 'listItem', content: [{ type: 'paragraph', content: [{ type: 'text', text: l.replace(/^- /, '') }] }] })) }
+                  : { type: 'paragraph', content: [{ type: 'text', text: p }] }
+              ),
+            }
+          : null;
+      return sendJson(res, 200, { key: issue.key, fields: { description } });
     }
     if ((subPath === '/search/jql' || subPath === '/search') && req.method === 'POST') {
       let jql: string;

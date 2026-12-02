@@ -58,6 +58,7 @@ export * from './printSize.js';
 export * from './habits.js';
 export * from './cockpit.js';
 export * from './ticketGit.js';
+export * from './ticketDetail.js';
 export * from './process.js';
 export * from './processScript.js';
 export * from './sites.js';

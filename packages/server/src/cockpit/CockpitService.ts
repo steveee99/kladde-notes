@@ -21,6 +21,8 @@ import {
   type JenkinsCredentialInfo,
   type TicketMatchMode,
   type RelateOptions,
+  type CockpitTicketDetail,
+  type TicketBranch,
   DEFAULT_RELEASE_BRANCHES,
   type TicketMergeRequest,
 } from '@kladde/shared';
@@ -30,7 +32,7 @@ import { httpOrHttpsTransport, type HttpTransport } from '../confluence/Confluen
 import { isPrivateAddress } from '../RecipeImport.js';
 import type { CockpitStore, GitlabConnection, JenkinsConnection, JiraConnection } from './CockpitStore.js';
 import type { CockpitSimulator } from './simulator.js';
-import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabReleaseBranches, gitlabTicketMergeRequests, gitlabUnlinkedMergeRequests, gitlabWhoAmI, buildAfter, jenkinsJobFor, pool, JenkinsClient, JiraClient, type GitlabAccess, type JenkinsJobBuilds } from './sources.js';
+import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabReleaseBranches, gitlabTicketBranches, gitlabTicketMergeRequests, gitlabUnlinkedMergeRequests, gitlabWhoAmI, buildAfter, jenkinsJobFor, pool, JenkinsClient, JiraClient, type GitlabAccess, type JenkinsJobBuilds } from './sources.js';
 
 /** A source's rows are read again after this long (all widgets of a dashboard with the same source share one read) */
 const FRESH_MS = 60_000;
@@ -466,6 +468,41 @@ export class CockpitService {
       return job ? { ...m, build: buildAfter(job, m.merged) } : m;
     });
     return { mrs: next, changed: jobsOf.size > 0, partial };
+  }
+
+  /**
+   * One ticket with everything Git knows about it (the detail view): its values and merge requests like a `jira.git`
+   * row (with the widget's repositories, release patterns and Jenkins jobs), its description and its branches in the
+   * listed repositories and those of its merge requests. Without repositories or a GitLab connection only Jira is read.
+   */
+  async ticketDetail(userId: string, key: string, params: CockpitWidget['source']['params']): Promise<CockpitTicketDetail> {
+    if (!/^[A-Z][A-Z0-9_]*-\d+$/.test(key)) throw new CockpitError('invalid', 'key');
+    const jiraConn = this.store.connection(userId, 'jira');
+    if (!jiraConn) throw new CockpitError('not_connected', 'jira');
+    const jira = new JiraClient(jiraConn, this.jiraTransportFor(jiraConn.url));
+    const jql = `key = ${key}`;
+    const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []);
+    const hasScope = strings(params.projects).length > 0 || strings(params.groups).length > 0;
+    const glConn = this.store.connection(userId, 'gitlab');
+    const host = glConn && this.host(glConn.instanceId);
+    const gitMissing = !hasScope ? ('scope' as const) : !glConn || !host ? ('not_connected' as const) : undefined;
+    const [read, description] = await Promise.all([
+      gitMissing ? jira.search(jql, 1).then((rows) => ({ rows, partial: false })) : this.readTicketGit(userId, { ...params, jql, since: '365d' }, true),
+      jira.description(key).catch(() => ''),
+    ]);
+    const row = read.rows.find((r) => r.values.key === key) ?? read.rows[0];
+    if (!row) throw new CockpitError('not_found');
+    let branches: TicketBranch[] = [];
+    let partial = read.partial;
+    if (!gitMissing && glConn && host) {
+      const access: GitlabAccess = { fetcher: this.opts.fetcher, host, connection: glConn, fresh: true };
+      const repos = [...strings(params.projects), ...(row.related ?? []).map((m) => m.project)];
+      const found = await gitlabTicketBranches(access, [...new Set(repos)], key).catch(() => ({ branches: [] as TicketBranch[], partial: true }));
+      const fromMr = new Set((row.related ?? []).map((m) => `${m.project}\n${m.branch}`));
+      branches = found.branches.map((b) => ({ ...b, hasMr: fromMr.has(`${b.project}\n${b.name}`) }));
+      partial ||= found.partial;
+    }
+    return { row, description, branches, ...(gitMissing ? { gitMissing } : {}), ...(partial ? { partial: true } : {}) };
   }
 
   /** The account `{{me}}` stands for in a widget's filters: the user name of the source's connection */
