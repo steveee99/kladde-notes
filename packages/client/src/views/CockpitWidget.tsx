@@ -9,6 +9,7 @@ import {
   COCKPIT_HEATMAP_RUNS,
   highlightOf,
   highlightRuleOf,
+  resolveHighlights,
   resolveJenkinsInstance,
   resolveWidgetActionUrl,
   safeUrl,
@@ -634,6 +635,11 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
   }, [w, vars, connections?.gitlab?.url, connections?.gitlab?.username, connections?.jira?.url, jenkinsInstance?.url, lang]);
 
   const hasFooter = footerActions.length > 0 || !!embedded;
+  // Highlight rules may use variables too; a rule without a value for its placeholder is left out
+  const shownWidget = useMemo(
+    () => (w.highlight.some((h) => h.when.value.includes('{{')) ? { ...w, highlight: resolveHighlights(w.highlight, vars, connections?.gitlab?.username) } : w),
+    [w, vars, connections?.gitlab?.username]
+  );
 
   let body: ReactNode;
   if (shown && w.view === 'count') {
@@ -656,7 +662,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
   } else if (shown && shown.rows.length === 0) {
     body = <p className={`${tv ? 'px-2.5 py-2' : 'px-3.5 py-4'} text-body-s text-muted`}>{tl(lang, 'cockpit.empty')}</p>;
   } else if (shown) {
-    const viewProps: ViewProps = { w, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url, tv };
+    const viewProps: ViewProps = { w: shownWidget, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url, tv };
     body =
       w.view === 'table' ? (
         <TableView {...viewProps} />

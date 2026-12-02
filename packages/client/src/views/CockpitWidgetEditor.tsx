@@ -51,6 +51,7 @@ import {
   type CockpitWidget,
   type CockpitWidgetAction,
   type JenkinsCredentialInfo,
+  widgetVariables,
 } from '@kladde/shared';
 import { ensureConnections, useConnections } from '../data/cockpit';
 import { ClipboardPaste, Code, Copy, Plus, Trash2, X } from '../lib/icons';
@@ -58,6 +59,8 @@ import { copyText } from '../lib/clipboard';
 import { tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 import { useModal } from '../lib/modal';
 import { showToast } from '../lib/toast';
+import { cockpitPlaceholders } from '../lib/placeholderComplete';
+import { PlaceholderInput } from './PlaceholderInput';
 import { Dropdown } from './Dropdown';
 import { Switch } from './Switch';
 import { ACTION_ICONS, LayoutCard, WidgetCard } from './CockpitWidget';
@@ -162,12 +165,15 @@ export function ParamField({
   onChange,
   lang,
   jenkinsInstances,
+  suggestions,
 }: {
   def: CockpitParamDef;
   value: CockpitParamValue | undefined;
   onChange: (v: CockpitParamValue | undefined) => void;
   lang: Lang;
   jenkinsInstances?: JenkinsCredentialInfo[];
+  /** Placeholders offered after `{{` in text fields */
+  suggestions?: readonly string[];
 }) {
   const id = useId();
   const label = def.label[lang];
@@ -208,20 +214,23 @@ export function ParamField({
       <span className="mb-1 block text-label-m text-muted">{label}</span>
       {def.type === 'enum' ? (
         <Dropdown aria-label={label} value={String(value ?? def.default ?? '')} options={(def.options ?? []).map((o) => ({ value: o.value, label: o.label[lang] }))} onChange={(v) => onChange(v)} />
-      ) : (
+      ) : def.type === 'number' ? (
         <input
-          className={`input ${def.key === 'jql' ? 'font-mono text-body-s' : ''}`}
-          type={def.type === 'number' ? 'number' : 'text'}
+          className="input"
+          type="number"
           min={def.min}
           max={def.max}
           placeholder={def.placeholder}
+          value={value === undefined ? '' : String(value)}
+          onChange={(e) => onChange(e.target.value === '' ? undefined : Number(e.target.value))}
+        />
+      ) : (
+        <PlaceholderInput
+          className={`input ${def.key === 'jql' ? 'font-mono text-body-s' : ''}`}
+          placeholder={def.placeholder}
+          suggestions={suggestions}
           value={Array.isArray(value) ? value.join(', ') : value === undefined ? '' : String(value)}
-          onChange={(e) => {
-            const raw = e.target.value;
-            if (def.type === 'number') onChange(raw === '' ? undefined : Number(raw));
-            else if (def.type === 'list') onChange(raw.split(',').map((s) => s.trim()).filter(Boolean));
-            else onChange(raw);
-          }}
+          onValue={(raw) => onChange(def.type === 'list' ? raw.split(',').map((s) => s.trim()).filter(Boolean) : raw)}
         />
       )}
       {def.hint && <span className="mt-1 block text-caption text-faint">{def.hint[lang]}</span>}
@@ -229,19 +238,21 @@ export function ParamField({
   );
 }
 
-export function FilterRow({ kind, filter, onChange, onRemove, lang, tone, onTone, extraSources }: { kind: CockpitSourceKind; filter: CockpitFilter; onChange: (f: CockpitFilter) => void; onRemove: () => void; lang: Lang; tone?: CockpitTone; onTone?: (t: CockpitTone) => void; extraSources?: readonly CockpitSourceDef[] }) {
+export function FilterRow({ kind, filter, onChange, onRemove, lang, tone, onTone, extraSources, suggestions }: { kind: CockpitSourceKind; filter: CockpitFilter; onChange: (f: CockpitFilter) => void; onRemove: () => void; lang: Lang; tone?: CockpitTone; onTone?: (t: CockpitTone) => void; extraSources?: readonly CockpitSourceDef[]; suggestions?: readonly string[] }) {
   const fields = sourceDef(kind, extraSources)?.fields ?? [];
   return (
     <div className="flex flex-wrap items-center gap-1.5" data-cockpit-filter>
       <Dropdown aria-label={tl(lang, 'cockpit.field')} className="w-36" value={filter.field} options={fields.map((f) => ({ value: f.key, label: f.label[lang] }))} onChange={(field) => onChange({ ...filter, field })} />
       <Dropdown aria-label={tl(lang, 'cockpit.operator')} className="w-36" value={filter.op} options={COCKPIT_FILTER_OPS.map((op) => ({ value: op, label: tl(lang, OP_KEYS[op]) }))} onChange={(op) => onChange({ ...filter, op: op as CockpitFilterOp })} />
       {!noValue(filter.op) && (
-        <input
-          className="input min-w-0 flex-1 basis-24"
+        <PlaceholderInput
+          className="input"
+          wrapperClassName="flex-1 basis-24"
           aria-label={tl(lang, 'cockpit.value')}
           placeholder={filter.op === 'older_than' || filter.op === 'newer_than' ? '24h, 3d, 2w' : ''}
+          suggestions={suggestions}
           value={filter.value}
-          onChange={(e) => onChange({ ...filter, value: e.target.value })}
+          onValue={(value) => onChange({ ...filter, value })}
         />
       )}
       {onTone && <Dropdown aria-label={tl(lang, 'cockpit.tone')} className="w-28" value={tone ?? 'amber'} options={COCKPIT_TONES.map((t) => ({ value: t, label: tl(lang, TONE_KEYS[t]) }))} onChange={(t) => onTone(t as CockpitTone)} />}
@@ -276,7 +287,7 @@ function HexColorInput({ label, value, onChange }: { label: string; value?: stri
 }
 
 /** One highlight rule: the condition, then its color (a tone or an own color) and whether the whole row is tinted */
-function HighlightRow({ kind, rule, onChange, onRemove, lang, extraSources }: { kind: CockpitSourceKind; rule: CockpitHighlight; onChange: (h: CockpitHighlight) => void; onRemove: () => void; lang: Lang; extraSources?: readonly CockpitSourceDef[] }) {
+function HighlightRow({ kind, rule, onChange, onRemove, lang, extraSources, suggestions }: { kind: CockpitSourceKind; rule: CockpitHighlight; onChange: (h: CockpitHighlight) => void; onRemove: () => void; lang: Lang; extraSources?: readonly CockpitSourceDef[]; suggestions?: readonly string[] }) {
   const pickTone = (tone: CockpitTone) => {
     const { color: _c, ...rest } = rule;
     onChange({ ...rest, tone });
@@ -287,7 +298,7 @@ function HighlightRow({ kind, rule, onChange, onRemove, lang, extraSources }: { 
   };
   return (
     <div className="space-y-2 rounded-md border border-line bg-bg/50 p-2" data-cockpit-highlight-rule>
-      <FilterRow kind={kind} filter={rule.when} lang={lang} extraSources={extraSources} onChange={(when) => onChange({ ...rule, when })} onRemove={onRemove} />
+      <FilterRow kind={kind} filter={rule.when} lang={lang} extraSources={extraSources} suggestions={suggestions} onChange={(when) => onChange({ ...rule, when })} onRemove={onRemove} />
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <div className="flex flex-wrap items-center gap-1" role="group" aria-label={tl(lang, 'cockpit.highlightColors')}>
           {COCKPIT_TONES.map((t) => {
@@ -375,6 +386,8 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   const layout = isLayoutWidget(item);
   const w = layout ? null : item;
   const def = w ? sourceDef(w.source.kind, pluginSources) ?? null : null;
+  // Offered after `{{`: the variables the widget sees and the ones it already uses
+  const suggestions = useMemo(() => cockpitPlaceholders([...Object.keys(vars), ...(w ? widgetVariables(w) : [])]), [vars, w]);
 
   // The preview asks the server only after typing pauses
   useEffect(() => {
@@ -566,6 +579,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                           value={w.source.params[p.key]}
                           lang={lang}
                           jenkinsInstances={def.provider === 'jenkins' && p.key === 'instance' ? connections?.jenkinsInstances ?? (connections?.jenkins ? [connections.jenkins] : []) : undefined}
+                          suggestions={suggestions}
                           onChange={(v) => setParam(p.key, v)}
                         />
                       </div>
@@ -579,7 +593,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                 <>
                   <Section title={tl(lang, 'cockpit.filters')}>
                     {w.filters.map((f, i) => (
-                      <FilterRow key={i} kind={w.source.kind} filter={f} lang={lang} extraSources={pluginSources} onChange={(nf) => patch({ filters: w.filters.map((x, j) => (j === i ? nf : x)) })} onRemove={() => patch({ filters: w.filters.filter((_, j) => j !== i) })} />
+                      <FilterRow key={i} kind={w.source.kind} filter={f} lang={lang} extraSources={pluginSources} suggestions={suggestions} onChange={(nf) => patch({ filters: w.filters.map((x, j) => (j === i ? nf : x)) })} onRemove={() => patch({ filters: w.filters.filter((_, j) => j !== i) })} />
                     ))}
                     <button type="button" className="btn-text" onClick={() => patch({ filters: [...w.filters, { field: firstField, op: 'contains', value: '' }] })} data-cockpit-add-filter>
                       <Plus size={16} /> {tl(lang, 'cockpit.addFilter')}
@@ -681,13 +695,14 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                               <Trash2 size={15} />
                             </button>
                           </div>
-                          <input
-                            className="input w-full font-mono text-body-s"
+                          <PlaceholderInput
+                            className="input font-mono text-body-s"
                             aria-label={tl(lang, 'cockpit.actionUrl')}
                             placeholder="https://…"
                             maxLength={1000}
+                            suggestions={suggestions}
                             value={act.url}
-                            onChange={(e) => updateAct({ ...act, url: e.target.value })}
+                            onValue={(url) => updateAct({ ...act, url })}
                           />
                         </div>
                       );
@@ -822,6 +837,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                       key={i}
                       kind={w.source.kind}
                       rule={h}
+                      suggestions={suggestions}
                       lang={lang}
                       extraSources={pluginSources}
                       onChange={(next) => patch({ highlight: w.highlight.map((x, j) => (j === i ? next : x)) })}

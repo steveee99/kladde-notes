@@ -4,7 +4,7 @@
  * connections. Dashboards are hidden notes (data/cockpit.ts); widgets and whole dashboards travel as JSON.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { COCKPIT_MAX_COLUMNS, defaultDashboard, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, widgetVariables, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
+import { COCKPIT_MAX_COLUMNS, dashboardVariables, defaultDashboard, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, widgetVariables, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
 import {
   createDashboard,
   deleteDashboard,
@@ -156,14 +156,17 @@ function WidgetTile({ widget, dashboard, index, canEdit, onEdit, onChange, onCon
 function PasteSheet({
   hasEditableCurrent,
   currentGroup,
+  currentVars,
   onClose,
   onWidgets,
   onDashboard,
 }: {
   hasEditableCurrent: boolean;
   currentGroup?: string;
+  /** The variables of the open dashboard (pasted widgets that use one of them need no value) */
+  currentVars?: Record<string, string>;
   onClose: () => void;
-  onWidgets: (w: CockpitDashboardItem[], targetGroup?: string | null) => void;
+  onWidgets: (w: CockpitDashboardItem[], targetGroup: string | null | undefined, vars: Record<string, string>) => void;
   onDashboard: (d: CockpitDashboard, group?: string) => void;
 }) {
   const lang = useLang();
@@ -171,17 +174,84 @@ function PasteSheet({
   const [text, setText] = useState('');
   const [target, setTarget] = useState<'current' | 'new'>(() => (hasEditableCurrent ? 'current' : 'new'));
   const [space, setSpace] = useState(() => (currentGroup && groups.some((g) => g.id === currentGroup) ? currentGroup : ''));
+  /** Second step: the variables the paste needs, with the values it brought along or the ones typed in */
+  const [vars, setVars] = useState<[string, string][] | null>(null);
   const shared = useMemo(() => (text.trim() ? readShared(text) : null), [text]);
   const showTargetSwitch = shared?.kind === 'widgets' && hasEditableCurrent && groups.length > 0;
-  const creatingNewDashboard = shared?.kind === 'dashboard' || (shared?.kind === 'widgets' && (!hasEditableCurrent || target === 'new'));
+  const intoCurrent = shared?.kind === 'widgets' && hasEditableCurrent && target === 'current';
+  const creatingNewDashboard = shared?.kind === 'dashboard' || (shared?.kind === 'widgets' && !intoCurrent);
+  const widgets = shared ? (shared.kind === 'dashboard' ? shared.dashboard.widgets : shared.widgets) : [];
+
+  /** The variables to ask for: all of a pasted dashboard, of pasted widgets those the target does not have a value for */
+  const needed = (): [string, string][] => {
+    if (!shared) return [];
+    if (shared.kind === 'dashboard') {
+      const names = [...new Set([...Object.keys(shared.dashboard.vars), ...dashboardVariables(widgets)])];
+      return names.map((n) => [n, shared.dashboard.vars[n] ?? '']);
+    }
+    return dashboardVariables(widgets)
+      .filter((n) => !(intoCurrent && currentVars?.[n]?.trim()))
+      .map((n) => [n, '']);
+  };
+
+  const finish = (values: [string, string][]) => {
+    if (!shared) return;
+    const filled = Object.fromEntries(values);
+    if (shared.kind === 'dashboard') onDashboard({ ...shared.dashboard, vars: { ...shared.dashboard.vars, ...filled } }, space || undefined);
+    else onWidgets(shared.widgets, intoCurrent ? null : space || undefined, filled);
+  };
+
+  const usedBy = (name: string) =>
+    widgets
+      .filter((w) => !isLayoutWidget(w) && widgetVariables(w).includes(name))
+      .map((w) => w.title)
+      .join(', ');
+
+  if (vars)
+    return (
+      <Sheet title={tl(lang, 'cockpit.pasteVarsTitle')} onClose={onClose}>
+        <form
+          className="space-y-3 pb-1"
+          onSubmit={(e) => {
+            e.preventDefault();
+            finish(vars);
+          }}
+          data-cockpit-paste-vars
+        >
+          <p className="text-body-s text-muted">{tl(lang, 'cockpit.pasteVarsIntro')}</p>
+          {vars.map(([k, v], i) => {
+            const by = usedBy(k);
+            return (
+              <label key={k} className="block" data-cockpit-var={k}>
+                <span className="mb-1 block font-mono text-label-m text-muted">{k}</span>
+                <input className="input w-full" value={v} autoFocus={i === vars.findIndex(([, x]) => !x.trim())} onChange={(e) => setVars(vars.map((r, j) => (j === i ? [r[0], e.target.value] : r)))} />
+                {by && <span className="mt-1 block truncate text-caption text-faint">{tl(lang, 'cockpit.pasteVarsUsedBy', { widgets: by })}</span>}
+              </label>
+            );
+          })}
+          <div className="flex justify-end gap-2">
+            <button type="button" className="btn-text" onClick={() => setVars(null)}>
+              {tl(lang, 'common.back')}
+            </button>
+            <button type="submit" className="btn-primary">
+              {tl(lang, 'cockpit.add')}
+            </button>
+          </div>
+        </form>
+      </Sheet>
+    );
+
   return (
     <Sheet title={tl(lang, 'cockpit.paste')} onClose={onClose}>
       <form
         className="space-y-3 pb-1"
         onSubmit={(e) => {
           e.preventDefault();
-          if (shared?.kind === 'widgets') onWidgets(shared.widgets, hasEditableCurrent && target === 'current' ? null : space || undefined);
-          else if (shared?.kind === 'dashboard') onDashboard(shared.dashboard, space || undefined);
+          if (!shared) return;
+          const ask = needed();
+          // Values that came along are taken as they are; the wizard only opens when one is missing
+          if (ask.some(([, v]) => !v.trim())) setVars(ask);
+          else finish(ask);
         }}
       >
         <p className="text-body-s text-muted">{tl(lang, 'cockpit.pasteHint')}</p>
@@ -218,7 +288,7 @@ function PasteSheet({
               ? tl(lang, 'cockpit.jsonInvalid')
               : shared.kind === 'dashboard'
                 ? tl(lang, 'cockpit.pasteDashboard', { title: shared.dashboard.title, n: shared.dashboard.widgets.length })
-                : hasEditableCurrent && target === 'current'
+                : intoCurrent
                   ? tl(lang, 'cockpit.pasteWidgets', { n: shared.widgets.length })
                   : tl(lang, 'cockpit.pasteWidgetsNew', { n: shared.widgets.length })}
         </p>
@@ -227,7 +297,7 @@ function PasteSheet({
             {tl(lang, 'common.cancel')}
           </button>
           <button type="submit" className="btn-primary" disabled={!shared}>
-            {tl(lang, 'cockpit.add')}
+            {shared && needed().some(([, v]) => !v.trim()) ? tl(lang, 'cockpit.pasteNext') : tl(lang, 'cockpit.add')}
           </button>
         </div>
       </form>
@@ -461,6 +531,16 @@ export function CockpitView({ id }: { id?: string }) {
             onSelect: () => navigate(current ? `/cockpit/${current.noteId}?tv=1` : '/cockpit?tv=1'),
           },
           { icon: Copy, label: tl(lang, 'cockpit.copyDashboard'), onSelect: () => void copyText(shareDashboard(d)).then((ok) => showToast(tl(lang, ok ? 'cockpit.copied' : 'cockpit.copyFailed'), ok ? 'ok' : 'warn')) },
+          ...(Object.values(d.vars).some((v) => v.trim())
+            ? [
+                {
+                  icon: Variables,
+                  label: tl(lang, 'cockpit.copyDashboardWithVars'),
+                  attrs: { 'data-cockpit-copy-with-vars': 'true' },
+                  onSelect: () => void copyText(shareDashboard(d, { withValues: true })).then((ok) => showToast(tl(lang, ok ? 'cockpit.copiedWithVars' : 'cockpit.copyFailed'), ok ? 'ok' : 'warn')),
+                },
+              ]
+            : []),
           ...(canEdit
             ? [
                 { icon: Pencil, label: tl(lang, 'cockpit.dashboardSettings'), onSelect: () => setDialog({ kind: 'rename' }) },
@@ -631,13 +711,15 @@ export function CockpitView({ id }: { id?: string }) {
         <PasteSheet
           hasEditableCurrent={!!d && canEdit}
           currentGroup={current?.group}
+          currentVars={d?.vars}
           onClose={() => setDialog(null)}
           onDashboard={(next, group) => void create(next, group)}
-          onWidgets={(widgets, targetGroup) => {
+          onWidgets={(widgets, targetGroup, vars) => {
             if (targetGroup === null && d && canEdit) {
-              save({ ...d, widgets: [...d.widgets, ...widgets] });
+              const kept = Object.fromEntries(Object.entries(vars).filter(([k, v]) => v.trim() || !(k in d.vars)));
+              save({ ...d, vars: { ...d.vars, ...kept }, widgets: [...d.widgets, ...widgets] });
               setDialog(null);
-            } else void create(normalizeDashboard({ title: 'Dashboard', widgets }), targetGroup ?? undefined);
+            } else void create(normalizeDashboard({ title: 'Dashboard', vars, widgets }), targetGroup ?? undefined);
           }}
         />
       )}

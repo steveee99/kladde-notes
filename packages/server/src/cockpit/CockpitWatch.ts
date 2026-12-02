@@ -78,9 +78,11 @@ export class CockpitWatch {
     for (const w of watch.payload.widgets) {
       let rows: CockpitRow[];
       try {
+        const { filters, missing } = service.filtersOf(watch.userId, w, watch.payload.vars);
+        if (missing.length) continue;
         const got = await service.rows(watch.userId, w, watch.payload.vars, true);
         if ('missing' in got) continue;
-        rows = applyWidget(got.rows, { ...w, limit: 500 }, now).rows;
+        rows = applyWidget(got.rows, { ...w, filters, limit: 500 }, now).rows;
       } catch {
         // Not connected, no access, unreachable: tried again at the next run
         continue;

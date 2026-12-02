@@ -875,9 +875,20 @@ export function cockpitBlockMarkdown(w: CockpitWidget): string {
   return '```cockpit\n' + JSON.stringify(stripId(w), null, 2) + '\n```';
 }
 
-/** A whole dashboard as JSON; its variables travel with empty values so the colleague fills in their own */
-export function shareDashboard(d: CockpitDashboard): string {
-  const vars = Object.fromEntries(Object.keys(d.vars).map((k) => [k, '']));
+/** The dashboard variables its widgets use (`{{var:x}}`, not note properties), in order of first use */
+export function dashboardVariables(widgets: readonly CockpitDashboardItem[]): string[] {
+  const names = new Set<string>();
+  for (const w of widgets) if (!isLayoutWidget(w)) for (const n of widgetVariables(w)) if (!n.startsWith('this.')) names.add(n);
+  return [...names];
+}
+
+/**
+ * A whole dashboard as JSON. Its variables (also those the widgets use without a value) travel with empty values so
+ * the colleague fills in their own, or with their values when `withValues` is set.
+ */
+export function shareDashboard(d: CockpitDashboard, opts: { withValues?: boolean } = {}): string {
+  const names = [...new Set([...Object.keys(d.vars), ...dashboardVariables(d.widgets)])];
+  const vars = Object.fromEntries(names.map((k) => [k, opts.withValues ? (d.vars[k] ?? '') : '']));
   return JSON.stringify({ kladde: SHARE_DASHBOARD, v: 1, title: d.title, refreshMinutes: d.refreshMinutes, columns: d.columns, vars, widgets: d.widgets.map(stripId) }, null, 2);
 }
 
@@ -1046,7 +1057,50 @@ export function widgetVariables(w: CockpitWidget): string[] {
     for (const s of Array.isArray(v) ? v : [String(v)]) collect(s);
   }
   for (const a of w.actions ?? []) collect(a.url);
+  for (const f of w.filters) collect(f.value);
+  for (const h of w.highlight) collect(h.when.value);
   return [...out];
+}
+
+function fillFilter(f: CockpitFilter, vars: Record<string, string>, me: string | undefined, missing: Set<string>): CockpitFilter {
+  if (!f.value.includes('{{')) return f;
+  const value = scanPlaceholders(
+    f.value,
+    (key, fallback) => {
+      const v = vars[key]?.trim();
+      if (v) return v;
+      if (fallback !== undefined) return fallback.trim();
+      missing.add(key);
+      return '';
+    },
+    () => {
+      if (me?.trim()) return me.trim();
+      missing.add('me');
+      return '';
+    }
+  );
+  return { ...f, value };
+}
+
+/**
+ * The filters with `{{var:name|fallback}}`, `{{this.key}}` and `{{me}}` filled in. `missing` lists the names without a
+ * value or fallback (`me` when no account is known); a widget with one reports `missing_var` like for its parameters.
+ */
+export function resolveFilters(filters: readonly CockpitFilter[], vars: Record<string, string>, me?: string): { filters: CockpitFilter[]; missing: string[] } {
+  const missing = new Set<string>();
+  const out = filters.map((f) => fillFilter(f, vars, me, missing));
+  return { filters: out, missing: [...missing] };
+}
+
+/** The highlight rules with their placeholders filled; a rule whose placeholder has no value is left out */
+export function resolveHighlights(highlight: readonly CockpitHighlight[], vars: Record<string, string>, me?: string): CockpitHighlight[] {
+  const out: CockpitHighlight[] = [];
+  for (const h of highlight) {
+    const missing = new Set<string>();
+    const when = fillFilter(h.when, vars, me, missing);
+    if (!missing.size) out.push(when === h.when ? h : { ...h, when });
+  }
+  return out;
 }
 
 /**

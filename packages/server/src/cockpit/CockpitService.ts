@@ -5,6 +5,7 @@ import {
   COCKPIT_SOURCES,
   normalizeRemoteHost,
   PLUGIN_SOURCE_RE,
+  resolveFilters,
   resolveJenkinsInstance,
   resolveParams,
   sourceDef,
@@ -383,13 +384,29 @@ export class CockpitService {
     return { rows: await gitlabMergeRequests(access, params), partial: false };
   }
 
+  /** The account `{{me}}` stands for in a widget's filters: the user name of the source's connection */
+  private me(userId: string, w: CockpitWidget): string | undefined {
+    if (PLUGIN_SOURCE_RE.test(w.source.kind)) return undefined;
+    const provider = COCKPIT_SOURCES[w.source.kind as keyof typeof COCKPIT_SOURCES]?.provider;
+    if (provider === 'jira') return this.store.connection(userId, 'jira')?.accountName;
+    if (provider === 'jenkins') return resolveJenkinsInstance(this.store.jenkinsList(userId), w.source.params.instance)?.username;
+    return this.store.connection(userId, 'gitlab')?.username;
+  }
+
+  /** A widget's filters with `{{var:}}`, `{{this.}}` and `{{me}}` filled in */
+  filtersOf(userId: string, w: CockpitWidget, vars: Record<string, string>): ReturnType<typeof resolveFilters> {
+    if (!w.filters.some((f) => f.value.includes('{{'))) return { filters: w.filters, missing: [] };
+    return resolveFilters(w.filters, vars, this.me(userId, w));
+  }
+
   /** A widget's result as the client shows it: the rows after its filters, sort order and limit */
   async run(userId: string, w: CockpitWidget, vars: Record<string, string>, fresh = false): Promise<CockpitResult> {
     const provider = sourceDef(w.source.kind, this.sourceDefsFor(userId))?.provider ?? (PLUGIN_SOURCE_RE.test(w.source.kind) ? 'plugin' : 'gitlab');
     try {
+      const { filters, missing } = this.filtersOf(userId, w, vars);
       const got = await this.rows(userId, w, vars, fresh);
-      if ('missing' in got) return { problem: 'missing_var', missing: got.missing };
-      const applied = applyWidget(got.rows, w);
+      if ('missing' in got || missing.length) return { problem: 'missing_var', missing: [...new Set([...('missing' in got ? got.missing : []), ...missing])] };
+      const applied = applyWidget(got.rows, { ...w, filters });
       return { rows: applied.rows, total: applied.total, fetchedAt: Date.now(), ...(got.partial ? { partial: true } : {}) };
     } catch (err) {
       if (err instanceof CockpitError) return { problem: err.problem, provider, ...(err.message !== err.problem ? { detail: err.message.slice(0, 300) } : {}) };

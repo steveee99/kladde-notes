@@ -237,3 +237,50 @@ test('vertical heatmap renders last runs as status bars and table cells link pro
   await expect(page.locator('[data-cockpit-tv]')).toHaveCount(0);
   await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
 });
+
+test('filters suggest variables after {{ and a pasted dashboard asks for its missing variable values', async ({ page }) => {
+  await enableFeature(page, 'cockpit');
+  await page.goto('/cockpit');
+  await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
+  const grid = page.locator('[data-cockpit-grid]');
+
+  // A dashboard from a colleague without values: the wizard asks for them before it is created
+  const title = `Release ${uid()}`;
+  const shared = JSON.stringify({
+    kladde: 'cockpit-dashboard',
+    v: 1,
+    title,
+    vars: { team: '', repo: 'team/api' },
+    widgets: [{ title: 'Branch MRs', source: { kind: 'gitlab.mrs', params: { scope: 'all', project: '{{var:repo}}' } }, filters: [{ field: 'target', op: 'eq', value: '{{var:branch}}' }] }],
+  });
+  await page.getByRole('button', { name: 'Dashboard actions' }).click();
+  await page.getByRole('menuitem', { name: 'Paste from JSON' }).click();
+  await page.locator('[data-cockpit-paste]').fill(shared);
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  const wizard = page.locator('[data-cockpit-paste-vars]');
+  await expect(wizard.locator('[data-cockpit-var]')).toHaveCount(3);
+  await expect(wizard.locator('[data-cockpit-var="repo"] input')).toHaveValue('team/api');
+  await expect(wizard.locator('[data-cockpit-var="branch"]')).toContainText('Used by: Branch MRs');
+  await wizard.locator('[data-cockpit-var="branch"] input').fill('release/1.2');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByRole('heading', { name: title, level: 1 })).toBeVisible();
+  await expect
+    .poll(async () => (await serverNotes(page.request)).find((n) => n.path.startsWith('_dashboard-') && n.content.includes(title))?.content ?? '')
+    .toContain('"branch": "release/1.2"');
+
+  // The filter value field offers the dashboard's variables after {{
+  await grid.getByRole('button', { name: 'Actions for "Branch MRs"' }).click();
+  await page.getByRole('menuitem', { name: 'Edit widget' }).click();
+  const dialog = page.locator('[data-cockpit-editor]');
+  const value = dialog.locator('[data-cockpit-filter]').first().getByRole('textbox', { name: 'Value' });
+  await value.fill('{{re');
+  const list = dialog.locator('[data-placeholder-list]');
+  await expect(list.getByRole('option')).toHaveText(['{{var:repo}}']);
+  await value.press('Enter');
+  await expect(value).toHaveValue('{{var:repo}}');
+  await expect(list).toBeHidden();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await value.fill('x {{');
+  await expect(list.getByRole('option').first()).toBeVisible();
+  expect(await axe(page)).toEqual([]);
+});
