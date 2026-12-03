@@ -13,6 +13,13 @@ test('the administration lists its sections in the side panel and opens with the
   for (const tile of ['notes', 'databases', 'users', 'groups', 'cpu', 'memory', 'disk', 'online', 'jobs']) await expect(overview.locator(`[data-admin-tile="${tile}"]`)).toBeVisible();
   // This browser is connected, so anna is online
   await expect(overview.locator('[data-admin-tile="online"]')).toContainText('anna');
+  // Open connections, GitLab of the last 10 minutes and the time line of the services with its ranges
+  for (const tile of ['connections', 'service-gitlab', 'service-confluence', 'services']) await expect(overview.locator(`[data-admin-tile="${tile}"]`)).toBeVisible();
+  const services = overview.locator('[data-admin-tile="services"]');
+  await expect(services.locator('[data-admin-service="gitlab"]')).toBeVisible();
+  await services.getByRole('button', { name: 'Last 12 h' }).click();
+  await expect(services.getByRole('button', { name: 'Last 12 h' })).toHaveAttribute('aria-pressed', 'true');
+  await expect(services).toContainText('per 20 min');
 
   // Sections have their own address
   await nav.getByRole('link', { name: 'Invites' }).click();

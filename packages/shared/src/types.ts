@@ -458,6 +458,47 @@ export interface AdminOverview {
   lastBackupAt: number | null;
   /** Newest first, kept in memory since the start */
   jobs: AdminJob[];
+  /** Connections open right now: TCP connections to the server (null when unknown), live streams, outgoing requests */
+  connections: { http: number | null; streams: number; outgoing: number };
+  /** Outgoing requests per connected service: running now and the last 10 minutes */
+  services: { service: AdminService; running: number; last10m: AdminServiceTotals }[];
+}
+
+/** Services the server calls out to, counted for the admin dashboard */
+export const ADMIN_SERVICES = ['gitlab', 'github', 'confluence', 'jira', 'jenkins'] as const;
+export type AdminService = (typeof ADMIN_SERVICES)[number];
+
+/** Time ranges of the service time line and the length of their buckets */
+export const ADMIN_SERVICE_RANGES = {
+  '1h': { minutes: 60, bucketMinutes: 2 },
+  '3h': { minutes: 180, bucketMinutes: 5 },
+  '12h': { minutes: 720, bucketMinutes: 20 },
+} as const;
+export type AdminServiceRange = keyof typeof ADMIN_SERVICE_RANGES;
+
+/** Requests of a span: ok = answered below 400, rejected = answered with 400 or more, failed = no answer (network, time-out) */
+export interface AdminServiceTotals {
+  total: number;
+  ok: number;
+  rejected: number;
+  failed: number;
+  /** Average and longest duration in ms; null without requests */
+  avgMs: number | null;
+  maxMs: number | null;
+}
+
+export interface AdminServiceBucket extends AdminServiceTotals {
+  /** Start of the bucket */
+  at: number;
+}
+
+/** `GET /api/admin/services?range=…`: the time line of every service, oldest bucket first */
+export interface AdminServiceStats {
+  range: AdminServiceRange;
+  bucketMs: number;
+  from: number;
+  to: number;
+  services: { service: AdminService; running: number; totals: AdminServiceTotals; buckets: AdminServiceBucket[] }[];
 }
 
 export interface NoteShare {

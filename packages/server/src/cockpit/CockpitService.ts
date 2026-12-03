@@ -75,6 +75,8 @@ export interface CockpitServiceOptions {
   jiraAllowPrivate: boolean;
   /** Optional custom Jenkins transport (tests) */
   jenkinsTransport?: HttpTransport;
+  /** Wraps the Jenkins transports (request counts of the admin dashboard) */
+  measure?: (transport: HttpTransport) => HttpTransport;
   /** JENKINS_ALLOW_PRIVATE: a Jenkins in the intranet (allows private IPs and http://) */
   jenkinsAllowPrivate?: boolean;
   /** Active plugin data sources (`PluginHost`) */
@@ -199,8 +201,9 @@ export class CockpitService {
     }
     this.jenkinsDefaultUrl = normalized;
     const allow = !!opts.jenkinsAllowPrivate;
-    this.jenkinsPublicTransport = opts.jenkinsTransport ?? httpOrHttpsTransport({ allowPrivate: allow, allowHttp: allow, label: 'Jenkins' });
-    this.jenkinsPrivateTransport = opts.jenkinsTransport ?? httpOrHttpsTransport({ allowPrivate: true, allowHttp: true, label: 'Jenkins' });
+    const measure = opts.measure ?? ((t: HttpTransport) => t);
+    this.jenkinsPublicTransport = measure(opts.jenkinsTransport ?? httpOrHttpsTransport({ allowPrivate: allow, allowHttp: allow, label: 'Jenkins' }));
+    this.jenkinsPrivateTransport = measure(opts.jenkinsTransport ?? httpOrHttpsTransport({ allowPrivate: true, allowHttp: true, label: 'Jenkins' }));
   }
 
   private isDefaultJenkinsUrl(url: string): boolean {

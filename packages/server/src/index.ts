@@ -100,6 +100,13 @@ async function main(): Promise<void> {
     }
   });
 
+  // Open TCP connections for the admin dashboard (keep-alive and live streams hold theirs)
+  let httpConnections = 0;
+  server.on('connection', (socket) => {
+    httpConnections++;
+    socket.once('close', () => httpConnections--);
+  });
+
   // Acquire the port before opening SQLite so a second click attaches to the existing instance without racing the DB
   const { port, alreadyRunning } = await bindServer(server, requestedPort, {
     host,
@@ -157,6 +164,7 @@ async function main(): Promise<void> {
     onRestart: () => restart(),
     dbPath: DB_PATH,
     cockpitSimulator,
+    httpConnections: () => httpConnections,
   });
   handler = app;
 

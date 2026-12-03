@@ -1,3 +1,4 @@
+import { ServiceStats } from '../src/admin/ServiceStats';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
 import express from 'express';
@@ -99,6 +100,7 @@ let server: http.Server;
 let base = '';
 let instances: RemoteInstances;
 let mcpToken = '';
+const stats = new ServiceStats();
 
 let n = 0;
 const uid = () => `remote-${String(++n).padStart(6, '0')}`;
@@ -120,7 +122,7 @@ beforeAll(async () => {
   await Promise.all([gitlab.listen(), github.listen(), other.listen()]);
   instances = new RemoteInstances({ REMOTE_GITLAB_URL: gitlab.base, REMOTE_GITLAB_TOKEN: TOKEN }, settings, cipher);
   instances.put(null, { kind: 'github', url: github.base, token: TOKEN, allowedPaths: ['team/docs', 'open'] });
-  const fetcher = new RemoteFetcher(instances, { timeoutMs: 500, maxText: 2000, maxImage: 3000 });
+  const fetcher = new RemoteFetcher(instances, { timeoutMs: 500, maxText: 2000, maxImage: 3000, stats });
   const app = express();
   app.use(express.json());
   sync = new RemoteSync(new RemoteSnapshotStore(db, cipher), notes, fetcher, 6 * 3_600_000);
@@ -165,6 +167,9 @@ describe('reading remote notes', () => {
     // Unchanged: revalidated with the ETag
     expect(await (await get(id)).json()).toMatchObject({ text: '# Two\n' });
     expect(gitlab.seen.at(-1)!.url).toContain('/raw?');
+    // Every request to the instance is counted for the admin dashboard, none is left running
+    expect(stats.totals('gitlab', 600_000).total).toBe(gitlab.seen.length);
+    expect(stats.running().gitlab).toBe(0);
   });
 
   it('loads GitHub files, the README of a repository and branches with slashes', async () => {
