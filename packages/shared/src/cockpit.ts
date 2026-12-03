@@ -364,6 +364,7 @@ const MR_FIELDS: CockpitFieldDef[] = [
   { key: 'reviewed', label: L('Review gemacht', 'Reviewed'), type: 'bool' },
   { key: 'reviewState', label: L('Review-Stand', 'Review state'), type: 'state' },
   { key: 'approvedBy', label: L('Freigegeben von', 'Approved by'), type: 'labels' },
+  { key: 'myReview', label: L('Mein Review', 'My review'), type: 'state' },
   { key: 'phase', label: L('Phase', 'Phase'), type: 'state' },
   { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
   { key: 'updated', label: L('Aktualisiert', 'Updated'), type: 'date' },
@@ -375,7 +376,7 @@ const MR_FIELDS: CockpitFieldDef[] = [
  * Merge request fields that need one more request per merge request (the reviewers' states): read only when a widget
  * shows, filters, sorts, groups or highlights by one of them
  */
-export const MR_REVIEW_FIELDS = ['reviewed', 'reviewState', 'approvedBy'] as const;
+export const MR_REVIEW_FIELDS = ['reviewed', 'reviewState', 'approvedBy', 'myReview'] as const;
 
 /** Where an open merge request stands (`phase`): a draft, waiting for review, reviewed, ready to merge; or done */
 export type MrPhase = 'draft' | 'review' | 'reviewed' | 'ready' | 'merged' | 'closed';
@@ -396,6 +397,29 @@ export function mrPhase(mr: { state: string | null; draft: boolean; status: stri
   if (mr.status === 'mergeable') return 'ready';
   if (mr.review === 'approved' || mr.review === 'reviewed' || mr.review === 'requested_changes') return 'reviewed';
   return 'review';
+}
+
+/**
+ * What the connected person has to do with an open merge request (start page): review it (they are a reviewer and
+ * have not finished theirs), merge it (their own, reviewed or approved), rework it (their own, changes requested) or
+ * add a reviewer (their own, no draft, nobody asked). Null: nothing to do (a draft, waiting for the reviewers, done).
+ * `role` says from which list the row came: merge requests with a review of theirs, or their own.
+ */
+export type MrTodo = 'review' | 'merge' | 'changes' | 'reviewer';
+export const MR_TODOS: MrTodo[] = ['review', 'merge', 'changes', 'reviewer'];
+
+export function mrTodo(values: Record<string, CockpitValue>, role: 'reviewer' | 'author'): MrTodo | null {
+  if (values.state !== 'opened' || values.draft === true) return null;
+  if (role === 'reviewer') {
+    const mine = values.myReview;
+    return mine === 'approved' || mine === 'reviewed' || mine === 'requested_changes' ? null : 'review';
+  }
+  const reviewers = Array.isArray(values.reviewers) ? values.reviewers : [];
+  if (!reviewers.length) return 'reviewer';
+  if (values.reviewState === 'requested_changes') return 'changes';
+  // Mergeable alone is not enough: without approval rules GitLab says so before anybody looked at it
+  if (values.reviewState === 'approved' || values.reviewState === 'reviewed') return 'merge';
+  return null;
 }
 
 /** Whether a widget uses a field anywhere (shown, filtered, sorted, grouped, highlighted) */

@@ -33,6 +33,7 @@ import { locale, t, useLang } from '../lib/i18n';
 import { useInboxZero } from '../lib/prefs';
 import { openCapture } from '../lib/capture';
 import { WeekStrip } from './WeekStrip';
+import { HomeMergeRequests } from './HomeMergeRequests';
 
 /** Cockpit-styled box for a home page widget */
 function HomeBox({
@@ -245,6 +246,8 @@ export function HomeView() {
   };
 
   const secondary: HomeWidgetEntry[] = [
+    // Merge requests waiting for the person (cockpit with a GitLab connection; the box hides itself without one)
+    ...(features.cockpit.enabled && !vault.standalone ? [{ key: 'mrs', weight: 1.4, node: <HomeMergeRequests key="mrs" /> }] : []),
     {
       key: 'week',
       weight: 1.1,

@@ -112,14 +112,23 @@ const MR_PAGES = 3;
 /** At most this many merge requests get their reviewers' states read (two requests each) */
 const MR_REVIEW_MAX = 60;
 
-/** The furthest state of any reviewer, and who approved */
-async function mrReviews(a: GitlabAccess, projectId: number, iid: number): Promise<{ state: MrReviewState; approvedBy: string[] } | null> {
+/** The furthest state of any reviewer, who approved, and the connected person's own state (null: not a reviewer) */
+async function mrReviews(a: GitlabAccess, projectId: number, iid: number): Promise<{ state: MrReviewState; approvedBy: string[]; mine: MrReviewState | null } | null> {
   const base = `/projects/${projectId}/merge_requests/${iid}`;
   const [reviewers, approvals] = await Promise.all([gitlabGet(a, `${base}/reviewers`, 256 * 1024).catch(() => null), gitlabGet(a, `${base}/approvals`, 256 * 1024).catch(() => null)]);
   if (!Array.isArray(reviewers) && !obj(approvals)) return null;
   const approved = obj(approvals)?.approved_by;
   const approvedBy = names(Array.isArray(approved) ? approved.map((x) => obj(x)?.user) : []);
-  const states = Array.isArray(reviewers) ? reviewers.map((r) => text(obj(r)?.state, 40) ?? '') : [];
+  const list = Array.isArray(reviewers) ? reviewers.map((r) => ({ user: text(obj(obj(r)?.user)?.username, 100), state: text(obj(r)?.state, 40) ?? '' })) : [];
+  const states = list.map((r) => r.state);
+  const own = list.find((r) => r.user === a.connection.username);
+  const mine: MrReviewState | null = approvedBy.includes(a.connection.username)
+    ? 'approved'
+    : !own
+      ? null
+      : own.state === 'approved' || own.state === 'requested_changes' || own.state === 'reviewed'
+        ? own.state
+        : 'unreviewed';
   const state: MrReviewState =
     approvedBy.length || states.includes('approved')
       ? 'approved'
@@ -130,7 +139,7 @@ async function mrReviews(a: GitlabAccess, projectId: number, iid: number): Promi
           : states.length
             ? 'unreviewed'
             : 'none';
-  return { state, approvedBy };
+  return { state, approvedBy, mine };
 }
 
 /**
@@ -238,6 +247,7 @@ export async function gitlabMergeRequests(a: GitlabAccess, p: Params, opts: { re
       r.values.reviewState = review.state;
       r.values.reviewed = review.state === 'approved' || review.state === 'reviewed' || review.state === 'requested_changes';
       r.values.approvedBy = review.approvedBy;
+      r.values.myReview = review.mine;
       r.values.phase = mrPhase({ state: r.values.state as string | null, draft: r.values.draft === true, status: r.values.status as string | null, review: review.state });
     });
   }

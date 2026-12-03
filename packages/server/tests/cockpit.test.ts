@@ -73,7 +73,7 @@ const upstream = http.createServer((req, res) => {
       { id: 10, name: 'evil', version: '1', package_type: 'npm', _links: { web_path: '//evil.example.com/x' } },
     ]);
   }
-  if (/^\/projects\/[12]\/merge_requests\/\d+\/reviewers$/.test(p)) return json(200, p.includes('/12/') ? [{ user: { username: 'ben' }, state: 'reviewed' }] : []);
+  if (/^\/projects\/[12]\/merge_requests\/\d+\/reviewers$/.test(p)) return json(200, p.includes('/12/') ? [{ user: { username: 'ben' }, state: 'reviewed' }] : p === '/projects/2/merge_requests/3/reviewers' ? [{ user: { username: 'anna' }, state: 'unreviewed' }] : []);
   if (/^\/projects\/[12]\/merge_requests\/\d+\/approvals$/.test(p)) return json(200, { approved_by: [] });
   if (p === '/projects') {
     if (q.get('membership') !== 'true') return json(400, {});
@@ -491,7 +491,10 @@ describe('cockpit queries', () => {
     expect('rows' in plain && plain.rows[0].values).not.toHaveProperty('reviewed');
     expect(seen.some((s) => s.includes('/reviewers'))).toBe(false);
     const withReviews = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.mrs', params: { scope: 'authored' } }, fields: ['iid', 'reviewed'] }) })).data;
-    expect('rows' in withReviews && withReviews.rows[0].values).toMatchObject({ reviewed: true, reviewState: 'reviewed', approvedBy: [], phase: 'reviewed' });
+    expect('rows' in withReviews && withReviews.rows[0].values).toMatchObject({ reviewed: true, reviewState: 'reviewed', approvedBy: [], phase: 'reviewed', myReview: null });
+    // The connected person's own review: still to do on a merge request they review
+    const mine = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.mrs', params: { scope: 'review_requested' } }, fields: ['iid', 'myReview'] }) })).data;
+    expect('rows' in mine && mine.rows[0].values).toMatchObject({ iid: '!3', myReview: 'unreviewed', reviewState: 'unreviewed' });
   });
 
   it('reads Jira issues with JQL and passes its errors on', async () => {
