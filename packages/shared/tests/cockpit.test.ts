@@ -459,7 +459,7 @@ describe('merge request phases, timelines, pies and the repository dashboard', (
     expect(d.title).toBe('Repo · api');
     expect(d.vars).toEqual({ repo: 'team/api' });
     const kinds = d.widgets.filter((w): w is CockpitWidget => !isLayoutWidget(w)).map((w) => `${w.source.kind}:${w.view}`);
-    expect(kinds).toEqual(expect.arrayContaining(['gitlab.mrs:pie', 'gitlab.mrs:timeline', 'gitlab.mrs:table', 'gitlab.tags:list', 'gitlab.registry:list', 'gitlab.packages:list', 'gitlab.jobs:heatmap']));
+    expect(kinds).toEqual(expect.arrayContaining(['gitlab.mrs:pie', 'gitlab.mrs:timeline', 'gitlab.mrs:table', 'gitlab.tags:cards', 'gitlab.registry:cards', 'gitlab.packages:cards', 'gitlab.jobs:heatmap', 'gitlab.jobs:matrix']));
     expect(parseDashboardNote(serializeDashboard(d))).toEqual(d);
     const table = d.widgets.find((w): w is CockpitWidget => !isLayoutWidget(w) && w.view === 'table')!;
     expect(table.fields).toContain('reviewed');

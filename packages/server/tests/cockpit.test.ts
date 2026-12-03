@@ -113,7 +113,7 @@ const upstream = http.createServer((req, res) => {
     if (range === '10.101..10.100')
       return json(200, [c(1, 'PAY-1 Fix rounding'), c(2, 'Fix login'), c(3, 'Same title fix'), c(4, "Merge branch 'x' into '10.100'", { parent_ids: [sha(1), sha(2)] }), c(5, 'Picked here', { message: `Picked here\n\n(cherry picked from commit ${sha(7)})\n` })]);
     if (range === '10.100..10.101') return json(200, [c(6, 'Fix login (again)', { message: `Fix login\n\n(cherry picked from commit ${sha(2)})\n` }), c(8, 'Same title fix'), c(7, 'Original of the pick')]);
-    if (range === '10.101..10.101') return json(200, []);
+    if (range === '10.101..10.101' || range === 'main..10.101' || range === '10.101..main') return json(200, []);
     return json(404, { message: '404 Commit Not Found' });
   }
   const jm = /^\/projects\/(\d+)\/jobs$/.exec(p);
@@ -405,7 +405,7 @@ describe('cockpit queries', () => {
         id: `commit:team/api:${'1'.repeat(40)}`,
         url: `${base}/team/api/-/commit/${'1'.repeat(40)}`,
         links: { sha: `${base}/team/api/-/commit/${'1'.repeat(40)}`, title: `${base}/team/api/-/commit/${'1'.repeat(40)}`, project: `${base}/team/api` },
-        values: { sha: '11111111', title: 'PAY-1 Fix rounding', author: 'Ben', project: 'team/api', jira: 'PAY-1', merge: false, created: Date.parse('2026-11-25T10:00:00Z') },
+        values: { sha: '11111111', title: 'PAY-1 Fix rounding', author: 'Ben', project: 'team/api', jira: 'PAY-1', merge: false, created: Date.parse('2026-11-25T10:00:00Z'), from: '10.100', to: '10.101' },
       },
     ]);
     // The range's dots reach GitLab encoded
@@ -418,6 +418,10 @@ describe('cockpit queries', () => {
     expect((await compare({ to: '10..101' })).data).toMatchObject({ problem: 'invalid' });
     expect((await compare({ to: '-x' })).data).toMatchObject({ problem: 'invalid' });
     expect((await compare({ to: 'nope' })).data).toMatchObject({ problem: 'not_found' });
+    // A chain compares each branch with the next; its rows carry the pair
+    const chain = await compare({ from: '', to: '', chain: ['10.100', '10.101, main'] });
+    expect('rows' in chain.data && chain.data.rows.map((r) => [r.id, r.values.from, r.values.to])).toEqual([[`commit:team/api:10.100..10.101:${'1'.repeat(40)}`, '10.100', '10.101']]);
+    expect((await compare({ from: '', to: '', chain: ['10.100', '-bad'] })).data).toMatchObject({ problem: 'invalid' });
   });
 
   it('lists the subgroups of a group or the own groups', async () => {

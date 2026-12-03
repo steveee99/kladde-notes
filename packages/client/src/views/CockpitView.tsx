@@ -4,7 +4,7 @@
  * connections. Dashboards are hidden notes (data/cockpit.ts); widgets and whole dashboards travel as JSON.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { COCKPIT_MAX_COLUMNS, dashboardVariables, defaultDashboard, definedVariables, repoDashboard, isFilterWidget, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, widgetVariables, type CockpitComputedVar, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
+import { buildFromTemplate, COCKPIT_MAX_COLUMNS, DASHBOARD_TEMPLATES, dashboardTemplate, dashboardVariables, defaultDashboard, definedVariables, isFilterWidget, templateProblems, type DashboardTemplate, type DashboardTemplateId, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, widgetVariables, type CockpitComputedVar, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
 import {
   createDashboard,
   deleteDashboard,
@@ -17,7 +17,7 @@ import {
   type DashboardRef,
 } from '../data/cockpit';
 import { useVault, vault } from '../data/vault';
-import { ArrowDown, ArrowUp, ClipboardPaste, CloseFullscreen, Copy, KeyRound, LayoutGrid, Monitor, Pencil, Plus, RefreshCw, Speed, Trash2, Variables } from '../lib/icons';
+import { ArrowDown, ArrowUp, ClipboardPaste, CloseFullscreen, Copy, GitBranch, KeyRound, LayoutGrid, Merge, Monitor, Pencil, Plus, RefreshCw, Speed, Star, Ticket, Trash2, Variables } from '../lib/icons';
 import { copyText } from '../lib/clipboard';
 import { tl, useLang } from '../lib/i18n';
 import { navigate, useSearch } from '../lib/router';
@@ -442,58 +442,114 @@ function RenameSheet({ dashboard, onClose, onSave }: { dashboard: CockpitDashboa
   );
 }
 
+const TEMPLATE_ICONS: Record<'empty' | DashboardTemplateId, typeof Plus> = { empty: Plus, default: Star, repo: GitBranch, review: Merge, jira: Ticket };
+
+/** A new dashboard: empty or from the gallery of templates, whose values (a repository, a Jira project) become its variables */
 function NewDashboardSheet({ onClose, onCreate }: { onClose: () => void; onCreate: (d: CockpitDashboard, group?: string) => void }) {
   const lang = useLang();
+  const { connections } = useConnections();
   const groups = vault.groups.filter((g) => g.role === 'owner' || g.role === 'editor');
   const [title, setTitle] = useState('');
-  const [template, setTemplate] = useState<'empty' | 'default' | 'repo'>('empty');
-  const [repo, setRepo] = useState('');
+  const [template, setTemplate] = useState<'empty' | DashboardTemplateId>('empty');
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [touched, setTouched] = useState(false);
   const [space, setSpace] = useState('');
-  const repoOk = /^[A-Za-z0-9_.][A-Za-z0-9_./-]{0,250}$/.test(repo.trim().replace(/^\/+|\/+$/g, '')) && !repo.includes('..');
+  const t = template === 'empty' ? undefined : dashboardTemplate(template);
+  const problems = t ? templateProblems(t, values) : {};
+  const ok = Object.keys(problems).length === 0;
+  const preview = t && ok ? buildFromTemplate(t.id, values, lang) : null;
+  const missing = (tpl: DashboardTemplate) => (connections ? tpl.providers.filter((p) => (p === 'gitlab' ? !connections.gitlab : p === 'jira' ? !connections.jira : false)) : []);
+  const cards: { id: 'empty' | DashboardTemplateId; title: string; description: string; tpl?: DashboardTemplate }[] = [
+    { id: 'empty', title: tl(lang, 'cockpit.templateEmpty'), description: tl(lang, 'cockpit.templateEmptyHint') },
+    ...DASHBOARD_TEMPLATES.map((tpl) => ({ id: tpl.id, title: tpl.title[lang], description: tpl.description[lang], tpl })),
+  ];
   return (
     <Sheet title={tl(lang, 'cockpit.newDashboard')} onClose={onClose}>
       <form
         className="space-y-3 pb-1"
+        noValidate
         onSubmit={(e) => {
           e.preventDefault();
-          if (template === 'repo' && !repoOk) return;
-          const base = template === 'default' ? defaultDashboard(lang) : template === 'repo' ? repoDashboard(repo, lang) : normalizeDashboard({ title: '', widgets: [] });
+          setTouched(true);
+          if (t && !ok) return;
+          const base = t ? buildFromTemplate(t.id, values, lang) : normalizeDashboard({ title: '', widgets: [] });
+          if (!base) return;
           onCreate({ ...base, title: title.trim() || base.title }, space || undefined);
         }}
       >
+        <fieldset>
+          <legend className="mb-1.5 block text-label-m text-muted">{tl(lang, 'cockpit.template')}</legend>
+          <div className="grid gap-2 sm:grid-cols-2" data-cockpit-gallery>
+            {cards.map((c) => {
+              const Icon = TEMPLATE_ICONS[c.id];
+              const lacks = c.tpl ? missing(c.tpl) : [];
+              const active = template === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => {
+                    setTemplate(c.id);
+                    setTouched(false);
+                  }}
+                  className={`flex min-w-0 items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left ${active ? 'border-acc-line bg-acc-bg' : 'border-line hover:bg-raised'}`}
+                  data-cockpit-template={c.id}
+                >
+                  <Icon size={18} className={`mt-0.5 shrink-0 ${active ? 'text-acc-hi' : 'text-muted'}`} />
+                  <span className="min-w-0">
+                    <span className={`block text-body-m ${active ? 'text-acc-hi' : 'text-strong'}`}>{c.title}</span>
+                    <span className="mt-0.5 block text-caption text-muted">{c.description}</span>
+                    {lacks.length > 0 && <span className="mt-1 block text-caption text-amber">{tl(lang, 'cockpit.templateNeeds', { what: lacks.map((p) => (p === 'gitlab' ? 'GitLab' : 'Jira')).join(', ') })}</span>}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </fieldset>
+        {t &&
+          t.params.map((p) => {
+            const problem = problems[p.var];
+            const show = problem && (touched || (problem === 'invalid' && !!values[p.var]));
+            const id = `cockpit-template-${p.var}`;
+            return (
+              <label key={`${t.id}:${p.var}`} className="block" htmlFor={id}>
+                <span className="mb-1 block text-label-m text-muted">{p.label[lang]}</span>
+                <input
+                  id={id}
+                  className="input"
+                  value={values[p.var] ?? ''}
+                  maxLength={300}
+                  required={p.required}
+                  placeholder={p.placeholder}
+                  aria-invalid={show ? true : undefined}
+                  aria-describedby={`${id}-hint`}
+                  onChange={(e) => setValues((v) => ({ ...v, [p.var]: e.target.value }))}
+                  data-template-param={p.var}
+                  data-cockpit-repo={t.id === 'repo' && p.var === 'repo' ? '' : undefined}
+                />
+                <span id={`${id}-hint`} className={`mt-1 block text-caption ${show ? 'text-red' : 'text-faint'}`}>
+                  {show ? tl(lang, problem === 'required' ? 'cockpit.templateRequired' : 'cockpit.templateInvalid') : p.hint?.[lang]}
+                </span>
+              </label>
+            );
+          })}
         <label className="block">
           <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fieldTitle')}</span>
-          <input className="input" value={title} maxLength={120} autoFocus placeholder={template === 'default' ? defaultDashboard(lang).title : template === 'repo' ? repoDashboard(repo, lang).title : 'Dashboard'} onChange={(e) => setTitle(e.target.value)} />
+          <input className="input" value={title} maxLength={120} placeholder={preview?.title ?? (t ? t.title[lang] : 'Dashboard')} onChange={(e) => setTitle(e.target.value)} />
         </label>
-        <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.template')}>
-          <button type="button" aria-pressed={template === 'empty'} onClick={() => setTemplate('empty')}>
-            {tl(lang, 'cockpit.templateEmpty')}
-          </button>
-          <button type="button" aria-pressed={template === 'default'} onClick={() => setTemplate('default')}>
-            {tl(lang, 'cockpit.templateDefault')}
-          </button>
-          <button type="button" aria-pressed={template === 'repo'} onClick={() => setTemplate('repo')} data-cockpit-template="repo">
-            {tl(lang, 'cockpit.templateRepo')}
-          </button>
-        </div>
-        {template === 'repo' && (
-          <label className="block">
-            <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.repoPath')}</span>
-            <input className="input" value={repo} maxLength={250} required placeholder="gruppe/repo" onChange={(e) => setRepo(e.target.value)} data-cockpit-repo />
-            <span className="mt-1 block text-caption text-faint">{tl(lang, 'cockpit.repoHint')}</span>
-          </label>
-        )}
         {groups.length > 0 && (
           <label className="block">
             <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.space')}</span>
             <Dropdown aria-label={tl(lang, 'cockpit.space')} value={space} onChange={setSpace} options={[{ value: '', label: tl(lang, 'cockpit.ownSpace') }, ...groups.map((g) => ({ value: g.id, label: g.name }))]} />
           </label>
         )}
-        <div className="flex justify-end gap-2">
+        <div className="flex items-center justify-end gap-2">
+          {preview && <span className="mr-auto text-caption text-muted">{tl(lang, 'cockpit.templateWidgets', { n: preview.widgets.filter((x) => !isLayoutWidget(x)).length })}</span>}
           <button type="button" className="btn-text" onClick={onClose}>
             {tl(lang, 'common.cancel')}
           </button>
-          <button type="submit" className="btn-primary" disabled={template === 'repo' && !repoOk}>
+          <button type="submit" className="btn-primary" disabled={!!t && !ok && touched}>
             {tl(lang, 'cockpit.create')}
           </button>
         </div>

@@ -94,6 +94,15 @@ const VIEW_KEYS: Record<CockpitWidget['view'], I18nKey> = {
   pie: 'cockpit.view.pie',
   relations: 'cockpit.view.relations',
   releases: 'cockpit.view.releases',
+  trend: 'cockpit.view.trend',
+  aging: 'cockpit.view.aging',
+  bars: 'cockpit.view.bars',
+  progress: 'cockpit.view.progress',
+  matrix: 'cockpit.view.matrix',
+  line: 'cockpit.view.line',
+  cards: 'cockpit.view.cards',
+  calendar: 'cockpit.view.calendar',
+  chain: 'cockpit.view.chain',
 };
 const TONE_KEYS: Record<CockpitTone, I18nKey> = {
   amber: 'cockpit.tone.amber',
@@ -510,10 +519,31 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
         groupBy: w.groupBy || (w.source.kind === 'gitlab.mrs' ? 'phase' : def.fields.find((f) => f.type === 'state')?.key ?? def.titleField),
         limit: COCKPIT_LIMIT.max,
       });
+    } else if (v === 'trend' || v === 'aging' || v === 'calendar') {
+      const dates = def.fields.filter((f) => f.type === 'date');
+      const prefer = v === 'calendar' ? ['due'] : v === 'aging' ? ['created'] : w.source.params.state === 'merged' ? ['merged', 'resolved'] : ['resolved', 'finished', 'created'];
+      const current = dates.find((f) => f.key === w.groupBy)?.key;
+      patch({
+        view: v,
+        groupBy: current ?? dates.find((f) => prefer.includes(f.key))?.key ?? dates[0]?.key,
+        ...(v === 'trend' ? { bucket: w.bucket ?? 'week', buckets: w.buckets ?? 8 } : v === 'calendar' ? { buckets: w.buckets ?? 14 } : {}),
+        limit: COCKPIT_LIMIT.max,
+      });
+    } else if (v === 'bars' || v === 'progress' || v === 'matrix') {
+      const has = (k: string) => def.fields.some((f) => f.key === k);
+      const group =
+        v === 'progress' ? (has('fixVersions') ? 'fixVersions' : def.fields.find((f) => f.type === 'state')?.key) : v === 'matrix' ? (['name', 'project', 'job'].find(has) ?? def.titleField) : ['reviewers', 'assignee', 'author', 'project'].find(has);
+      const split = v === 'progress' ? (has('category') ? 'category' : def.fields.find((f) => f.type === 'state')?.key) : v === 'matrix' ? (['ref', 'branch'].find(has) ?? undefined) : undefined;
+      patch({ view: v, groupBy: w.groupBy || group || def.titleField, ...(split && !w.splitBy ? { splitBy: split } : {}), limit: COCKPIT_LIMIT.max });
+    } else if (v === 'line') {
+      const value = def.fields.find((f) => f.key === 'duration')?.key ?? def.fields.find((f) => f.type === 'duration' || f.type === 'number')?.key;
+      const dates = def.fields.filter((f) => f.type === 'date');
+      patch({ view: v, valueField: w.valueField ?? value, groupBy: dates.find((f) => f.key === w.groupBy || f.key === 'finished')?.key ?? dates[0]?.key, limit: Math.max(w.limit, 100) });
     } else {
       patch({ view: v });
     }
   };
+  const numberOptions = useMemo(() => (def ? def.fields.filter((f) => f.type === 'number' || f.type === 'duration').map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
   const dateOptions = useMemo(() => (def ? def.fields.filter((f) => f.type === 'date').map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
   const fieldOptions = useMemo(() => (def ? def.fields.map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
 
@@ -822,7 +852,51 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                       <Dropdown aria-label={tl(lang, 'cockpit.slicesBy')} value={w.groupBy ?? ''} options={fieldOptions} onChange={(groupBy) => patch({ groupBy })} />
                     </label>
                   )}
-                  {w.view === 'timeline' && (
+                  {(w.view === 'aging' || w.view === 'calendar' || w.view === 'line') && (
+                    <div className="grid gap-2.5 sm:grid-cols-2" data-cockpit-chart-options>
+                      {w.view === 'line' && (
+                        <label className="block min-w-0">
+                          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.valueField')}</span>
+                          <Dropdown aria-label={tl(lang, 'cockpit.valueField')} value={w.valueField ?? ''} options={numberOptions} onChange={(valueField) => patch({ valueField })} />
+                        </label>
+                      )}
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.dateField')}</span>
+                        <Dropdown aria-label={tl(lang, 'cockpit.dateField')} value={w.groupBy ?? ''} options={dateOptions} onChange={(groupBy) => patch({ groupBy })} />
+                      </label>
+                      {w.view === 'calendar' && (
+                        <label className="block min-w-0">
+                          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.calendarDays')}</span>
+                          <input className="input" type="number" min={7} max={42} value={w.buckets ?? 14} onChange={(e) => patch({ buckets: Math.max(7, Math.min(42, Number(e.target.value) || 14)) })} />
+                        </label>
+                      )}
+                    </div>
+                  )}
+                  {(w.view === 'bars' || w.view === 'progress' || w.view === 'matrix' || w.view === 'cards') && (
+                    <div className="grid gap-2.5 sm:grid-cols-2" data-cockpit-chart-options>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, w.view === 'matrix' ? 'cockpit.rowsBy' : 'cockpit.groupBy')}</span>
+                        <Dropdown
+                          aria-label={tl(lang, w.view === 'matrix' ? 'cockpit.rowsBy' : 'cockpit.groupBy')}
+                          value={w.groupBy ?? ''}
+                          options={w.view === 'cards' ? [{ value: '', label: tl(lang, 'cockpit.noGrouping') }, ...fieldOptions] : fieldOptions}
+                          onChange={(groupBy) => patch({ groupBy: groupBy || undefined })}
+                        />
+                      </label>
+                      {w.view !== 'cards' && (
+                        <label className="block min-w-0">
+                          <span className="mb-1 block text-label-m text-muted">{tl(lang, w.view === 'matrix' ? 'cockpit.columnsBy' : 'cockpit.splitBy')}</span>
+                          <Dropdown
+                            aria-label={tl(lang, w.view === 'matrix' ? 'cockpit.columnsBy' : 'cockpit.splitBy')}
+                            value={w.splitBy ?? ''}
+                            options={w.view === 'matrix' ? fieldOptions : [{ value: '', label: tl(lang, 'cockpit.noSplit') }, ...fieldOptions]}
+                            onChange={(splitBy) => patch({ splitBy: splitBy || undefined })}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  )}
+                  {(w.view === 'timeline' || w.view === 'trend') && (
                     <div className="grid gap-2.5 sm:grid-cols-3" data-cockpit-timeline-options>
                       <label className="block min-w-0">
                         <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.countBy')}</span>
