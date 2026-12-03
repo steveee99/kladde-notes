@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { DatabaseSync } from 'node:sqlite';
-import type { ConfluenceKind, ConfluenceNoteStatus } from '@kladde/shared';
+import type { ConfluenceInitial, ConfluenceKind, ConfluenceNoteStatus, ConfluenceSyncMode } from '@kladde/shared';
 import { DataCipher } from '../crypto.js';
 
 /** The saved connection, token included (server side only) */
@@ -31,6 +31,14 @@ export interface ConfluenceSyncRecord {
   folderPages: Record<string, string>;
   /** Folder sync: notes the user stopped syncing */
   excluded: string[];
+  /** Changes in Confluence come back (and new pages below a synced folder become notes) */
+  twoWay: boolean;
+  /** `page`: parentId is the note's or the folder's own (existing) page */
+  mode: ConfluenceSyncMode;
+  /** Whose text wins when a note meets an existing page the first time */
+  initial: ConfluenceInitial;
+  /** Last look for changes in Confluence (two-way) */
+  pulledAt: number;
 }
 
 export interface ConfluencePageRecord {
@@ -50,6 +58,12 @@ export interface ConfluencePageRecord {
   /** Attachment id → file name on the page, with the size that was uploaded */
   attachments: Record<string, { filename: string; size: number }>;
   labels: string[];
+  /** Two-way: the page as Markdown after the last exchange (the common base of a three-way merge) */
+  base?: string;
+  /** The note's title at the last exchange: while it stays, the page keeps its own title (set in Confluence) */
+  noteTitle?: string;
+  /** The note met a page that existed already: whose text wins on the first exchange */
+  adopt?: ConfluenceInitial;
 }
 
 type SyncData = Omit<ConfluenceSyncRecord, 'id' | 'userId' | 'kind' | 'noteId' | 'createdAt'>;
@@ -117,6 +131,10 @@ export class ConfluenceStore {
         trashOnDelete: !!data.trashOnDelete,
         folderPages: data.folderPages ?? {},
         excluded: data.excluded ?? [],
+        twoWay: !!data.twoWay,
+        mode: data.mode === 'page' ? 'page' : 'child',
+        initial: data.initial === 'kladde' ? 'kladde' : 'confluence',
+        pulledAt: data.pulledAt ?? 0,
       };
     } catch {
       return null;
@@ -133,9 +151,9 @@ export class ConfluenceStore {
     return row ? this.toSync(row) : null;
   }
 
-  createSync(userId: string, input: Omit<ConfluenceSyncRecord, 'id' | 'userId' | 'createdAt' | 'folderPages' | 'excluded'>, now = Date.now()): ConfluenceSyncRecord {
+  createSync(userId: string, input: Omit<ConfluenceSyncRecord, 'id' | 'userId' | 'createdAt' | 'folderPages' | 'excluded' | 'pulledAt'> & { folderPages?: Record<string, string> }, now = Date.now()): ConfluenceSyncRecord {
     const id = crypto.randomBytes(12).toString('base64url');
-    const record: ConfluenceSyncRecord = { ...input, id, userId, createdAt: now, folderPages: {}, excluded: [] };
+    const record: ConfluenceSyncRecord = { ...input, id, userId, createdAt: now, folderPages: input.folderPages ?? {}, excluded: [], pulledAt: 0 };
     this.db
       .prepare('INSERT INTO confluence_syncs (id, user_id, kind, note_id, data, created_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(id, userId, record.kind, record.noteId, this.cipher.encryptJson(this.syncData(record), `confluence-sync:${id}`), now);
@@ -155,6 +173,10 @@ export class ConfluenceStore {
       trashOnDelete: r.trashOnDelete,
       folderPages: r.folderPages,
       excluded: r.excluded,
+      twoWay: r.twoWay,
+      mode: r.mode,
+      initial: r.initial,
+      pulledAt: r.pulledAt,
     };
   }
 
@@ -172,6 +194,12 @@ export class ConfluenceStore {
     } catch {
       return null;
     }
+  }
+
+  /** The note a page belongs to (one page is never synced twice) */
+  pageById(userId: string, pageId: string): ConfluencePageRecord | null {
+    const row = this.db.prepare('SELECT * FROM confluence_pages WHERE user_id = ? AND page_id = ?').get(userId, pageId) as Parameters<ConfluenceStore['toPage']>[0] | undefined;
+    return row ? this.toPage(row) : null;
   }
 
   page(noteId: string): ConfluencePageRecord | null {

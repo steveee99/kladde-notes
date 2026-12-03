@@ -6,7 +6,7 @@ import os from 'os';
 import path from 'path';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
-import type { ConfluenceLinkTarget, ConfluenceNoteState, ConfluenceOverview } from '@kladde/shared';
+import type { ConfluenceLinkTarget, ConfluenceNoteState, ConfluenceOverview, ConfluencePreview } from '@kladde/shared';
 import { DataCipher } from '../src/crypto';
 import { openDatabase } from '../src/db';
 import { FileStore } from '../src/FileStore';
@@ -48,7 +48,17 @@ class FakeConfluence {
     const json = (status: number, body: unknown): HttpResponse => ({ status, body: Buffer.from(JSON.stringify(body)) });
     if (req.headers.Authorization !== `Basic ${Buffer.from(`anna@example.org:${this.token}`).toString('base64')}`) return json(401, { message: 'Unauthorized' });
     const input = req.body && req.headers['Content-Type'] === 'application/json' ? JSON.parse(req.body.toString('utf8')) : null;
-    const raw = (p: FakePage) => ({ id: p.id, title: p.title, status: p.status, version: { number: p.version }, space: { key: p.space }, ancestors: p.parent ? [{ id: p.parent }] : [] });
+    const withBody = (req.url.searchParams.get('expand') ?? '').includes('body.storage');
+    const raw = (p: FakePage) => ({
+      id: p.id,
+      title: p.title,
+      status: p.status,
+      version: { number: p.version },
+      space: { key: p.space },
+      ancestors: p.parent ? [{ id: p.parent }] : [],
+      ...(withBody ? { body: { storage: { value: p.body } } } : {}),
+    });
+    const below = (id: string): FakePage[] => [...this.pages.values()].filter((p) => p.status === 'current' && p.parent === id).flatMap((p) => [p, ...below(p.id)]);
     const clash = (space: string, title: string, self?: string) => [...this.pages.values()].some((p) => p.status === 'current' && p.space === space && p.title === title && p.id !== self);
 
     if (path === '/user/current') return json(200, { displayName: 'Anna Atlassian', type: 'known' });
@@ -72,7 +82,12 @@ class FakeConfluence {
       const space = req.url.searchParams.get('spaceKey');
       return json(200, { results: [...this.pages.values()].filter((p) => p.status === 'current' && p.title === title && p.space === space).map(raw) });
     }
-    if (path === '/content/search') return json(200, { results: [...this.pages.values()].filter((p) => p.status === 'current').map(raw) });
+    if (path === '/content/search') {
+      const ancestor = /ancestor=(\d+)/.exec(req.url.searchParams.get('cql') ?? '')?.[1];
+      return json(200, { results: (ancestor ? below(ancestor) : [...this.pages.values()].filter((p) => p.status === 'current')).map(raw) });
+    }
+    const cm = /^\/content\/(\d+)\/child\/page$/.exec(path);
+    if (cm) return json(200, { results: [...this.pages.values()].filter((p) => p.status === 'current' && p.parent === cm[1]).map(raw) });
     let m = /^\/content\/(\d+)$/.exec(path);
     if (m) {
       const page = this.pages.get(m[1]);
@@ -364,5 +379,139 @@ describe('Note and folder sync', () => {
     expect(fake.pages.size).toBe(before);
     expect(db.prepare('SELECT COUNT(*) AS n FROM confluence_pages WHERE user_id = ?').get(anna.id)).toEqual({ n: 0 });
     expect(audit.recent(5, 'confluence_disconnected')[0]).toMatchObject({ userId: anna.id });
+  });
+});
+
+describe('Two-way sync with existing pages', () => {
+  let clock = Date.now();
+  const later = () => (clock += 10 * 60_000);
+  const content = (id: string) => notes.fetchNotes(anna.id, [id])[0];
+  const edit = (page: FakePage, body: string, title = page.title) => Object.assign(page, { body, title, version: page.version + 1 });
+  const newPage = (id: string, title: string, parent: string | null, body: string) => {
+    const page: FakePage = { id, title, space: 'TEAM', version: 3, parent, body, status: 'current', labels: [], attachments: {} };
+    fake.pages.set(id, page);
+    return page;
+  };
+
+  beforeAll(async () => {
+    await call('PUT', '/connection', { url: 'https://firma.atlassian.net', kind: 'cloud', email: 'anna@example.org', token: fake.token });
+  });
+
+  it('links a note to an existing page, takes its text first and then merges edits from both sides', async () => {
+    const page = newPage('7001', 'Team-Regeln', null, '<p>Regel eins</p><p>Hallo <ac:link><ri:user ri:account-id="u1" /></ac:link></p><p>Regel drei</p>');
+    put(anna.id, 'note-regeln-0001', 'Team/Regeln.md', '---\ntags: [team]\n---\n# Regeln\n\nalter Entwurf\n');
+    const res = await call<ConfluenceOverview>('POST', '/syncs', { kind: 'note', noteId: 'note-regeln-0001', spaceKey: 'TEAM', parentId: '7001', parentTitle: 'Team-Regeln', mode: 'page', twoWay: true, initial: 'confluence' });
+    expect(res.status).toBe(200);
+    expect(res.data.syncs.find((s) => s.noteId === 'note-regeln-0001')).toMatchObject({ twoWay: true, mode: 'page' });
+    await sync.idle();
+    let note = content('note-regeln-0001');
+    // Frontmatter and the title heading stay, the mention is kept as storage
+    expect(note.content).toMatch(/^---\ntags: \[team\]\n---\n# Regeln\n\nRegel eins\n\n```confluence\n<p>Hallo <ac:link><ri:user ri:account-id="u1" \/><\/ac:link><\/p>\n```\n\nRegel drei\n$/);
+    expect(page.version).toBe(3);
+
+    // Kladde edits the first rule, Confluence the third: both arrive on both sides
+    versions.set('note-regeln-0001', note.version);
+    put(anna.id, 'note-regeln-0001', 'Team/Regeln.md', note.content.replace('Regel eins', 'Regel eins (Kladde)'));
+    edit(page, page.body.replace('Regel drei', 'Regel drei (Wiki)'));
+    await sync.tick(later());
+    await sync.idle();
+    note = content('note-regeln-0001');
+    expect(note.content).toContain('Regel eins (Kladde)');
+    expect(note.content).toContain('Regel drei (Wiki)');
+    expect(page.body).toContain('Regel eins (Kladde)');
+    expect(page.body).toContain('<ri:user ri:account-id="u1" />');
+    // The page keeps its own title and place
+    expect(page.title).toBe('Team-Regeln');
+    expect(page.parent).toBeNull();
+
+    // Only Confluence changes: the note follows without a push back
+    const v = page.version;
+    edit(page, page.body.replace('Regel eins (Kladde)', 'Regel 1'));
+    await sync.tick(later());
+    await sync.idle();
+    expect(content('note-regeln-0001').content).toContain('Regel 1');
+    expect(page.version).toBe(v + 1);
+
+    // Both change the same words: a conflict, solved by taking the page
+    note = content('note-regeln-0001');
+    versions.set('note-regeln-0001', note.version);
+    put(anna.id, 'note-regeln-0001', 'Team/Regeln.md', note.content.replace('Regel 1', 'Regel A'));
+    edit(page, page.body.replace('Regel 1', 'Regel B'));
+    await sync.tick(later());
+    await sync.idle();
+    expect((await call<{ state: ConfluenceNoteState }>('GET', '/notes/note-regeln-0001')).data.state.status).toBe('conflict');
+    const taken = await call<{ state: ConfluenceNoteState }>('POST', '/notes/note-regeln-0001/run', { take: 'confluence' });
+    expect(taken.data.state.status).toBe('ok');
+    expect(content('note-regeln-0001').content).toContain('Regel B');
+    expect(content('note-regeln-0001').content).not.toContain('Regel A');
+  });
+
+  it('shows the pages of an existing folder page before the sync and then takes them over without losing any', async () => {
+    const root = newPage('7100', 'Wissen', null, '<p>Startseite des Bereichs</p>');
+    newPage('7101', 'Glossar', '7100', '<p>Begriffe aus dem Wiki</p>');
+    newPage('7102', 'Prozesse', '7100', '<p>Wie wir arbeiten</p>');
+    newPage('7103', 'Onboarding', '7102', '<ul><li>Laptop</li><li>Zugänge</li></ul>');
+    newPage('7104', 'Aus: Archiv', '7100', '<p>Alt</p>');
+    newPage('7105', 'Technik', '7100', '<p>Technikordner</p>');
+    put(anna.id, 'note-glossar-001', 'Wissen/Glossar.md', '# Glossar\n\nBegriffe aus Kladde');
+    put(anna.id, 'note-aus-archiv1', 'Wissen/Aus- Archiv.md', '# Etwas anderes');
+    put(anna.id, 'note-server-0001', 'Wissen/Technik/Server.md', '# Server');
+    put(anna.id, 'note-neu-000001', 'Wissen/Neu.md', '# Neu\n\nNur in Kladde');
+
+    const input = { kind: 'folder', folder: 'Wissen', spaceKey: 'TEAM', parentId: '7100', parentTitle: 'Wissen', mode: 'page', twoWay: true, initial: 'confluence' };
+    const preview = (await call<ConfluencePreview>('POST', '/preview', input)).data;
+    expect(preview.root).toMatchObject({ id: '7100', title: 'Wissen' });
+    expect(preview.pages.map((p) => [p.title, p.depth, p.action, p.note])).toEqual([
+      ['Aus: Archiv', 0, 'import', 'Wissen/Aus- Archiv 2.md'],
+      ['Glossar', 0, 'link', 'Wissen/Glossar.md'],
+      ['Prozesse', 0, 'import', 'Wissen/Prozesse.md'],
+      ['Onboarding', 1, 'import', 'Wissen/Prozesse/Onboarding.md'],
+      ['Technik', 0, 'link', 'Wissen/Technik/'],
+    ]);
+    expect(preview.newPages).toBe(3);
+    // One-way: the pages without a note stay as they are
+    const oneWay = (await call<ConfluencePreview>('POST', '/preview', { ...input, twoWay: false })).data;
+    expect(oneWay.pages.filter((p) => p.action === 'keep').map((p) => p.title)).toEqual(['Aus: Archiv', 'Prozesse', 'Onboarding']);
+
+    expect((await call('POST', '/syncs', input)).status).toBe(200);
+    await sync.idle();
+    const paths = notes.ownedNotes(anna.id).filter((n) => n.path.startsWith('Wissen/')).map((n) => n.path).sort();
+    expect(paths).toEqual(['Wissen/Aus- Archiv 2.md', 'Wissen/Aus- Archiv.md', 'Wissen/Glossar.md', 'Wissen/Neu.md', 'Wissen/Prozesse.md', 'Wissen/Prozesse/Onboarding.md', 'Wissen/Technik/Server.md']);
+    const byPath = (p: string) => notes.ownedNotes(anna.id).find((n) => n.path === p)!;
+    // The page's text won for the note that met it
+    expect(byPath('Wissen/Glossar.md').content).toBe('# Glossar\n\nBegriffe aus dem Wiki\n');
+    expect(byPath('Wissen/Aus- Archiv 2.md').content).toBe('Alt\n');
+    expect(byPath('Wissen/Prozesse/Onboarding.md').content).toBe('- Laptop\n- Zugänge\n');
+    // The existing pages stay where they are and keep their text; no twins
+    expect(fake.pages.get('7101')!.body).toContain('Begriffe aus dem Wiki');
+    expect(fake.pages.get('7105')!.body).toBe('<p>Technikordner</p>');
+    expect(root.body).toBe('<p>Startseite des Bereichs</p>');
+    expect(fake.byTitle('Server')?.parent).toBe('7105');
+    expect(fake.byTitle('Neu')?.parent).toBe('7100');
+    expect(fake.byTitle('Aus- Archiv')?.parent).toBe('7100');
+    // Pages whose title a file name cannot hold, and twins, keep their title
+    expect(fake.pages.get('7104')!.title).toBe('Aus: Archiv');
+    expect([...fake.pages.values()].filter((p) => p.status === 'current' && p.title.startsWith('Glossar'))).toHaveLength(1);
+
+    // A page added later in Confluence arrives with the next look
+    newPage('7106', 'FAQ Team', '7102', '<p>Fragen</p>');
+    await sync.tick(later());
+    await sync.idle();
+    expect(byPath('Wissen/Prozesse/FAQ Team.md').content).toBe('Fragen\n');
+  });
+
+  it('a new note meets a page of its title below the folder instead of creating a twin', async () => {
+    newPage('7200', 'Rezepte', null, '<p>Sammlung</p>');
+    newPage('7201', 'Kuchen', '7200', '<p>Aus dem Wiki</p>');
+    const res = await call<ConfluenceOverview>('POST', '/syncs', { kind: 'folder', folder: 'Rezepte', spaceKey: 'TEAM', parentId: null, twoWay: false, initial: 'kladde' });
+    expect(res.status).toBe(200);
+    await sync.idle();
+    // The folder page of that name at the top of the space was taken over
+    expect(res.data.syncs.length).toBeGreaterThan(0);
+    put(anna.id, 'note-kuchen-0001', 'Rezepte/Kuchen.md', '# Kuchen\n\nAus Kladde');
+    await sync.idle();
+    expect(fake.pages.get('7201')!.body).toContain('Aus Kladde');
+    expect([...fake.pages.values()].filter((p) => p.status === 'current' && p.title.startsWith('Kuchen'))).toHaveLength(1);
+    expect(fake.pages.get('7200')!.body).toBe('<p>Sammlung</p>');
   });
 });

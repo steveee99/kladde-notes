@@ -163,6 +163,67 @@ const INITIAL_MRS: SimMr[] = [
   { iid: 10, projectId: 2, project: 'team/web', title: 'Abhängigkeiten aktualisieren', author: 'cara', assignees: [], reviewers: ['ben'], state: 'opened', status: 'mergeable', draft: false, conflicts: false, labels: ['deps'], branch: 'renovate/deps', target: 'main', comments: 0, createdAgoHours: 20, updatedAgoHours: 9 },
 ];
 
+/** Merged merge requests over the last weeks (timelines: merges per day) */
+const HISTORY_MRS: SimMr[] = Array.from({ length: 36 }, (_, i): SimMr => {
+  const project = i % 3 === 0 ? 'team/web' : 'team/api';
+  const ago = 6 + ((i * 37) % 29) * 24 + (i % 5) * 3;
+  return {
+    iid: 200 + i,
+    projectId: project === 'team/web' ? 2 : 1,
+    project,
+    title: `${i % 4 === 0 ? 'fix' : 'feat'}: Änderung ${200 + i}`,
+    author: ['anna', 'ben', 'cara'][i % 3],
+    assignees: [],
+    reviewers: [['ben', 'cara', 'anna'][i % 3]],
+    state: 'merged',
+    status: 'merged',
+    draft: false,
+    conflicts: false,
+    labels: [],
+    branch: `feature/change-${200 + i}`,
+    target: 'main',
+    comments: i % 4,
+    createdAgoHours: ago + 30,
+    updatedAgoHours: ago,
+  };
+});
+
+/** Reviewer states per merge request (`project!iid` → reviewer → state) */
+const REVIEW_STATES: Record<string, Record<string, string>> = {
+  'team/api!12': { ben: 'requested_changes' },
+  'team/api!14': { cara: 'approved' },
+  'team/web!3': { anna: 'reviewed' },
+  'team/web!9': { anna: 'approved' },
+  'team/web!10': { ben: 'unreviewed' },
+};
+
+const TAGS: Record<string, { name: string; message: string; commit: string; author: string; agoHours: number; release: boolean }[]> = {
+  'team/api': [
+    { name: 'v10.101.0', message: 'Release 10.101', commit: 'chore: release v10.101', author: 'Ben Weber', agoHours: 3, release: true },
+    { name: 'v10.100.2', message: 'Hotfix Rundung', commit: 'fix(PAY-412): Rundung korrigiert', author: 'Anna Berg', agoHours: 50, release: true },
+    { name: 'v10.100.1', message: '', commit: 'fix: Timeout', author: 'Cara Lind', agoHours: 200, release: false },
+    { name: 'v10.100.0', message: 'Release 10.100', commit: 'chore: release v10.100', author: 'Ben Weber', agoHours: 400, release: true },
+  ],
+  'team/web': [{ name: 'v4.2.0', message: 'Release 4.2', commit: 'chore: release 4.2', author: 'Ben Weber', agoHours: 30, release: true }],
+};
+
+const IMAGES: Record<string, { id: number; name: string; tags: { name: string; agoHours: number; mb: number }[] }[]> = {
+  'team/api': [
+    { id: 31, name: '', tags: [{ name: 'latest', agoHours: 3, mb: 142.3 }, { name: 'v10.101.0', agoHours: 3, mb: 142.3 }, { name: 'v10.100.2', agoHours: 50, mb: 139.8 }] },
+    { id: 32, name: 'migrations', tags: [{ name: 'latest', agoHours: 26, mb: 38.1 }] },
+  ],
+  'team/web': [{ id: 41, name: '', tags: [{ name: 'latest', agoHours: 30, mb: 61.7 }, { name: 'v4.2.0', agoHours: 30, mb: 61.7 }] }],
+};
+
+const PACKAGES: Record<string, { id: number; name: string; version: string; type: string; agoHours: number }[]> = {
+  'team/api': [
+    { id: 501, name: '@team/api-client', version: '10.101.0', type: 'npm', agoHours: 3 },
+    { id: 502, name: 'api-chart', version: '10.101.0', type: 'helm', agoHours: 3 },
+    { id: 503, name: '@team/api-client', version: '10.100.2', type: 'npm', agoHours: 50 },
+  ],
+  'team/web': [{ id: 601, name: '@team/ui-kit', version: '4.2.0', type: 'npm', agoHours: 30 }],
+};
+
 const ISSUES: SimIssue[] = [
   { key: 'PAY-412', summary: 'Rechnungsnummern pro Mandant konfigurierbar machen', status: 'In Review', category: 'indeterminate', type: 'Story', priority: 'High', assignee: 'Anna Berg', reporter: 'Ben Weber', project: 'PAY', parent: 'PAY-400', labels: ['billing', 'release-10.101'], dueOffsetDays: 4, description: 'Jeder Mandant soll sein eigenes Format für Rechnungsnummern festlegen können.\n\n- Präfix und Zähler pro Mandant\n- Jahreswechsel setzt den Zähler zurück\n- Rechnungsnummer im PDF-Kopf\n\nDer Backport nach 10.101 ist für Mandant Nord nötig.', versions: [{ name: '10.101', released: false }, { name: '10.102', released: false }], createdAgoHours: 140, updatedAgoHours: 6 },
   { key: 'PAY-418', summary: 'SEPA-Lastschrift IBAN-Prüfung erweitern', status: 'In Arbeit', category: 'indeterminate', type: 'Task', priority: 'Medium', assignee: 'Anna Berg', reporter: 'Cara Lind', project: 'PAY', parent: 'PAY-400', labels: ['billing'], dueOffsetDays: 7, versions: [{ name: '10.102', released: false }], createdAgoHours: 72, updatedAgoHours: 4 },
@@ -311,7 +372,7 @@ function sendJson(res: ServerResponse, status: number, data: unknown): void {
  * widget links, Compare/Create-MR actions, and Process branch/MR steps work end-to-end locally.
  */
 export async function startCockpitSimulator(opts: { port?: number } = {}): Promise<CockpitSimulator> {
-  const mrs: SimMr[] = INITIAL_MRS.map((m) => ({ ...m, assignees: [...m.assignees], reviewers: [...m.reviewers], labels: [...m.labels] }));
+  const mrs: SimMr[] = [...INITIAL_MRS, ...HISTORY_MRS].map((m) => ({ ...m, assignees: [...m.assignees], reviewers: [...m.reviewers], labels: [...m.labels] }));
   const branches: SimBranch[] = INITIAL_BRANCHES.map((b) => ({ ...b }));
   let nextMrIid = 100;
 
@@ -503,6 +564,8 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
       const wip = q.get('wip');
       const labels = (q.get('labels') ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
       const search = (q.get('search') ?? '').toLowerCase();
+      const updatedAfter = Date.parse(q.get('updated_after') ?? '');
+      if (Number(q.get('page') ?? '1') > 1) return sendJson(res, 200, []);
       const byId = Object.values(USERS).find((u) => String(u.id) === (authorId || reviewerId || assigneeId));
       const rows = mrs.filter((m) => {
         if (proj && m.project !== proj.path) return false;
@@ -515,6 +578,7 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
         if (wip === 'no' && m.draft) return false;
         if (labels.length && !labels.every((l) => m.labels.some((x) => x.toLowerCase() === l))) return false;
         if (search && !m.title.toLowerCase().includes(search) && !m.branch.toLowerCase().includes(search)) return false;
+        if (Number.isFinite(updatedAfter) && now - m.updatedAgoHours * HOUR < updatedAfter) return false;
         return true;
       });
       return sendJson(res, 200, rows.map((m) => formatMr(m, glBase, now)));
@@ -524,6 +588,103 @@ export async function startCockpitSimulator(opts: { port?: number } = {}): Promi
       const proj = findProject(singleMr[1]);
       const found = proj && mrs.find((m) => m.project === proj.path && m.iid === Number(singleMr[2]));
       return found ? sendJson(res, 200, formatMr(found, glBase, now)) : sendJson(res, 404, { message: '404 Not Found' });
+    }
+    const reviewMatch = /^\/projects\/([^/]+)\/merge_requests\/(\d+)\/(reviewers|approvals)$/.exec(subPath);
+    if (reviewMatch) {
+      const proj = findProject(reviewMatch[1]);
+      const found = proj && mrs.find((m) => m.project === proj.path && m.iid === Number(reviewMatch[2]));
+      if (!found) return sendJson(res, 404, { message: '404 Not Found' });
+      const states = REVIEW_STATES[`${found.project}!${found.iid}`] ?? {};
+      if (reviewMatch[3] === 'approvals') {
+        return sendJson(res, 200, { approved_by: Object.entries(states).filter(([, st]) => st === 'approved').map(([u]) => ({ user: { username: u } })) });
+      }
+      return sendJson(res, 200, found.reviewers.map((u) => ({ user: { username: u }, state: states[u] ?? 'unreviewed' })));
+    }
+    const tagsMatch = /^\/projects\/([^/]+)\/repository\/tags$/.exec(subPath);
+    if (tagsMatch) {
+      const proj = findProject(tagsMatch[1]);
+      if (!proj) return sendJson(res, 404, { message: '404 Project Not Found' });
+      const search = (q.get('search') ?? '').toLowerCase();
+      return sendJson(
+        res,
+        200,
+        (TAGS[proj.path] ?? [])
+          .filter((t) => !search || t.name.toLowerCase().includes(search))
+          .map((t) => {
+            const id = sha(`${proj.path}:tag:${t.name}`);
+            return {
+              name: t.name,
+              message: t.message,
+              protected: t.name.startsWith('v'),
+              created_at: isoAgo(now, t.agoHours),
+              release: t.release ? { tag_name: t.name, description: t.message } : null,
+              commit: { id, short_id: id.slice(0, 8), title: t.commit, author_name: t.author, created_at: isoAgo(now, t.agoHours), web_url: `${glBase}/${proj.path}/-/commit/${id}` },
+            };
+          })
+      );
+    }
+    const registryMatch = /^\/(projects|groups)\/([^/]+)\/registry\/repositories$/.exec(subPath);
+    if (registryMatch) {
+      const scope = decodeURIComponent(registryMatch[2]);
+      const projects = registryMatch[1] === 'projects' ? [findProject(registryMatch[2])].filter((x): x is SimProject => !!x) : PROJECTS.filter((p) => p.path.startsWith(`${scope}/`));
+      if (registryMatch[1] === 'projects' && !projects.length) return sendJson(res, 404, { message: '404 Project Not Found' });
+      return sendJson(
+        res,
+        200,
+        projects.flatMap((p) =>
+          (IMAGES[p.path] ?? []).map((img) => ({
+            id: img.id,
+            name: img.name,
+            path: img.name ? `${p.path}/${img.name}` : p.path,
+            project_id: p.id,
+            location: `registry.sim.local/${p.path}${img.name ? `/${img.name}` : ''}`,
+            tags_count: img.tags.length,
+            tags: img.tags.map((t) => ({ name: t.name, path: `${p.path}:${t.name}`, location: `registry.sim.local/${p.path}${img.name ? `/${img.name}` : ''}:${t.name}` })),
+          }))
+        )
+      );
+    }
+    const registryTag = /^\/projects\/(\d+)\/registry\/repositories\/(\d+)\/tags\/([^/]+)$/.exec(subPath);
+    if (registryTag) {
+      const proj = findProject(registryTag[1]);
+      const img = proj && (IMAGES[proj.path] ?? []).find((i) => i.id === Number(registryTag[2]));
+      const tag = img && img.tags.find((t) => t.name === decodeURIComponent(registryTag[3]));
+      if (!proj || !img || !tag) return sendJson(res, 404, { message: '404 Tag Not Found' });
+      return sendJson(res, 200, {
+        name: tag.name,
+        location: `registry.sim.local/${proj.path}${img.name ? `/${img.name}` : ''}:${tag.name}`,
+        digest: `sha256:${sha(`${img.id}:${tag.name}`)}`,
+        total_size: Math.round(tag.mb * 1_048_576),
+        created_at: isoAgo(now, tag.agoHours),
+      });
+    }
+    const packagesMatch = /^\/(projects|groups)\/([^/]+)\/packages$/.exec(subPath);
+    if (packagesMatch) {
+      const scope = decodeURIComponent(packagesMatch[2]);
+      const projects = packagesMatch[1] === 'projects' ? [findProject(packagesMatch[2])].filter((x): x is SimProject => !!x) : PROJECTS.filter((p) => p.path.startsWith(`${scope}/`));
+      if (packagesMatch[1] === 'projects' && !projects.length) return sendJson(res, 404, { message: '404 Project Not Found' });
+      const name = (q.get('package_name') ?? '').toLowerCase();
+      const type = q.get('package_type');
+      return sendJson(
+        res,
+        200,
+        projects.flatMap((p) =>
+          (PACKAGES[p.path] ?? [])
+            .filter((pk) => (!name || pk.name.toLowerCase().includes(name)) && (!type || pk.type === type))
+            .map((pk) => ({
+              id: pk.id,
+              name: pk.name,
+              version: pk.version,
+              package_type: pk.type,
+              status: 'default',
+              project_path: p.path,
+              created_at: isoAgo(now, pk.agoHours),
+              tags: [],
+              pipelines: [{ id: 7000 + pk.id, web_url: `${glBase}/${p.path}/-/pipelines/${7000 + pk.id}` }],
+              _links: { web_path: `/gitlab/${p.path}/-/packages/${pk.id}` },
+            }))
+        )
+      );
     }
     const branchMatch = /^\/projects\/([^/]+)\/repository\/branches$/.exec(subPath);
     if (branchMatch) {

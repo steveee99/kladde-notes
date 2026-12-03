@@ -7,7 +7,11 @@ import { createContext, useContext, useEffect, useMemo, useState, type CSSProper
 import {
   builtInWidgetActions,
   COCKPIT_HEATMAP_RUNS,
+  COCKPIT_TIMELINE_BUCKETS,
+  dateFieldsOf,
   highlightOf,
+  pieSlices,
+  timelineBuckets,
   HYGIENE,
   highlightRuleOf,
   resolveHighlights,
@@ -134,10 +138,17 @@ const isHygiene = (v: unknown): v is TicketHygiene => typeof v === 'string' && (
 function stateTone(v: string): CockpitTone | null {
   const s = v.toLowerCase();
   if (/^(failed|failure|error|canceled|cancelled|conflict|broken_status|blocked_status|ci_still_running_failed|bad|down)$/.test(s)) return 'red';
-  if (/^(success|passed|merged|mergeable|done|closed|erledigt|ok|good|up|healthy)$/.test(s)) return 'green';
+  if (/^(success|passed|merged|mergeable|ready|approved|done|closed|erledigt|ok|good|up|healthy)$/.test(s)) return 'green';
+  if (/^(reviewed)$/.test(s)) return 'blue';
   if (/^(running|pending|building|queued|created|active|in progress|in arbeit|ci_still_running|checking)$/.test(s)) return 'accent';
-  if (/^(unstable|warning|warn|okay|skipped|manual|waiting_for_resource|aborted|not_approved|draft_status|discussions_not_resolved|need_rebase|requested_changes|review|in review)$/.test(s)) return 'amber';
+  if (/^(unstable|warning|warn|okay|skipped|manual|waiting_for_resource|aborted|not_approved|draft_status|discussions_not_resolved|need_rebase|requested_changes|unreviewed|review|in review)$/.test(s)) return 'amber';
   return null;
+}
+
+/** Values Kladde itself computes (merge request phase and review state) in the user's language; others as delivered */
+const OWN_STATES = new Set(['draft', 'review', 'reviewed', 'ready', 'approved', 'requested_changes', 'unreviewed', 'none']);
+export function stateText(v: string, lang: Lang): string {
+  return OWN_STATES.has(v) ? tl(lang, `cockpit.state.${v}` as I18nKey) : v.replace(/_/g, ' ');
 }
 
 export function relativeTime(ms: number, lang: Lang, now = Date.now()): string {
@@ -185,7 +196,7 @@ export function FieldValue({ type, value, lang }: { type: CockpitFieldType; valu
     case 'state': {
       if (isHygiene(value)) return <span className={`pill whitespace-nowrap ${TONE[HYGIENE_TONE[value]]}`}>{tl(lang, `cockpit.hygiene.${value}` as I18nKey)}</span>;
       const tone = stateTone(String(value));
-      return <span className={`pill whitespace-nowrap ${tone ? TONE[tone] : 'bg-raised text-soft'}`}>{String(value).replace(/_/g, ' ')}</span>;
+      return <span className={`pill whitespace-nowrap ${tone ? TONE[tone] : 'bg-raised text-soft'}`}>{stateText(String(value), lang)}</span>;
     }
     case 'labels':
       return (
@@ -202,6 +213,139 @@ export function FieldValue({ type, value, lang }: { type: CockpitFieldType; valu
   }
 }
 
+/** Fixed colors of the merge request phases; other values take the categorical order below */
+const PIE_FIXED: Record<string, string> = {
+  draft: 'rgb(var(--faint))',
+  review: 'rgb(var(--amber))',
+  reviewed: 'rgb(var(--blue))',
+  ready: 'rgb(var(--green))',
+  merged: 'rgb(var(--violet))',
+  closed: 'rgb(var(--red))',
+};
+const PIE_ORDER: CockpitTone[] = ['blue', 'violet', 'teal', 'orange', 'pink', 'amber', 'green', 'red'];
+const PIE_MAX = 8;
+
+/** A stable color per value: known states keep theirs, others follow a hash into the fixed order (free slot first) */
+function pieColors(values: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  const used = new Set<CockpitTone>();
+  for (const v of values) if (PIE_FIXED[v]) out.set(v, PIE_FIXED[v]);
+  for (const v of values) {
+    if (out.has(v)) continue;
+    if (v === '\u0000other') {
+      out.set(v, 'rgb(var(--line2))');
+      continue;
+    }
+    let h = 0;
+    for (let i = 0; i < v.length; i++) h = (h * 31 + v.charCodeAt(i)) >>> 0;
+    let tone = PIE_ORDER[h % PIE_ORDER.length];
+    for (let i = 0; used.has(tone) && i < PIE_ORDER.length; i++) tone = PIE_ORDER[(h + i + 1) % PIE_ORDER.length];
+    used.add(tone);
+    out.set(v, `rgb(var(${TONE_VAR[tone]}))`);
+  }
+  return out;
+}
+
+/** Donut of the rows by one field, with a legend (label, count, share); the rest beyond eight slices is "other" */
+function PieView({ w, rows, lang, def, tv }: ViewProps) {
+  const field = w.groupBy || def?.fields.find((f) => f.type === 'state')?.key || def?.titleField || 'status';
+  const fd = def?.fields.find((f) => f.key === field);
+  const slices = useMemo(() => {
+    const all = pieSlices(rows, field);
+    if (all.length <= PIE_MAX) return all;
+    const rest = all.slice(PIE_MAX - 1).reduce((n, x) => n + x.count, 0);
+    return [...all.slice(0, PIE_MAX - 1), { value: '\u0000other', count: rest }];
+  }, [rows, field]);
+  const colors = useMemo(() => pieColors(slices.map((x) => x.value)), [slices]);
+  const total = slices.reduce((n, x) => n + x.count, 0);
+  const label = (v: string) => (v === '\u0000other' ? tl(lang, 'cockpit.pieOther') : v === '' ? tl(lang, 'cockpit.noValue') : fd?.type === 'state' ? stateText(v, lang) : v);
+  const r = 15.9155; // circumference 100
+  const gap = slices.length > 1 ? 1.2 : 0;
+  let offset = 0;
+  const summary = slices.map((x) => `${label(x.value)}: ${x.count}`).join(', ');
+  return (
+    <div className={`flex flex-wrap items-center gap-4 ${tv ? 'min-h-0 flex-1 p-2.5' : 'px-3.5 py-3'}`} data-cockpit-rows data-cockpit-pie>
+      <svg viewBox="0 0 42 42" className={tv ? 'h-24 w-24 shrink-0' : 'h-28 w-28 shrink-0'} role="img" aria-label={`${fd?.label[lang] ?? field}: ${summary}`}>
+        <circle cx="21" cy="21" r={r} fill="none" stroke="rgb(var(--line))" strokeWidth="6" />
+        {slices.map((x) => {
+          const share = (x.count / total) * 100;
+          const dash = Math.max(0.01, share - gap);
+          const el = (
+            <circle
+              key={x.value}
+              cx="21"
+              cy="21"
+              r={r}
+              fill="none"
+              stroke={colors.get(x.value)}
+              strokeWidth="6"
+              strokeDasharray={`${dash} ${100 - dash}`}
+              strokeDashoffset={25 - offset - gap / 2}
+              data-pie-slice={x.value}
+              className="transition-opacity hover:opacity-80"
+            >
+              <title>{`${label(x.value)}: ${x.count} (${Math.round(share)} %)`}</title>
+            </circle>
+          );
+          offset += share;
+          return el;
+        })}
+        <text x="21" y="21" textAnchor="middle" dominantBaseline="central" className="fill-[rgb(var(--strong))] font-mono" fontSize="8">
+          {total}
+        </text>
+      </svg>
+      <ul className="min-w-[11rem] flex-1 space-y-1" aria-label={fd?.label[lang] ?? field}>
+        {slices.map((x) => (
+          <li key={x.value} className="flex items-center gap-2 text-body-s" data-pie-legend={x.value}>
+            <span className="h-2.5 w-2.5 shrink-0 rounded-sm" style={{ backgroundColor: colors.get(x.value) }} aria-hidden="true" />
+            <span className="min-w-0 flex-1 truncate text-text">{label(x.value)}</span>
+            <span className="font-mono text-caption text-soft">{x.count}</span>
+            <span className="w-10 text-right font-mono text-caption text-muted">{Math.round((x.count / total) * 100)} %</span>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+/** Bars of rows per day or week by a date field (merges per day), the last `buckets` up to today */
+function TimelineView({ w, rows, lang, def, tv }: ViewProps) {
+  const field = w.groupBy && def?.fields.some((f) => f.key === w.groupBy && f.type === 'date') ? w.groupBy : (dateFieldsOf(def)[0]?.key ?? 'created');
+  const bucket = w.bucket ?? 'day';
+  const bars = useMemo(() => timelineBuckets(rows, field, bucket, w.buckets ?? COCKPIT_TIMELINE_BUCKETS.default), [rows, field, bucket, w.buckets]);
+  const max = Math.max(1, ...bars.map((b) => b.count));
+  const sum = bars.reduce((n, b) => n + b.count, 0);
+  const fmt = (t: number, long = false) =>
+    new Date(t).toLocaleDateString(locale(lang), long ? { weekday: bucket === 'day' ? 'short' : undefined, day: '2-digit', month: '2-digit', year: 'numeric' } : { day: '2-digit', month: '2-digit' });
+  const fd = def?.fields.find((f) => f.key === field);
+  const tip = (b: { start: number; count: number }) => `${bucket === 'week' ? tl(lang, 'cockpit.weekOf', { date: fmt(b.start, true) }) : fmt(b.start, true)}: ${b.count}`;
+  const mid = bars[Math.floor(bars.length / 2)];
+  return (
+    <div className={`flex flex-col gap-1.5 ${tv ? 'min-h-0 flex-1 p-2.5' : 'px-3.5 py-3'}`} data-cockpit-rows data-cockpit-timeline>
+      <div className="flex items-baseline gap-2 text-caption text-muted">
+        <span className="font-mono text-body-m text-strong">{sum}</span>
+        <span>{tl(lang, bucket === 'week' ? 'cockpit.timelineSumWeeks' : 'cockpit.timelineSumDays', { n: bars.length, field: fd?.label[lang] ?? field })}</span>
+        <span className="ml-auto font-mono">max {max}</span>
+      </div>
+      <div className={`flex items-end gap-[2px] border-b border-line ${tv ? 'min-h-16 flex-1' : 'h-28'}`} role="list" aria-label={fd?.label[lang] ?? field}>
+        {bars.map((b) => (
+          <div key={b.start} role="listitem" className="group flex h-full min-w-0 flex-1 items-end" title={tip(b)} aria-label={tip(b)} data-timeline-bar={b.count}>
+            <div
+              className={`w-full rounded-t-[3px] ${b.count ? 'bg-acc group-hover:bg-acc-hi' : 'bg-line'}`}
+              style={{ height: b.count ? `${Math.max(4, (b.count / max) * 100)}%` : '2px' }}
+            />
+          </div>
+        ))}
+      </div>
+      <div className="flex justify-between font-mono text-caption text-faint">
+        <span>{fmt(bars[0].start)}</span>
+        {bars.length > 6 && <span>{fmt(mid.start)}</span>}
+        <span>{fmt(bars[bars.length - 1].start)}</span>
+      </div>
+    </div>
+  );
+}
+
 const SourceIcon = ({ w, size = 16 }: { w: CockpitWidget; size?: number }) => {
   const kind = w.source.kind;
   const Icon =
@@ -211,15 +355,17 @@ const SourceIcon = ({ w, size = 16 }: { w: CockpitWidget; size?: number }) => {
         ? Activity
         : kind === 'jira.issues' || kind === 'jira.git'
           ? Ticket
-          : kind === 'gitlab.projects' || kind === 'gitlab.branches'
+          : kind === 'gitlab.projects' || kind === 'gitlab.branches' || kind === 'gitlab.tags'
             ? GitBranch
-            : kind === 'gitlab.groups'
-              ? Users
-              : kind === 'gitlab.compare'
-                ? SwapHoriz
-                : kind.startsWith('plugin:')
-                  ? Extension
-                  : Merge;
+            : kind === 'gitlab.registry' || kind === 'gitlab.packages'
+              ? Database
+              : kind === 'gitlab.groups'
+                ? Users
+                : kind === 'gitlab.compare'
+                  ? SwapHoriz
+                  : kind.startsWith('plugin:')
+                    ? Extension
+                    : Merge;
   return <Icon size={size} />;
 };
 
@@ -1070,7 +1216,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         </span>
       </div>
     );
-  } else if (shown && shown.rows.length === 0) {
+  } else if (shown && shown.rows.length === 0 && w.view !== 'timeline') {
     body = <p className={`${tv ? 'px-2.5 py-2' : 'px-3.5 py-4'} text-body-s text-muted`}>{tl(lang, 'cockpit.empty')}</p>;
   } else if (shown) {
     const viewProps: ViewProps = { w: shownWidget, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url, tv };
@@ -1081,6 +1227,10 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         <BoardView {...viewProps} />
       ) : w.view === 'heatmap' ? (
         <HeatmapView {...viewProps} />
+      ) : w.view === 'timeline' ? (
+        <TimelineView {...viewProps} />
+      ) : w.view === 'pie' ? (
+        <PieView {...viewProps} />
       ) : w.view === 'relations' ? (
         <RelationsView {...viewProps} />
       ) : w.view === 'releases' ? (

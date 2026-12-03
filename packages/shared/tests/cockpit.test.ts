@@ -32,6 +32,20 @@ import {
   stateOf,
   widgetVariables,
   type CockpitRow,
+  type CockpitWidget,
+  MR_REVIEW_FIELDS,
+  mrPhase,
+  pieSlices,
+  repoDashboard,
+  timelineBuckets,
+  widgetUsesField,
+  normalizeDashboardItem,
+  isFilterWidget,
+  normalizeSourceParams,
+  resolveDashboardVars,
+  definedVariables,
+  toggleFilterValue,
+  type CockpitFilterField,
 } from '../src/index';
 
 const NOW = Date.UTC(2026, 10, 26, 12);
@@ -365,5 +379,172 @@ describe('cockpit model', () => {
     expect(resolveJenkinsInstance(list, 'prod jenkins')?.id).toBe('jk-2');
     expect(resolveJenkinsInstance(list, 'ci-prod.example.com')?.id).toBe('jk-2');
     expect(resolveJenkinsInstance(list, 'missing')).toBeNull();
+  });
+});
+
+describe('merge request phases, timelines, pies and the repository dashboard', () => {
+  it('derives the phase of a merge request', () => {
+    expect(mrPhase({ state: 'opened', draft: true, status: 'mergeable' })).toBe('draft');
+    expect(mrPhase({ state: 'opened', draft: false, status: 'mergeable' })).toBe('ready');
+    expect(mrPhase({ state: 'opened', draft: false, status: 'not_approved' })).toBe('review');
+    expect(mrPhase({ state: 'opened', draft: false, status: 'not_approved', review: 'requested_changes' })).toBe('reviewed');
+    expect(mrPhase({ state: 'opened', draft: false, status: 'not_approved', review: 'unreviewed' })).toBe('review');
+    expect(mrPhase({ state: 'merged', draft: false, status: 'merged' })).toBe('merged');
+    expect(mrPhase({ state: 'closed', draft: true, status: null })).toBe('closed');
+  });
+
+  it('knows when a widget uses the review fields', () => {
+    const w = blankWidget('gitlab.mrs');
+    expect(widgetUsesField(w, MR_REVIEW_FIELDS)).toBe(false);
+    expect(widgetUsesField({ ...w, fields: [...w.fields, 'reviewed'] }, MR_REVIEW_FIELDS)).toBe(true);
+    expect(widgetUsesField({ ...w, filters: [{ field: 'reviewState', op: 'eq', value: 'approved' }] }, MR_REVIEW_FIELDS)).toBe(true);
+    expect(widgetUsesField({ ...w, view: 'pie', groupBy: 'reviewState' }, MR_REVIEW_FIELDS)).toBe(true);
+  });
+
+  it('counts rows per day and per week, ending today', () => {
+    const now = new Date(2026, 11, 3, 15).getTime(); // Thursday
+    const day = (d: number, h = 10) => new Date(2026, 11, d, h).getTime();
+    const rows = [day(3), day(3, 1), day(1), day(20 - 19), day(25 - 30)].map((t, i) => ({ id: String(i), values: { merged: t } }));
+    rows.push({ id: 'x', values: { merged: null as unknown as number } });
+    const days = timelineBuckets(rows, 'merged', 'day', 5, now);
+    expect(days.map((b) => b.count)).toEqual([0, 0, 2, 0, 2]);
+    expect(days[4].start).toBe(new Date(2026, 11, 3).getTime());
+    const weeks = timelineBuckets(rows, 'merged', 'week', 2, now);
+    expect(weeks.map((b) => [new Date(b.start).getDate(), b.count])).toEqual([
+      [23, 1],
+      [30, 4],
+    ]);
+  });
+
+  it('counts pie slices, largest first, lists once per entry', () => {
+    const rows = [{ phase: 'draft' }, { phase: 'ready' }, { phase: 'ready' }, { phase: null }, { phase: ['a', 'b'] }].map((values, i) => ({ id: String(i), values }));
+    expect(pieSlices(rows, 'phase')).toEqual([
+      { value: 'ready', count: 2 },
+      { value: '', count: 1 },
+      { value: 'a', count: 1 },
+      { value: 'b', count: 1 },
+      { value: 'draft', count: 1 },
+    ]);
+  });
+
+  it('keeps timeline settings only on timelines', () => {
+    const base = { title: 'T', source: { kind: 'gitlab.mrs', params: {} } };
+    expect(normalizeWidget({ ...base, view: 'timeline', groupBy: 'merged', bucket: 'week', buckets: 500 })).toMatchObject({ view: 'timeline', groupBy: 'merged', bucket: 'week', buckets: 90 });
+    expect(normalizeWidget({ ...base, view: 'list', bucket: 'week', buckets: 10 })).not.toHaveProperty('bucket');
+    expect(normalizeWidget({ ...base, view: 'pie', groupBy: 'phase' })).toMatchObject({ view: 'pie', groupBy: 'phase' });
+    expect(parseCockpitBlock('source: gitlab.mrs\nview: timeline\ngroupBy: merged\nbucket: day\nbuckets: 30\nstate: merged')).toMatchObject({ bucket: 'day', buckets: 30, source: { params: { state: 'merged' } } });
+  });
+
+  it('builds a repository dashboard that survives a round trip', () => {
+    const d = repoDashboard('/team/api/', 'en');
+    expect(d.title).toBe('Repo · api');
+    expect(d.vars).toEqual({ repo: 'team/api' });
+    const kinds = d.widgets.filter((w): w is CockpitWidget => !isLayoutWidget(w)).map((w) => `${w.source.kind}:${w.view}`);
+    expect(kinds).toEqual(expect.arrayContaining(['gitlab.mrs:pie', 'gitlab.mrs:timeline', 'gitlab.mrs:table', 'gitlab.tags:list', 'gitlab.registry:list', 'gitlab.packages:list', 'gitlab.jobs:heatmap']));
+    expect(parseDashboardNote(serializeDashboard(d))).toEqual(d);
+    const table = d.widgets.find((w): w is CockpitWidget => !isLayoutWidget(w) && w.view === 'table')!;
+    expect(table.fields).toContain('reviewed');
+  });
+});
+
+describe('quick filters and dynamic variables', () => {
+  const mrs = (project: string): CockpitWidget => ({
+    id: 'w1',
+    title: 'MRs',
+    source: { kind: 'gitlab.mrs', params: { project } },
+    filters: [],
+    limit: 10,
+    view: 'list',
+    fields: [],
+    highlight: [],
+    states: [],
+    notify: false,
+    width: 1,
+  });
+
+  it('keeps filter fields with unique variables and normalizes defaults', () => {
+    const w = normalizeDashboardItem({
+      kind: 'filter',
+      title: 'Filter',
+      fields: [
+        { label: 'Repos', var: 'repos', type: 'multi', options: ['a', { value: 'b', label: 'B' }, 'a', 'x,y'], default: 'b, a ,b' },
+        { label: 'Doppelt', var: 'repos', type: 'text' },
+        { label: 'Nur meine', var: 'mine', type: 'toggle', default: 'yes' },
+        { label: 'Bad', var: 'this.x' },
+      ],
+    });
+    expect(w && isFilterWidget(w)).toBe(true);
+    const fields = (w as { fields: CockpitFilterField[] }).fields;
+    expect(fields.map((f) => f.var)).toEqual(['repos', 'mine']);
+    expect(fields[0].options).toEqual([
+      { value: 'a', label: 'a' },
+      { value: 'b', label: 'B' },
+    ]);
+    expect(fields[0].default).toBe('b,a');
+    expect(fields[1]).toMatchObject({ type: 'toggle', default: 'off', on: 'true', off: 'false' });
+  });
+
+  it('keeps placeholders in enum and bool parameters', () => {
+    const w = normalizeWidget({ title: 'x', source: { kind: 'gitlab.mrs', params: { project: 'a', state: '{{var:state}}', since: '{{var:zeitraum}}' } } })!;
+    expect(w.source.params.state).toBe('{{var:state}}');
+    expect(normalizeSourceParams('gitlab.mrs', { project: 'a', state: 'nonsense' }).state).toBe('opened');
+  });
+
+  it('splits list items filled from a multi value', () => {
+    expect(resolveParams({ projects: ['{{var:repos}}', 'c'] }, { repos: 'a,b' }).params.projects).toEqual(['a', 'b', 'c']);
+  });
+
+  it('resolves defaults, selections and cascading options', () => {
+    const d = normalizeDashboard({
+      title: 'D',
+      vars: { team: 'kern' },
+      computed: [
+        { name: 'gruppe', from: 'map', input: 'bereich', map: [{ key: 'kern', value: 'team/kern' }], fallback: 'team' },
+        { name: 'seit', from: 'since', input: 'zeitraum' },
+      ],
+      widgets: [
+        {
+          kind: 'filter',
+          title: 'F',
+          fields: [
+            { var: 'bereich', type: 'select', options: ['kern', 'shop'], default: 'kern' },
+            { var: 'repos', type: 'multi', source: { kind: 'gitlab.projects', params: { group: '{{var:gruppe}}' }, value: 'path' }, default: '*' },
+            { var: 'zeitraum', type: 'select', options: ['7d', '14d'], default: '14d' },
+          ],
+        },
+        mrs('{{var:repos}}'),
+      ],
+    });
+    const now = new Date(2026, 11, 3, 12).getTime();
+    const rowsBy: Record<string, string[]> = { 'team/kern': ['team/kern/api', 'team/kern/web'], team: ['team/x'] };
+    const read = (w: CockpitWidget, vars: Record<string, string>) => {
+      const g = resolveParams(w.source.params, vars).params.group as string;
+      return (rowsBy[g] ?? []).map((path) => ({ id: path, values: { path } }));
+    };
+    const first = resolveDashboardVars(d, {}, () => null, now);
+    expect(first.requests).toHaveLength(1);
+    expect(first.pending).toContain('repos');
+    expect(first.vars.seit).toBe('2026-11-19');
+
+    const open = resolveDashboardVars(d, {}, read, now);
+    expect(open.vars).toMatchObject({ team: 'kern', bereich: 'kern', gruppe: 'team/kern', repos: 'team/kern/api,team/kern/web' });
+    expect(open.requests).toEqual([]);
+
+    const picked = resolveDashboardVars(d, { bereich: 'shop', repos: 'team/kern/api' }, read, now);
+    // the repo of the old area is no longer offered and drops out
+    expect(picked.vars).toMatchObject({ gruppe: 'team', repos: '' });
+    expect(definedVariables(d)).toEqual(new Set(['bereich', 'repos', 'zeitraum', 'gruppe', 'seit']));
+    expect(dashboardVariables(d.widgets, d.computed)).toEqual([]);
+  });
+
+  it('takes a dynamic variable from the first row of a source', () => {
+    const d = normalizeDashboard({ title: 'D', vars: {}, computed: [{ name: 'tag', from: 'source', source: { kind: 'gitlab.tags', params: { project: 'a' } }, field: 'name', sort: { field: 'name', dir: 'desc' } }], widgets: [] });
+    const r = resolveDashboardVars(d, {}, () => [{ id: '1', values: { name: 'v1.0' } }, { id: '2', values: { name: 'v2.0' } }]);
+    expect(r.vars.tag).toBe('v2.0');
+  });
+
+  it('switches multi values', () => {
+    expect(toggleFilterValue('a,b', 'a')).toBe('b');
+    expect(toggleFilterValue('b', 'c')).toBe('b,c');
   });
 });

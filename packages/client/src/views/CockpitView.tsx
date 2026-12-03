@@ -4,7 +4,7 @@
  * connections. Dashboards are hidden notes (data/cockpit.ts); widgets and whole dashboards travel as JSON.
  */
 import { useEffect, useMemo, useState } from 'react';
-import { COCKPIT_MAX_COLUMNS, dashboardVariables, defaultDashboard, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, widgetVariables, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
+import { COCKPIT_MAX_COLUMNS, dashboardVariables, defaultDashboard, definedVariables, repoDashboard, isFilterWidget, isLayoutWidget, normalizeDashboard, readShared, shareDashboard, shareWidget, newWidgetId, widgetVariables, type CockpitComputedVar, type CockpitDashboard, type CockpitDashboardItem } from '@kladde/shared';
 import {
   createDashboard,
   deleteDashboard,
@@ -29,6 +29,9 @@ import { MenuButton, useItemMenu, type MenuAction } from './ContextMenu';
 import { Dropdown } from './Dropdown';
 import { LayoutCard, WidgetCard } from './CockpitWidget';
 import { WidgetEditor } from './CockpitWidgetEditor';
+import { FilterBar, defaultsFromState } from './CockpitFilterBar';
+import { ComputedVarsEditor, cleanComputed } from './CockpitVarEditors';
+import { useDashboardFilters, type DashboardFilterState } from '../data/cockpitFilters';
 import { AppLogo } from './AppLogo';
 
 const fail = (err: unknown) => showToast((err as Error).message, 'danger');
@@ -88,9 +91,12 @@ function tvRowTemplate(items: CockpitDashboardItem[], columns: number): string {
   return rows.map((r) => (r === 'auto' ? 'auto' : 'minmax(0, 1fr)')).join(' ') || 'minmax(0, 1fr)';
 }
 
-function WidgetTile({ widget, dashboard, index, canEdit, onEdit, onChange, onConnect, onSetVar }: {
+function WidgetTile({ widget, dashboard, vars, filters, index, canEdit, onEdit, onChange, onConnect, onSetVar }: {
   widget: CockpitDashboardItem;
   dashboard: CockpitDashboard;
+  /** The dashboard's variables with the quick filters' current values */
+  vars: Record<string, string>;
+  filters: DashboardFilterState | null;
   index: number;
   canEdit: boolean;
   onEdit: () => void;
@@ -121,6 +127,22 @@ function WidgetTile({ widget, dashboard, index, canEdit, onEdit, onChange, onCon
   ];
   const { button, menu } = useItemMenu(actions, tl(lang, 'cockpit.widgetMenu', { title: labelTitle }), { buttonClass: 'btn-icon h-7 w-7', iconSize: 16 });
   const span = spanClass(widget.width, dashboard.columns);
+  if (isFilterWidget(widget) && filters) {
+    return (
+      <FilterBar
+        widget={widget}
+        state={filters}
+        className={span}
+        onSaveDefaults={canEdit ? () => onChange(list.map((w) => (w.id === widget.id ? { ...widget, fields: defaultsFromState(widget.fields, filters) } : w))) : undefined}
+        actions={
+          <>
+            {button}
+            {menu}
+          </>
+        }
+      />
+    );
+  }
   if (isLayoutWidget(widget)) {
     return (
       <LayoutCard
@@ -138,7 +160,7 @@ function WidgetTile({ widget, dashboard, index, canEdit, onEdit, onChange, onCon
   return (
     <WidgetCard
       widget={widget}
-      vars={dashboard.vars}
+      vars={vars}
       refreshMinutes={dashboard.refreshMinutes}
       className={span}
       onConnect={onConnect}
@@ -186,7 +208,7 @@ function PasteSheet({
   const needed = (): [string, string][] => {
     if (!shared) return [];
     if (shared.kind === 'dashboard') {
-      const names = [...new Set([...Object.keys(shared.dashboard.vars), ...dashboardVariables(widgets)])];
+      const names = [...new Set([...Object.keys(shared.dashboard.vars), ...dashboardVariables(widgets, shared.dashboard.computed)])];
       return names.map((n) => [n, shared.dashboard.vars[n] ?? '']);
     }
     return dashboardVariables(widgets)
@@ -305,13 +327,23 @@ function PasteSheet({
   );
 }
 
-function VarsSheet({ dashboard, focus, onClose, onSave }: { dashboard: CockpitDashboard; focus?: string; onClose: () => void; onSave: (vars: Record<string, string>) => void }) {
+function VarsSheet({ dashboard, focus, current, onClose, onSave }: {
+  dashboard: CockpitDashboard;
+  focus?: string;
+  /** The variables as the open dashboard has them (shows what dynamic ones come to) */
+  current: Record<string, string>;
+  onClose: () => void;
+  onSave: (vars: Record<string, string>, computed: CockpitComputedVar[]) => void;
+}) {
   const lang = useLang();
+  const { connections } = useConnections();
+  const [computed, setComputed] = useState<CockpitComputedVar[]>(() => dashboard.computed ?? []);
   const used = useMemo(() => {
-    const names = new Set(Object.keys(dashboard.vars));
+    const defined = definedVariables(dashboard);
+    const names = new Set(Object.keys(dashboard.vars).filter((n) => !defined.has(n)));
     for (const w of dashboard.widgets) {
       if (isLayoutWidget(w)) continue;
-      for (const n of widgetVariables(w)) if (!n.startsWith('this.')) names.add(n);
+      for (const n of widgetVariables(w)) if (!n.startsWith('this.') && !defined.has(n)) names.add(n);
     }
     if (focus) names.add(focus);
     return [...names];
@@ -323,7 +355,7 @@ function VarsSheet({ dashboard, focus, onClose, onSave }: { dashboard: CockpitDa
         className="space-y-3 pb-1"
         onSubmit={(e) => {
           e.preventDefault();
-          onSave(Object.fromEntries(rows.filter(([k]) => k.trim()).map(([k, v]) => [k.trim(), v])));
+          onSave(Object.fromEntries(rows.filter(([k]) => k.trim()).map(([k, v]) => [k.trim(), v])), cleanComputed(computed, connections?.pluginSources));
         }}
       >
         <p className="text-body-s text-muted">{tl(lang, 'cockpit.varsIntro')}</p>
@@ -339,6 +371,11 @@ function VarsSheet({ dashboard, focus, onClose, onSave }: { dashboard: CockpitDa
         <button type="button" className="btn-text" onClick={() => setRows([...rows, ['', '']])}>
           <Plus size={16} /> {tl(lang, 'cockpit.addVar')}
         </button>
+        <div className="space-y-2 border-t border-line pt-3">
+          <h3 className="text-title-s text-text">{tl(lang, 'cockpit.vars.computed')}</h3>
+          <p className="text-body-s text-muted">{tl(lang, 'cockpit.vars.computedIntro')}</p>
+          <ComputedVarsEditor computed={computed} current={current} extra={connections?.pluginSources} onChange={setComputed} />
+        </div>
         <div className="flex justify-end gap-2">
           <button type="button" className="btn-text" onClick={onClose}>
             {tl(lang, 'common.cancel')}
@@ -409,21 +446,24 @@ function NewDashboardSheet({ onClose, onCreate }: { onClose: () => void; onCreat
   const lang = useLang();
   const groups = vault.groups.filter((g) => g.role === 'owner' || g.role === 'editor');
   const [title, setTitle] = useState('');
-  const [template, setTemplate] = useState<'empty' | 'default'>('empty');
+  const [template, setTemplate] = useState<'empty' | 'default' | 'repo'>('empty');
+  const [repo, setRepo] = useState('');
   const [space, setSpace] = useState('');
+  const repoOk = /^[A-Za-z0-9_.][A-Za-z0-9_./-]{0,250}$/.test(repo.trim().replace(/^\/+|\/+$/g, '')) && !repo.includes('..');
   return (
     <Sheet title={tl(lang, 'cockpit.newDashboard')} onClose={onClose}>
       <form
         className="space-y-3 pb-1"
         onSubmit={(e) => {
           e.preventDefault();
-          const base = template === 'default' ? defaultDashboard(lang) : normalizeDashboard({ title: '', widgets: [] });
+          if (template === 'repo' && !repoOk) return;
+          const base = template === 'default' ? defaultDashboard(lang) : template === 'repo' ? repoDashboard(repo, lang) : normalizeDashboard({ title: '', widgets: [] });
           onCreate({ ...base, title: title.trim() || base.title }, space || undefined);
         }}
       >
         <label className="block">
           <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.fieldTitle')}</span>
-          <input className="input" value={title} maxLength={120} autoFocus placeholder={template === 'default' ? defaultDashboard(lang).title : 'Dashboard'} onChange={(e) => setTitle(e.target.value)} />
+          <input className="input" value={title} maxLength={120} autoFocus placeholder={template === 'default' ? defaultDashboard(lang).title : template === 'repo' ? repoDashboard(repo, lang).title : 'Dashboard'} onChange={(e) => setTitle(e.target.value)} />
         </label>
         <div className="segmented" role="group" aria-label={tl(lang, 'cockpit.template')}>
           <button type="button" aria-pressed={template === 'empty'} onClick={() => setTemplate('empty')}>
@@ -432,7 +472,17 @@ function NewDashboardSheet({ onClose, onCreate }: { onClose: () => void; onCreat
           <button type="button" aria-pressed={template === 'default'} onClick={() => setTemplate('default')}>
             {tl(lang, 'cockpit.templateDefault')}
           </button>
+          <button type="button" aria-pressed={template === 'repo'} onClick={() => setTemplate('repo')} data-cockpit-template="repo">
+            {tl(lang, 'cockpit.templateRepo')}
+          </button>
         </div>
+        {template === 'repo' && (
+          <label className="block">
+            <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.repoPath')}</span>
+            <input className="input" value={repo} maxLength={250} required placeholder="gruppe/repo" onChange={(e) => setRepo(e.target.value)} data-cockpit-repo />
+            <span className="mt-1 block text-caption text-faint">{tl(lang, 'cockpit.repoHint')}</span>
+          </label>
+        )}
         {groups.length > 0 && (
           <label className="block">
             <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.space')}</span>
@@ -443,7 +493,7 @@ function NewDashboardSheet({ onClose, onCreate }: { onClose: () => void; onCreat
           <button type="button" className="btn-text" onClick={onClose}>
             {tl(lang, 'common.cancel')}
           </button>
-          <button type="submit" className="btn-primary">
+          <button type="submit" className="btn-primary" disabled={template === 'repo' && !repoOk}>
             {tl(lang, 'cockpit.create')}
           </button>
         </div>
@@ -472,6 +522,9 @@ export function CockpitView({ id }: { id?: string }) {
   const d = current?.dashboard;
   const canEdit = !!current?.canEdit && !locked;
   const tv = enabled && !!d && new URLSearchParams(search).get('tv') === '1';
+  // Quick filters: picked values live only while this dashboard is open
+  const filters = useDashboardFilters(d, current?.noteId ?? '');
+  const vars = filters?.vars ?? d?.vars ?? {};
 
   const exitTv = () => navigate(current ? `/cockpit/${current.noteId}` : '/cockpit');
 
@@ -593,13 +646,15 @@ export function CockpitView({ id }: { id?: string }) {
               {d.widgets.map((w) => {
                 const span = Math.max(1, Math.min(tvCols, w.width));
                 const style = { gridColumn: `span ${span} / span ${span}` };
-                return isLayoutWidget(w) ? (
+                return isFilterWidget(w) && filters ? (
+                  <FilterBar key={`${current.noteId}-${w.id}`} widget={w} state={filters} style={style} />
+                ) : isLayoutWidget(w) ? (
                   <LayoutCard key={`${current.noteId}-${w.id}`} widget={w} style={style} className="!py-0.5" />
                 ) : (
                   <WidgetCard
                     key={`${current.noteId}-${w.id}`}
                     widget={w}
-                    vars={d.vars}
+                    vars={vars}
                     refreshMinutes={d.refreshMinutes}
                     tv
                     style={style}
@@ -634,7 +689,7 @@ export function CockpitView({ id }: { id?: string }) {
                     className="btn-icon"
                     title={tl(lang, 'cockpit.refreshAll')}
                     aria-label={tl(lang, 'cockpit.refreshAll')}
-                    onClick={() => d.widgets.forEach((w) => !isLayoutWidget(w) && void runWidget(w, d.vars, true))}
+                    onClick={() => d.widgets.forEach((w) => !isLayoutWidget(w) && void runWidget(w, vars, true))}
                   >
                     <RefreshCw size={18} />
                   </button>
@@ -680,6 +735,8 @@ export function CockpitView({ id }: { id?: string }) {
                     key={`${current.noteId}-${w.id}`}
                     widget={w}
                     dashboard={d}
+                    vars={vars}
+                    filters={filters}
                     index={i}
                     canEdit={canEdit}
                     onEdit={() => setDialog({ kind: 'widget', widget: w })}
@@ -697,7 +754,7 @@ export function CockpitView({ id }: { id?: string }) {
       {dialog?.kind === 'widget' && d && (
         <WidgetEditor
           widget={dialog.widget}
-          vars={d.vars}
+          vars={vars}
           columns={d.columns}
           onClose={() => setDialog(null)}
           onSave={(w) => {
@@ -737,9 +794,11 @@ export function CockpitView({ id }: { id?: string }) {
         <VarsSheet
           dashboard={d}
           focus={dialog.focus}
+          current={vars}
           onClose={() => setDialog(null)}
-          onSave={(vars) => {
-            save({ ...d, vars });
+          onSave={(nextVars, computed) => {
+            const { computed: _old, ...rest } = d;
+            save({ ...rest, vars: nextVars, ...(computed.length ? { computed } : {}) });
             setDialog(null);
           }}
         />

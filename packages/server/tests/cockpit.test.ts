@@ -56,6 +56,25 @@ const upstream = http.createServer((req, res) => {
     return json(200, [mine, forMe]);
   }
   if (p === '/projects/team%2Fapi/merge_requests') return json(200, []);
+  if (p === '/projects/team%2Fapi/repository/tags') {
+    return json(200, [
+      { name: 'v2.0.0', message: 'Release <b>2</b>', protected: true, created_at: '2026-11-26T10:00:00Z', release: { tag_name: 'v2.0.0' }, commit: { short_id: 'abc12345', title: 'chore: release', author_name: 'Ben', web_url: 'https://evil.example.com/c' } },
+      { name: 'v1.9.0', commit: { short_id: 'def67890', title: 'fix', author_name: 'Anna', created_at: '2026-11-01T10:00:00Z', web_url: `${base}/team/api/-/commit/def67890` } },
+    ]);
+  }
+  if (p === '/projects/team%2Fapi/registry/repositories') {
+    return json(200, [{ id: 31, project_id: 1, path: 'team/api', tags: [{ name: 'latest', location: 'reg/team/api:latest' }, { name: 'v2.0.0' }] }]);
+  }
+  if (p === '/projects/1/registry/repositories/31/tags/latest') return json(200, { name: 'latest', digest: 'sha256:aa', total_size: 3 * 1_048_576, created_at: '2026-11-26T11:00:00Z' });
+  if (p === '/projects/1/registry/repositories/31/tags/v2.0.0') return json(404, { message: 'gone' });
+  if (p === '/groups/team/packages') {
+    return json(200, [
+      { id: 9, name: '@team/client', version: '2.0.0', package_type: 'npm', status: 'default', project_path: 'team/api', created_at: '2026-11-26T12:00:00Z', _links: { web_path: '/team/api/-/packages/9' }, pipelines: [{ id: 77 }] },
+      { id: 10, name: 'evil', version: '1', package_type: 'npm', _links: { web_path: '//evil.example.com/x' } },
+    ]);
+  }
+  if (/^\/projects\/[12]\/merge_requests\/\d+\/reviewers$/.test(p)) return json(200, p.includes('/12/') ? [{ user: { username: 'ben' }, state: 'reviewed' }] : []);
+  if (/^\/projects\/[12]\/merge_requests\/\d+\/approvals$/.test(p)) return json(200, { approved_by: [] });
   if (p === '/projects') {
     if (q.get('membership') !== 'true') return json(400, {});
     return json(200, [
@@ -432,6 +451,47 @@ describe('cockpit queries', () => {
       ['feature/SHOP-1-gutschein', undefined],
     ]);
     expect((await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.branches', params: {} } }) })).data).toMatchObject({ problem: 'invalid' });
+  });
+
+  it('lists tags, registry images and packages with links only on the instance', async () => {
+    const tags = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.tags', params: { project: 'team/api' } } }) })).data;
+    expect('rows' in tags && tags.rows.map((r) => [r.values.name, r.values.release, r.values.created, r.links?.commit])).toEqual([
+      ['v2.0.0', true, Date.parse('2026-11-26T10:00:00Z'), undefined],
+      ['v1.9.0', false, Date.parse('2026-11-01T10:00:00Z'), `${base}/team/api/-/commit/def67890`],
+    ]);
+    const images = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.registry', params: { project: 'team/api' } } }) })).data;
+    expect(images).toMatchObject({ partial: true });
+    expect('rows' in images && images.rows.map((r) => [r.values.tag, r.values.size, r.values.location])).toEqual([
+      ['latest', 3, 'reg/team/api:latest'],
+      ['v2.0.0', null, null],
+    ]);
+    const packages = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.packages', params: { group: 'team' } } }) })).data;
+    expect('rows' in packages && packages.rows.map((r) => [r.values.name, r.values.pipeline, r.url])).toEqual([
+      ['@team/client', '#77', `${base}/team/api/-/packages/9`],
+      ['evil', null, undefined],
+    ]);
+    expect((await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.packages', params: {} } }) })).data).toMatchObject({ problem: 'invalid' });
+  });
+
+  it('reads several repositories of a quick filter one by one and checks filled-in values', async () => {
+    const both = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.tags', params: { project: '{{var:repos}}' } } }), vars: { repos: 'team/api, team/api,team/gone' } })).data;
+    // the missing repository makes the answer partial, the one that answered is kept once
+    expect(both).toMatchObject({ partial: true });
+    expect('rows' in both && both.rows.map((r) => r.values.name)).toEqual(['v2.0.0', 'v1.9.0']);
+    seen.length = 0;
+    const mrs = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.mrs', params: { scope: 'authored', state: '{{var:st}}' } } }), vars: { st: 'nonsense' }, fresh: true })).data;
+    expect('rows' in mrs).toBe(true);
+    expect(seen.some((s) => s.includes('state=opened'))).toBe(true);
+  });
+
+  it('reads the reviewers only for widgets that use the review fields', async () => {
+    seen.length = 0;
+    const plain = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.mrs', params: { scope: 'authored' } }, fields: ['iid', 'phase'] }) })).data;
+    expect('rows' in plain && plain.rows[0].values).toMatchObject({ phase: 'review' });
+    expect('rows' in plain && plain.rows[0].values).not.toHaveProperty('reviewed');
+    expect(seen.some((s) => s.includes('/reviewers'))).toBe(false);
+    const withReviews = (await call<CockpitResult>('POST', '/query', { widget: widget({ source: { kind: 'gitlab.mrs', params: { scope: 'authored' } }, fields: ['iid', 'reviewed'] }) })).data;
+    expect('rows' in withReviews && withReviews.rows[0].values).toMatchObject({ reviewed: true, reviewState: 'reviewed', approvedBy: [], phase: 'reviewed' });
   });
 
   it('reads Jira issues with JQL and passes its errors on', async () => {

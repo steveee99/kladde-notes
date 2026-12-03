@@ -34,6 +34,8 @@ const CACHE_BYTES = 64 * 1024 * 1024;
 /** API answers of preview cards: kept a minute, at most this many */
 const JSON_FRESH_MS = 60_000;
 const JSON_ENTRIES = 500;
+/** Requests that run at the same time per instance (origin); more wait their turn, so many people cannot flood it */
+const PER_HOST = 8;
 
 export class RemoteError extends Error {
   constructor(readonly problem: RemoteProblem) {
@@ -89,8 +91,46 @@ export class RemoteFetcher {
 
   constructor(
     private readonly instances: RemoteInstances,
-    private readonly opts: { timeoutMs?: number; maxText?: number; maxImage?: number } = {}
+    private readonly opts: { timeoutMs?: number; maxText?: number; maxImage?: number; perHost?: number } = {}
   ) {}
+
+  private readonly slots = new Map<string, { active: number; waiting: (() => void)[] }>();
+
+  /** Requests to an origin running or waiting right now (metrics, tests) */
+  pending(origin: string): { active: number; waiting: number } {
+    const s = this.slots.get(origin);
+    return { active: s?.active ?? 0, waiting: s?.waiting.length ?? 0 };
+  }
+
+  /** Runs `fn` once one of the origin's slots is free; a slot is handed straight to the next in line */
+  private async limited<T>(origin: string, signal: AbortSignal, fn: () => Promise<T>): Promise<T> {
+    let s = this.slots.get(origin);
+    if (!s) this.slots.set(origin, (s = { active: 0, waiting: [] }));
+    const slot = s;
+    if (slot.active >= (this.opts.perHost ?? PER_HOST)) {
+      await new Promise<void>((resolve, reject) => {
+        const go = () => {
+          signal.removeEventListener('abort', gone);
+          resolve();
+        };
+        const gone = () => {
+          const i = slot.waiting.indexOf(go);
+          if (i >= 0) slot.waiting.splice(i, 1);
+          reject(new RemoteError('unreachable'));
+        };
+        if (signal.aborted) return gone();
+        signal.addEventListener('abort', gone, { once: true });
+        slot.waiting.push(go);
+      });
+    } else slot.active++;
+    try {
+      return await fn();
+    } finally {
+      const next = slot.waiting.shift();
+      if (next) next();
+      else if (--slot.active === 0) this.slots.delete(origin);
+    }
+  }
 
   /** The text an address points to. Nothing upstream says (bodies, messages) gets into the answer besides the file itself */
   async text(source: string, ref: string, opts: { freshMs?: number } = {}): Promise<RemoteNoteResponse> {
@@ -249,15 +289,20 @@ export class RemoteFetcher {
     let url = new URL(instance.apiBase + path);
     for (let hop = 0; ; hop++) {
       if (url.origin !== root.origin || !url.pathname.startsWith(root.pathname) || url.username || url.password) throw new RemoteError('redirect');
-      let res: Response;
-      try {
-        res = await fetch(url, { headers, redirect: 'manual', signal });
-      } catch {
-        throw new RemoteError('unreachable');
-      }
-      if (res.status < 300 || res.status >= 400 || res.status === 304) return { status: res.status, headers: res.headers, body: await readBody(res, opts.max) };
-      await res.body?.cancel().catch(() => undefined);
-      const location = res.headers.get('location');
+      const target = url;
+      const answer = await this.limited(root.origin, signal, async () => {
+        let res: Response;
+        try {
+          res = await fetch(target, { headers, redirect: 'manual', signal });
+        } catch {
+          throw new RemoteError('unreachable');
+        }
+        if (res.status < 300 || res.status >= 400 || res.status === 304) return { status: res.status, headers: res.headers, body: await readBody(res, opts.max) };
+        await res.body?.cancel().catch(() => undefined);
+        return { status: res.status, headers: res.headers, body: null };
+      });
+      if (answer.body) return answer as Answer;
+      const location = answer.headers.get('location');
       // A renamed project redirects inside the API. With allowed paths it could lead outside of them
       if (!location || hop >= MAX_REDIRECTS || instance.allowedPaths.length) throw new RemoteError('redirect');
       try {

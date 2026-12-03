@@ -284,3 +284,180 @@ test('filters suggest variables after {{ and a pasted dashboard asks for its mis
   await expect(list.getByRole('option').first()).toBeVisible();
   expect(await axe(page)).toEqual([]);
 });
+
+test('a repository dashboard shows merges per day, open merge requests by phase and the review column', async ({ page }) => {
+  await enableFeature(page, 'cockpit');
+  const now = Date.now();
+  const DAY = 86_400_000;
+  await page.route('**/api/cockpit/connections', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        gitlab: { instanceId: 'env-gitlab', url: 'https://git.example.com', username: 'anna', name: 'Anna', updatedAt: now },
+        jira: null,
+        instances: [{ id: 'env-gitlab', url: 'https://git.example.com' }],
+      }),
+    })
+  );
+  const phases = ['draft', 'review', 'review', 'reviewed', 'ready', 'ready', 'ready'];
+  await page.route('**/api/cockpit/query', async (route) => {
+    const body = route.request().postDataJSON() as { widget: { source: { kind: string; params: Record<string, unknown> } } };
+    const { kind, params } = body.widget.source;
+    let rows: unknown[] = [];
+    if (kind === 'gitlab.mrs' && params.state === 'merged') {
+      rows = Array.from({ length: 40 }, (_, i) => ({ id: `mr:1!${300 + i}`, values: { iid: `!${300 + i}`, title: `Change ${i}`, state: 'merged', merged: now - ((i * 7) % 25) * DAY } }));
+    } else if (kind === 'gitlab.mrs') {
+      rows = phases.map((phase, i) => ({
+        id: `mr:1!${20 + i}`,
+        url: `https://git.example.com/team/api/-/merge_requests/${20 + i}`,
+        values: { iid: `!${20 + i}`, title: `Feature ${i}`, author: 'ben', reviewers: ['anna'], reviewed: phase === 'reviewed' || phase === 'ready', phase, conflicts: false, updated: now - i * DAY },
+      }));
+    } else if (kind === 'gitlab.tags') {
+      rows = [{ id: 'tag:1', values: { name: 'v2.0.0', commit: 'chore: release', created: now - DAY } }];
+    } else if (kind === 'gitlab.registry') {
+      rows = [{ id: 'image:1', values: { image: 'team/api', tag: 'latest', size: 142.3, created: now - DAY } }];
+    } else if (kind === 'gitlab.packages') {
+      rows = [{ id: 'package:1', values: { name: '@team/client', version: '2.0.0', type: 'npm', created: now - DAY } }];
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows, total: rows.length, fetchedAt: now }) });
+  });
+
+  await page.goto('/cockpit');
+  await page.getByRole('button', { name: 'Dashboard actions' }).click();
+  await page.getByRole('menuitem', { name: 'New dashboard' }).click();
+  const sheet = page.getByRole('dialog', { name: 'New dashboard' });
+  await sheet.locator('[data-cockpit-template="repo"]').click();
+  await expect(sheet.getByRole('button', { name: 'Create' })).toBeDisabled();
+  await sheet.locator('[data-cockpit-repo]').fill('team/api');
+  await sheet.getByRole('button', { name: 'Create' }).click();
+  await expect(page.getByRole('heading', { name: 'Repo · api', level: 1 })).toBeVisible();
+
+  const grid = page.locator('[data-cockpit-grid]');
+  const timeline = grid.getByRole('region', { name: 'Merges per day' });
+  await expect(timeline.locator('[data-timeline-bar]')).toHaveCount(30);
+  await expect(timeline.locator('[data-cockpit-timeline]').getByText('40', { exact: true })).toBeVisible();
+  const pie = grid.getByRole('region', { name: 'Open MRs by phase' });
+  await expect(pie.locator('[data-pie-slice]')).toHaveCount(4);
+  await expect(pie.locator('[data-pie-legend="ready"]')).toContainText('Ready to merge');
+  await expect(pie.locator('[data-pie-legend="ready"]')).toContainText('3');
+  const table = grid.locator('[data-cockpit-widget]').filter({ has: page.getByRole('columnheader', { name: 'Reviewed' }) });
+  await expect(table).toHaveCount(1);
+  await expect(grid.getByRole('region', { name: 'Latest tags' })).toContainText('v2.0.0');
+  await expect(grid.getByRole('region', { name: 'Container images' })).toContainText('latest');
+  await expect(grid.getByRole('region', { name: 'Packages' })).toContainText('@team/client');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForTimeout(400);
+  expect(await axe(page)).toEqual([]);
+  if (process.env.COCKPIT_SHOTS) await page.screenshot({ path: `${process.env.COCKPIT_SHOTS}/repo-${test.info().project.name}.png`, fullPage: true });
+});
+
+test('a quick filter sets variables while the dashboard is open and only the widgets that use them ask again', async ({ page }) => {
+  await enableFeature(page, 'cockpit');
+  const now = Date.now();
+  await page.route('**/api/cockpit/connections', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ gitlab: { instanceId: 'env-gitlab', url: 'https://git.example.com', username: 'anna', name: 'Anna', updatedAt: now }, jira: null, instances: [{ id: 'env-gitlab', url: 'https://git.example.com' }] }),
+    })
+  );
+  /** What each request asked for: source kind and the variables it was sent */
+  const asked: { kind: string; vars: Record<string, string> }[] = [];
+  await page.route('**/api/cockpit/query', async (route) => {
+    const body = route.request().postDataJSON() as { widget: { source: { kind: string } }; vars?: Record<string, string> };
+    const vars = body.vars ?? {};
+    asked.push({ kind: body.widget.source.kind, vars });
+    let rows: unknown[] = [];
+    if (body.widget.source.kind === 'gitlab.projects') {
+      const group = vars.gruppe === 'team/shop' ? ['team/shop/web'] : ['team/kern/api', 'team/kern/web'];
+      rows = group.map((path) => ({ id: path, values: { path, name: path.split('/').pop() } }));
+    } else if (body.widget.source.kind === 'gitlab.tags') {
+      rows = (vars.repos ?? '').split(',').filter(Boolean).map((r) => ({ id: `tag:${r}`, values: { name: `${r}@v1` } }));
+    } else if (body.widget.source.kind === 'gitlab.branches') {
+      rows = [{ id: 'b:main', values: { name: 'main' } }];
+    }
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows, total: rows.length, fetchedAt: now }) });
+  });
+
+  await page.goto('/cockpit');
+  await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
+  const title = `Filter ${uid()}`;
+  const shared = JSON.stringify({
+    kladde: 'cockpit-dashboard',
+    v: 1,
+    title,
+    vars: {},
+    computed: [{ name: 'gruppe', from: 'map', input: 'bereich', map: [{ key: 'kern', value: 'team/kern' }, { key: 'shop', value: 'team/shop' }] }],
+    widgets: [
+      {
+        kind: 'filter',
+        title: 'Quick filter',
+        fields: [
+          { label: 'Area', var: 'bereich', type: 'select', options: [{ value: 'kern', label: 'Core' }, { value: 'shop', label: 'Shop' }], default: 'kern' },
+          { label: 'Repos', var: 'repos', type: 'multi', source: { kind: 'gitlab.projects', params: { group: '{{var:gruppe}}' }, value: 'path', label: 'name' }, default: '*' },
+        ],
+      },
+      { title: 'Tags', source: { kind: 'gitlab.tags', params: { project: '{{var:repos}}' } } },
+      { title: 'Branches', source: { kind: 'gitlab.branches', params: { project: 'team/kern/api' } } },
+    ],
+  });
+  await page.getByRole('button', { name: 'Dashboard actions' }).click();
+  await page.getByRole('menuitem', { name: 'Paste from JSON' }).click();
+  await page.locator('[data-cockpit-paste]').fill(shared);
+  // The filter's and the dynamic variables are not asked for
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await expect(page.getByRole('heading', { name: title, level: 1 })).toBeVisible();
+
+  const filter = page.locator('[data-cockpit-quickfilter]');
+  const grid = page.locator('[data-cockpit-grid]');
+  const tags = grid.getByRole('region', { name: 'Tags' });
+  // Defaults apply on open: area "Core", all of its repositories
+  await expect(filter.locator('[data-filter-field="bereich"] [data-filter-option="kern"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(filter.locator('[data-filter-field="repos"] [data-filter-option]')).toHaveCount(2);
+  await expect(tags).toContainText('team/kern/api@v1');
+  await expect(tags).toContainText('team/kern/web@v1');
+  await expect(grid.getByRole('region', { name: 'Branches' })).toContainText('main');
+  const branchReads = () => asked.filter((a) => a.kind === 'gitlab.branches').length;
+  const before = branchReads();
+
+  // Leaving out one repository asks only the widget that uses it again
+  await filter.locator('[data-filter-option="team/kern/web"]').click();
+  await expect(tags).not.toContainText('team/kern/web@v1');
+  await expect(tags).toContainText('team/kern/api@v1');
+  // Another area reads its repositories (a cascade); the old choice drops out
+  await filter.locator('[data-filter-option="shop"]').click();
+  await expect(filter.locator('[data-filter-option="team/shop/web"]')).toHaveAttribute('aria-pressed', 'false');
+  await expect(tags).not.toContainText('team/kern/api@v1');
+  expect(branchReads()).toBe(before);
+
+  // Back to default
+  await filter.locator('[data-filter-reset]').click();
+  await expect(tags).toContainText('team/kern/web@v1');
+
+  // The choice is never written to the note; "save as default" writes the defaults
+  await filter.locator('[data-filter-option="team/kern/web"]').click();
+  const note = async () => (await serverNotes(page.request)).find((n) => n.path.startsWith('_dashboard-') && n.content.includes(title))?.content ?? '';
+  await expect.poll(note).toContain('"default": "*"');
+  await filter.locator('[data-filter-save-defaults]').click();
+  await expect.poll(note).toContain('"default": "team/kern/api"');
+  await page.reload();
+  await expect(page.locator('[data-cockpit-quickfilter] [data-filter-option="team/kern/web"]')).toHaveAttribute('aria-pressed', 'false');
+
+  // The editor lists the fields with where their options come from; its preview is a working filter
+  await page.locator('[data-cockpit-quickfilter]').getByRole('button', { name: 'Actions for "Quick filter"' }).click();
+  await page.getByRole('menuitem', { name: 'Edit widget' }).click();
+  const editorDialog = page.locator('[data-cockpit-editor]');
+  await expect(editorDialog.locator('[data-filter-field-editor]')).toHaveCount(2);
+  await expect(editorDialog.locator('[data-filter-field-editor="repos"] [data-source-params]')).toHaveValue(/"group":"{{var:gruppe}}"/);
+  await expect(editorDialog.locator('[data-cockpit-quickfilter] [data-filter-option="shop"]')).toBeVisible();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  expect(await axe(page)).toEqual([]);
+  await page.keyboard.press('Escape');
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForTimeout(400);
+  expect(await axe(page)).toEqual([]);
+  if (process.env.COCKPIT_SHOTS) await page.screenshot({ path: `${process.env.COCKPIT_SHOTS}/filter-${test.info().project.name}.png`, fullPage: true });
+});

@@ -1,4 +1,4 @@
-import { applyWidget, isDashboardPath, isLayoutWidget, parseDashboardNote, type CockpitRow, type CockpitWidget, type FeatureSettings } from '@kladde/shared';
+import { applyWidget, isDashboardPath, isLayoutWidget, parseDashboardNote, resolveDashboardVars, type CockpitRow, type CockpitWidget, type FeatureSettings } from '@kladde/shared';
 import type { NoteChangeEvent } from '../NoteStore.js';
 import type { NotificationStore } from '../NotificationStore.js';
 import type { CockpitService } from './CockpitService.js';
@@ -49,7 +49,7 @@ export class CockpitWatch {
       const dashboard = e.deleted || !isDashboardPath(e.path) ? null : parseDashboardNote(e.content, this.opts.service.sourceDefsFor(e.ownerId));
       const notifying = dashboard?.widgets.filter((w): w is CockpitWidget => !isLayoutWidget(w) && w.notify) ?? [];
       if (!dashboard || !notifying.length || !this.opts.isPerson(e.ownerId)) store.dropWatch(e.noteId);
-      else store.setWatch(e.noteId, e.ownerId, dashboard.vars, notifying);
+      else store.setWatch(e.noteId, e.ownerId, resolveDashboardVars(dashboard, {}, () => null).vars, notifying);
     } catch (err) {
       console.error('Cockpit watch bookkeeping failed:', err);
     }

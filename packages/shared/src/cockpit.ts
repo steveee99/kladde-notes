@@ -47,6 +47,9 @@ export type CockpitBuiltInSourceKind =
   | 'gitlab.projects'
   | 'gitlab.groups'
   | 'gitlab.branches'
+  | 'gitlab.tags'
+  | 'gitlab.registry'
+  | 'gitlab.packages'
   | 'jira.issues'
   | 'jira.git'
   | 'gitlab.unlinked'
@@ -182,8 +185,13 @@ export interface CockpitState {
   tone: CockpitStateTone;
 }
 
-export type CockpitView = 'list' | 'table' | 'count' | 'board' | 'heatmap' | 'relations' | 'releases';
-export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'relations', 'releases'];
+export type CockpitView = 'list' | 'table' | 'count' | 'board' | 'heatmap' | 'timeline' | 'pie' | 'relations' | 'releases';
+export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'timeline', 'pie', 'relations', 'releases'];
+/** Timeline: the length of one bar */
+export type CockpitBucket = 'day' | 'week';
+export const COCKPIT_BUCKETS: CockpitBucket[] = ['day', 'week'];
+/** Timeline: how many bars (days or weeks up to today) */
+export const COCKPIT_TIMELINE_BUCKETS = { default: 14, min: 3, max: 90 };
 /**
  * Views a source offers: `relations` only for sources whose rows carry linked items, `releases` (tickets by Jira
  * release and branch) only for Jira tickets
@@ -202,8 +210,60 @@ export interface CockpitWidgetAction {
   position?: CockpitActionPosition;
 }
 
-export type CockpitLayoutKind = 'heading' | 'divider';
-export const COCKPIT_LAYOUT_KINDS: CockpitLayoutKind[] = ['heading', 'divider'];
+export type CockpitLayoutKind = 'heading' | 'divider' | 'filter';
+export const COCKPIT_LAYOUT_KINDS: CockpitLayoutKind[] = ['heading', 'divider', 'filter'];
+
+/**
+ * A field of a quick filter: what it shows and the dashboard variable it writes. The choice lives only while the
+ * dashboard is open; `default` (written by the editor or "save as default") applies whenever it opens.
+ */
+export type CockpitFilterFieldType = 'select' | 'multi' | 'toggle' | 'text';
+export const COCKPIT_FILTER_FIELD_TYPES: CockpitFilterFieldType[] = ['select', 'multi', 'toggle', 'text'];
+export interface CockpitFilterOption {
+  value: string;
+  label: string;
+}
+/** Options read from a source: the rows' `value` field goes into the variable, `label` is shown */
+export interface CockpitOptionSource {
+  kind: CockpitSourceKind;
+  params: Record<string, CockpitParamValue>;
+  value: string;
+  label?: string;
+}
+export interface CockpitFilterField {
+  id: string;
+  label: string;
+  /** The variable it writes (`{{var:<var>}}`) */
+  var: string;
+  type: CockpitFilterFieldType;
+  /** Fixed options (select, multi) */
+  options: CockpitFilterOption[];
+  /** Options from a source instead (select, multi); its parameters may use other variables (a cascade) */
+  source?: CockpitOptionSource;
+  /** The value when the dashboard opens; multi: values joined by commas, `*` for all options; toggle: `on` or `off` */
+  default: string;
+  /** Toggle: the values written when it is on and off */
+  on?: string;
+  off?: string;
+}
+/** All options of a multi field */
+export const FILTER_ALL = '*';
+export const COCKPIT_MAX_FILTER_FIELDS = 8;
+const MAX_FILTER_OPTIONS = 50;
+
+/**
+ * Dashboard variables computed instead of typed:
+ * - `map`: the value of another variable translated by a table (`kern` → `team`), else `fallback`;
+ * - `since`: today minus the span in another variable (`14d` → `2026-11-19`);
+ * - `source`: a field of the first row a source returns (the latest tag, the next release).
+ * They are worked out in order, so each one may use the variables before it.
+ */
+export type CockpitComputedVar =
+  | { name: string; from: 'map'; input: string; map: { key: string; value: string }[]; fallback?: string }
+  | { name: string; from: 'since'; input: string }
+  | { name: string; from: 'source'; source: { kind: CockpitSourceKind; params: Record<string, CockpitParamValue> }; field: string; sort?: { field: string; dir: 'asc' | 'desc' } };
+export const COCKPIT_COMPUTED_FROM = ['map', 'since', 'source'] as const;
+export const COCKPIT_MAX_COMPUTED = 12;
 
 /** Visual grouping or separator tile inside a cockpit dashboard */
 export interface CockpitLayoutWidget {
@@ -213,6 +273,8 @@ export interface CockpitLayoutWidget {
   subtitle?: string;
   /** Columns of the dashboard grid it takes (default: full width) */
   width: number;
+  /** Quick filter (`kind: 'filter'`): its fields */
+  fields?: CockpitFilterField[];
 }
 
 export interface CockpitWidget {
@@ -224,8 +286,12 @@ export interface CockpitWidget {
   limit: number;
   view: CockpitView;
   fields: string[];
-  /** Board / heatmap: the field whose values become the lanes or vertical rows */
+  /** Board / heatmap / pie: the field whose values become the lanes, rows or slices; timeline: the date field counted */
   groupBy?: string;
+  /** Timeline: one bar per day or per week */
+  bucket?: CockpitBucket;
+  /** Timeline: how many bars, ending today */
+  buckets?: number;
   /** Vertical heatmap: maximum runs (boxes) shown per row (default 10) */
   heatmapRuns?: number;
   highlight: CockpitHighlight[];
@@ -248,7 +314,10 @@ export interface CockpitWidget {
 export type CockpitDashboardItem = CockpitWidget | CockpitLayoutWidget;
 
 export const isLayoutWidget = (w: CockpitDashboardItem): w is CockpitLayoutWidget =>
-  'kind' in w && (w.kind === 'heading' || w.kind === 'divider');
+  'kind' in w && (w.kind === 'heading' || w.kind === 'divider' || w.kind === 'filter');
+
+/** A quick filter of a dashboard */
+export const isFilterWidget = (w: CockpitDashboardItem): w is CockpitLayoutWidget & { kind: 'filter'; fields: CockpitFilterField[] } => isLayoutWidget(w) && w.kind === 'filter';
 
 export interface CockpitDashboard {
   title: string;
@@ -256,6 +325,8 @@ export interface CockpitDashboard {
   refreshMinutes: number;
   /** Values for `{{var:name}}` in the widgets' parameters */
   vars: Record<string, string>;
+  /** Variables worked out when the dashboard opens and whenever what they use changes */
+  computed?: CockpitComputedVar[];
   /** Columns of the grid on wide screens (phones show one, tablets at most two) */
   columns: number;
   widgets: CockpitDashboardItem[];
@@ -290,9 +361,81 @@ const MR_FIELDS: CockpitFieldDef[] = [
   { key: 'target', label: L('Ziel-Branch', 'Target branch'), type: 'text' },
   { key: 'jira', label: L('Jira', 'Jira'), type: 'key' },
   { key: 'comments', label: L('Kommentare', 'Comments'), type: 'number' },
+  { key: 'reviewed', label: L('Review gemacht', 'Reviewed'), type: 'bool' },
+  { key: 'reviewState', label: L('Review-Stand', 'Review state'), type: 'state' },
+  { key: 'approvedBy', label: L('Freigegeben von', 'Approved by'), type: 'labels' },
+  { key: 'phase', label: L('Phase', 'Phase'), type: 'state' },
   { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
   { key: 'updated', label: L('Aktualisiert', 'Updated'), type: 'date' },
+  { key: 'merged', label: L('Gemergt am', 'Merged at'), type: 'date' },
+  { key: 'mergedBy', label: L('Gemergt von', 'Merged by'), type: 'person' },
 ];
+
+/**
+ * Merge request fields that need one more request per merge request (the reviewers' states): read only when a widget
+ * shows, filters, sorts, groups or highlights by one of them
+ */
+export const MR_REVIEW_FIELDS = ['reviewed', 'reviewState', 'approvedBy'] as const;
+
+/** Where an open merge request stands (`phase`): a draft, waiting for review, reviewed, ready to merge; or done */
+export type MrPhase = 'draft' | 'review' | 'reviewed' | 'ready' | 'merged' | 'closed';
+export const MR_PHASES: MrPhase[] = ['draft', 'review', 'reviewed', 'ready', 'merged', 'closed'];
+
+/** How far the reviewers got (`reviewState`), the furthest state of any reviewer */
+export type MrReviewState = 'approved' | 'requested_changes' | 'reviewed' | 'unreviewed' | 'none';
+
+/**
+ * The phase of a merge request. Ready means GitLab would merge it now (`detailed_merge_status` mergeable); reviewed
+ * means a reviewer looked at it or approved it; without the reviewers' states an approval alone (GitLab says it
+ * still needs one otherwise) counts too.
+ */
+export function mrPhase(mr: { state: string | null; draft: boolean; status: string | null; review?: MrReviewState | null }): MrPhase {
+  if (mr.state === 'merged') return 'merged';
+  if (mr.state === 'closed' || mr.state === 'locked') return 'closed';
+  if (mr.draft || mr.status === 'draft_status') return 'draft';
+  if (mr.status === 'mergeable') return 'ready';
+  if (mr.review === 'approved' || mr.review === 'reviewed' || mr.review === 'requested_changes') return 'reviewed';
+  return 'review';
+}
+
+/** Whether a widget uses a field anywhere (shown, filtered, sorted, grouped, highlighted) */
+export function widgetUsesField(w: Pick<CockpitWidget, 'fields' | 'filters' | 'sort' | 'groupBy' | 'highlight'>, keys: readonly string[]): boolean {
+  const has = (k: string | undefined) => !!k && keys.includes(k);
+  return w.fields.some(has) || w.filters.some((f) => has(f.field)) || has(w.sort?.field) || has(w.groupBy) || w.highlight.some((h) => has(h.when.field));
+}
+
+const TAG_FIELDS: CockpitFieldDef[] = [
+  { key: 'name', label: L('Tag', 'Tag'), type: 'key' },
+  { key: 'message', label: L('Nachricht', 'Message'), type: 'text' },
+  { key: 'commit', label: L('Commit', 'Commit'), type: 'text' },
+  { key: 'sha', label: L('SHA', 'SHA'), type: 'text' },
+  { key: 'author', label: L('Autor', 'Author'), type: 'person' },
+  { key: 'release', label: L('Release', 'Release'), type: 'bool' },
+  { key: 'protected', label: L('Geschützt', 'Protected'), type: 'bool' },
+  { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
+];
+
+const REGISTRY_FIELDS: CockpitFieldDef[] = [
+  { key: 'image', label: L('Image', 'Image'), type: 'text' },
+  { key: 'tag', label: L('Tag', 'Tag'), type: 'key' },
+  { key: 'location', label: L('Adresse', 'Location'), type: 'text' },
+  { key: 'digest', label: L('Digest', 'Digest'), type: 'text' },
+  { key: 'size', label: L('Größe (MB)', 'Size (MB)'), type: 'number' },
+  { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
+];
+
+const PACKAGE_FIELDS: CockpitFieldDef[] = [
+  { key: 'name', label: L('Paket', 'Package'), type: 'text' },
+  { key: 'version', label: L('Version', 'Version'), type: 'key' },
+  { key: 'type', label: L('Typ', 'Type'), type: 'state' },
+  { key: 'status', label: L('Status', 'Status'), type: 'state' },
+  { key: 'project', label: L('Projekt', 'Project'), type: 'text' },
+  { key: 'tags', label: L('Tags', 'Tags'), type: 'labels' },
+  { key: 'pipeline', label: L('Pipeline', 'Pipeline'), type: 'key' },
+  { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
+];
+
+const PACKAGE_TYPES = ['maven', 'npm', 'conan', 'pypi', 'composer', 'nuget', 'helm', 'golang', 'generic', 'terraform_module', 'rubygems', 'debian'];
 
 const JOB_FIELDS: CockpitFieldDef[] = [
   { key: 'name', label: L('Job', 'Job'), type: 'text' },
@@ -494,6 +637,19 @@ export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef>
       },
       { key: 'labels', label: L('Labels', 'Labels'), type: 'list', placeholder: 'backend, review' },
       { key: 'search', label: L('Suche in Titel und Beschreibung', 'Search title and description'), type: 'text' },
+      {
+        key: 'since',
+        label: L('Aktualisiert in den letzten', 'Updated within'),
+        type: 'enum',
+        options: [
+          { value: 'any', label: L('Egal (neueste 100)', 'Any (latest 100)') },
+          { value: '7d', label: L('7 Tagen', '7 days') },
+          { value: '14d', label: L('14 Tagen', '14 days') },
+          { value: '30d', label: L('30 Tagen', '30 days') },
+          { value: '90d', label: L('90 Tagen', '90 days') },
+        ],
+        hint: L('Mit Zeitraum werden bis zu 300 Merge Requests gelesen (für Zeitverläufe)', 'With a period up to 300 merge requests are read (for timelines)'),
+      },
     ],
     fields: MR_FIELDS,
     defaultFields: ['iid', 'title', 'project', 'author', 'updated'],
@@ -608,6 +764,55 @@ export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef>
     ],
     fields: BRANCH_FIELDS,
     defaultFields: ['name', 'commit', 'author', 'updated'],
+    titleField: 'name',
+  },
+  'gitlab.tags': {
+    kind: 'gitlab.tags',
+    provider: 'gitlab',
+    label: L('GitLab · Tags', 'GitLab · tags'),
+    description: L('Die Git-Tags eines Repositorys, neueste zuerst', 'The Git tags of a repository, newest first'),
+    params: [
+      { key: 'project', label: L('Repository', 'Repository'), type: 'text', placeholder: 'gruppe/repo' },
+      { key: 'search', label: L('Name enthält', 'Name contains'), type: 'text', placeholder: 'v1.', hint: L('^v1 sucht am Anfang, 1$ am Ende', '^v1 matches the start, 1$ the end') },
+    ],
+    fields: TAG_FIELDS,
+    defaultFields: ['name', 'commit', 'author', 'created'],
+    titleField: 'name',
+  },
+  'gitlab.registry': {
+    kind: 'gitlab.registry',
+    provider: 'gitlab',
+    label: L('GitLab · Container Registry', 'GitLab · container registry'),
+    description: L('Die Image-Tags der Container Registry eines Repositorys oder einer Gruppe', 'The image tags in the container registry of a repository or group'),
+    params: [
+      { key: 'project', label: L('Repository', 'Repository'), type: 'text', placeholder: 'gruppe/repo' },
+      { key: 'group', label: L('Gruppe', 'Group'), type: 'text', placeholder: 'gruppe', hint: L('Statt eines Repositorys: alle Images der Gruppe', 'Instead of a repository: all images of the group') },
+      { key: 'image', label: L('Image enthält', 'Image contains'), type: 'text', placeholder: 'api' },
+      { key: 'tag', label: L('Tag enthält', 'Tag contains'), type: 'text', placeholder: 'release' },
+    ],
+    fields: REGISTRY_FIELDS,
+    defaultFields: ['image', 'tag', 'size', 'created'],
+    titleField: 'tag',
+  },
+  'gitlab.packages': {
+    kind: 'gitlab.packages',
+    provider: 'gitlab',
+    label: L('GitLab · Package Registry', 'GitLab · package registry'),
+    description: L('Pakete (npm, Maven, PyPI, Helm, …) eines Repositorys oder einer Gruppe, neueste zuerst', 'Packages (npm, Maven, PyPI, Helm, …) of a repository or group, newest first'),
+    params: [
+      { key: 'project', label: L('Repository', 'Repository'), type: 'text', placeholder: 'gruppe/repo' },
+      { key: 'group', label: L('Gruppe', 'Group'), type: 'text', placeholder: 'gruppe', hint: L('Statt eines Repositorys: alle Pakete der Gruppe', 'Instead of a repository: all packages of the group') },
+      { key: 'name', label: L('Name enthält', 'Name contains'), type: 'text' },
+      {
+        key: 'type',
+        label: L('Typ', 'Type'),
+        type: 'enum',
+        default: 'any',
+        options: [{ value: 'any', label: L('Alle', 'All') }, ...PACKAGE_TYPES.map((t) => ({ value: t, label: L(t, t) }))],
+      },
+    ],
+    fields: PACKAGE_FIELDS,
+    defaultFields: ['name', 'version', 'type', 'created'],
     titleField: 'name',
   },
   'jira.issues': {
@@ -789,6 +994,9 @@ export function newWidgetId(): string {
   return `w${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}${idCounter.toString(36)}`;
 }
 
+/** A source's parameters checked against its definition (after placeholders were filled in, too) */
+export const normalizeSourceParams = (kind: CockpitSourceKind, raw: unknown, extra?: readonly CockpitSourceDef[]): Record<string, CockpitParamValue> => normalizeParams(kind, raw, extra);
+
 function normalizeParams(kind: CockpitSourceKind, raw: unknown, extra?: readonly CockpitSourceDef[]): Record<string, CockpitParamValue> {
   const input = obj(raw) ?? {};
   const defList = sourceDef(kind, extra)?.params;
@@ -813,6 +1021,11 @@ function normalizeParams(kind: CockpitSourceKind, raw: unknown, extra?: readonly
     const v = input[def.key];
     if (v === undefined || v === null || v === '') {
       if (def.default !== undefined) out[def.key] = def.default;
+      continue;
+    }
+    // A placeholder stays as written; the server checks the value once it is filled in
+    if (typeof v === 'string' && v.includes('{{') && def.type !== 'list') {
+      out[def.key] = clean(v, 1000);
       continue;
     }
     switch (def.type) {
@@ -911,20 +1124,127 @@ function normalizeWidgetActions(raw: unknown): CockpitWidgetAction[] {
 }
 
 /** A visual grouping/separator widget from untrusted JSON; null when it is not one */
-export function normalizeLayoutWidget(raw: unknown): CockpitLayoutWidget | null {
+export function normalizeLayoutWidget(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitLayoutWidget | null {
   const w = obj(raw);
-  if (!w || (w.kind !== 'heading' && w.kind !== 'divider')) return null;
+  if (!w || (w.kind !== 'heading' && w.kind !== 'divider' && w.kind !== 'filter')) return null;
   const kind = w.kind;
   const title = clean(w.title, 120);
   if (kind === 'heading' && !title) return null;
   const subtitle = kind === 'heading' ? clean(w.subtitle, 240) : '';
+  const fields = kind === 'filter' ? normalizeFilterFields(w.fields, extra) : [];
   return {
     id: /^[A-Za-z0-9_-]{1,40}$/.test(str(w.id)) ? str(w.id) : newWidgetId(),
     kind,
     title,
     ...(subtitle ? { subtitle } : {}),
     width: columnsOf(w.width, COCKPIT_MAX_COLUMNS),
+    ...(kind === 'filter' ? { fields } : {}),
   };
+}
+
+const VAR_KEY_RE = /^[\p{L}\p{N}_.-]{1,60}$/u;
+
+function normalizeOptions(raw: unknown): CockpitFilterOption[] {
+  const seen = new Set<string>();
+  const out: CockpitFilterOption[] = [];
+  for (const o of Array.isArray(raw) ? raw : []) {
+    const x = obj(o);
+    const value = clean(x ? x.value : o, 200);
+    if (!value || value.includes(',') || seen.has(value)) continue;
+    seen.add(value);
+    out.push({ value, label: clean(x?.label, 120) || value });
+    if (out.length >= MAX_FILTER_OPTIONS) break;
+  }
+  return out;
+}
+
+function normalizeOptionSource(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitOptionSource | undefined {
+  const o = obj(raw);
+  if (!o || !isCockpitSourceKind(o.kind)) return undefined;
+  const kind = o.kind;
+  const def = sourceDef(kind, extra);
+  const field = (k: unknown) => {
+    const f = clean(k, 60);
+    return f && (def ? !!fieldDef(kind, f, extra) : /^[A-Za-z0-9_.-]{1,60}$/.test(f)) ? f : '';
+  };
+  const value = field(o.value) || def?.titleField || '';
+  if (!value) return undefined;
+  const label = field(o.label);
+  return { kind, params: normalizeParams(kind, o.params, extra), value, ...(label && label !== value ? { label } : {}) };
+}
+
+/** The fields of a quick filter from untrusted JSON: each with a unique variable */
+export function normalizeFilterFields(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitFilterField[] {
+  const vars = new Set<string>();
+  const out: CockpitFilterField[] = [];
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const f = obj(item);
+    if (!f) continue;
+    const name = clean(f.var, 60);
+    if (!VAR_KEY_RE.test(name) || name.startsWith('this.') || vars.has(name)) continue;
+    vars.add(name);
+    const type = COCKPIT_FILTER_FIELD_TYPES.includes(f.type as CockpitFilterFieldType) ? (f.type as CockpitFilterFieldType) : 'select';
+    const source = type === 'select' || type === 'multi' ? normalizeOptionSource(f.source, extra) : undefined;
+    const options = type === 'select' || type === 'multi' ? normalizeOptions(f.options) : [];
+    let def = clean(f.default, 1000);
+    if (type === 'toggle') def = def === 'on' ? 'on' : 'off';
+    if (type === 'multi' && def !== FILTER_ALL) def = [...new Set(def.split(',').map((x) => x.trim()).filter(Boolean))].join(',');
+    out.push({
+      id: /^[A-Za-z0-9_-]{1,40}$/.test(str(f.id)) ? str(f.id) : newWidgetId(),
+      label: clean(f.label, 80) || name,
+      var: name,
+      type,
+      options,
+      ...(source ? { source } : {}),
+      default: def,
+      ...(type === 'toggle' ? { on: clean(f.on, 200) || 'true', off: clean(f.off, 200) || 'false' } : {}),
+    });
+    if (out.length >= COCKPIT_MAX_FILTER_FIELDS) break;
+  }
+  return out;
+}
+
+/** Dynamic variables from untrusted JSON; a name may only be defined once */
+export function normalizeComputed(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitComputedVar[] {
+  const names = new Set<string>();
+  const out: CockpitComputedVar[] = [];
+  for (const item of Array.isArray(raw) ? raw : []) {
+    const c = obj(item);
+    const name = clean(c?.name, 60);
+    if (!c || !VAR_KEY_RE.test(name) || name.startsWith('this.') || names.has(name)) continue;
+    const input = clean(c.input, 60);
+    if (c.from === 'map' && VAR_KEY_RE.test(input)) {
+      const map = (Array.isArray(c.map) ? c.map : Object.entries(obj(c.map) ?? {}).map(([key, value]) => ({ key, value })))
+        .map((m) => obj(m))
+        .filter((m): m is Obj => !!m)
+        .map((m) => ({ key: clean(m.key, 200), value: clean(m.value, 500) }))
+        .filter((m) => m.key)
+        .slice(0, 50);
+      const fallback = clean(c.fallback, 500);
+      out.push({ name, from: 'map', input, map, ...(fallback ? { fallback } : {}) });
+    } else if (c.from === 'since' && VAR_KEY_RE.test(input)) {
+      out.push({ name, from: 'since', input });
+    } else if (c.from === 'source') {
+      const src = obj(c.source);
+      if (!src || !isCockpitSourceKind(src.kind)) continue;
+      const kind = src.kind;
+      const field = clean(c.field, 60);
+      const def = sourceDef(kind, extra);
+      if (!field || (def && !fieldDef(kind, field, extra))) continue;
+      const sort = obj(c.sort);
+      const sortField = clean(sort?.field, 60);
+      out.push({
+        name,
+        from: 'source',
+        source: { kind, params: normalizeParams(kind, src.params, extra) },
+        field,
+        ...(sortField && (!def || fieldDef(kind, sortField, extra)) ? { sort: { field: sortField, dir: sort?.dir === 'asc' ? ('asc' as const) : ('desc' as const) } } : {}),
+      });
+    } else continue;
+    names.add(name);
+    if (out.length >= COCKPIT_MAX_COMPUTED) break;
+  }
+  return out;
 }
 
 /** A widget from untrusted JSON (a paste, a note, a request); null when it is not one */
@@ -959,6 +1279,10 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     })
     .filter((h): h is CockpitHighlight => !!h)
     .slice(0, MAX_FILTERS);
+  const rawBuckets = Math.round(Number(w.buckets));
+  const buckets =
+    Number.isFinite(rawBuckets) && rawBuckets >= COCKPIT_TIMELINE_BUCKETS.min ? Math.min(COCKPIT_TIMELINE_BUCKETS.max, rawBuckets) : undefined;
+  const bucket = COCKPIT_BUCKETS.includes(w.bucket as CockpitBucket) ? (w.bucket as CockpitBucket) : undefined;
   const states = (Array.isArray(w.states) ? w.states : []).map(normalizeState).filter((x): x is CockpitState => !!x).slice(0, MAX_STATES);
   const actions = normalizeWidgetActions(w.actions);
   const params = normalizeParams(kind, source.params, extra);
@@ -984,6 +1308,8 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     fields: fields.length ? fields : [...(def?.defaultFields ?? [])],
     ...(known(w.groupBy) ? { groupBy: w.groupBy as string } : {}),
     ...(heatmapRuns !== undefined ? { heatmapRuns } : {}),
+    ...(view === 'timeline' && bucket ? { bucket } : {}),
+    ...(view === 'timeline' && buckets !== undefined ? { buckets } : {}),
     highlight,
     states,
     notify: w.notify === true,
@@ -997,7 +1323,7 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
 }
 
 export function normalizeDashboardItem(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitDashboardItem | null {
-  return normalizeLayoutWidget(raw) ?? normalizeWidget(raw, extra);
+  return normalizeLayoutWidget(raw, extra) ?? normalizeWidget(raw, extra);
 }
 
 export function normalizeDashboard(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitDashboard {
@@ -1013,10 +1339,12 @@ export function normalizeDashboard(raw: unknown, extra?: readonly CockpitSourceD
     .filter((w): w is CockpitDashboardItem => !!w)
     .map((w) => (seen.has(w.id) ? { ...w, id: newWidgetId() } : (seen.add(w.id), w)))
     .slice(0, COCKPIT_MAX_WIDGETS);
+  const computed = normalizeComputed(d.computed, extra);
   return {
     title: clean(d.title, 120) || 'Dashboard',
     refreshMinutes: Number.isFinite(refresh) && refresh >= 0 ? Math.min(120, refresh) : 5,
     vars,
+    ...(computed.length ? { computed } : {}),
     columns: columnsOf(d.columns, 2),
     widgets,
   };
@@ -1033,11 +1361,29 @@ export function blankWidget(kind: CockpitSourceKind, lang: 'de' | 'en' = 'de', e
 
 /** A new grouping or separator widget with its defaults */
 export function blankLayoutWidget(kind: CockpitLayoutKind, width = COCKPIT_MAX_COLUMNS, lang: 'de' | 'en' = 'de'): CockpitLayoutWidget {
+  const de = lang === 'de';
   return {
     id: newWidgetId(),
     kind,
-    title: kind === 'heading' ? (lang === 'de' ? 'Abschnitt' : 'Section') : '',
-    width: Math.max(1, Math.min(COCKPIT_MAX_COLUMNS, width)),
+    title: kind === 'heading' ? (de ? 'Abschnitt' : 'Section') : kind === 'filter' ? (de ? 'Schnellfilter' : 'Quick filter') : '',
+    width: kind === 'filter' ? COCKPIT_MAX_COLUMNS : Math.max(1, Math.min(COCKPIT_MAX_COLUMNS, width)),
+    ...(kind === 'filter'
+      ? {
+          fields: normalizeFilterFields([
+            {
+              label: de ? 'Zeitraum' : 'Period',
+              var: 'zeitraum',
+              type: 'select',
+              options: [
+                { value: '7d', label: de ? '7 Tage' : '7 days' },
+                { value: '14d', label: de ? '14 Tage' : '14 days' },
+                { value: '30d', label: de ? '30 Tage' : '30 days' },
+              ],
+              default: '14d',
+            },
+          ]),
+        }
+      : {}),
   };
 }
 
@@ -1084,9 +1430,10 @@ export function cockpitBlockMarkdown(w: CockpitWidget): string {
 }
 
 /** The dashboard variables its widgets use (`{{var:x}}`, not note properties), in order of first use */
-export function dashboardVariables(widgets: readonly CockpitDashboardItem[]): string[] {
+export function dashboardVariables(widgets: readonly CockpitDashboardItem[], computed: readonly CockpitComputedVar[] = []): string[] {
+  const defined = definedVariables({ widgets: [...widgets], computed: [...computed] });
   const names = new Set<string>();
-  for (const w of widgets) if (!isLayoutWidget(w)) for (const n of widgetVariables(w)) if (!n.startsWith('this.')) names.add(n);
+  for (const w of widgets) if (!isLayoutWidget(w)) for (const n of widgetVariables(w)) if (!n.startsWith('this.') && !defined.has(n)) names.add(n);
   return [...names];
 }
 
@@ -1095,9 +1442,14 @@ export function dashboardVariables(widgets: readonly CockpitDashboardItem[]): st
  * the colleague fills in their own, or with their values when `withValues` is set.
  */
 export function shareDashboard(d: CockpitDashboard, opts: { withValues?: boolean } = {}): string {
-  const names = [...new Set([...Object.keys(d.vars), ...dashboardVariables(d.widgets)])];
+  const defined = definedVariables(d);
+  const names = [...new Set([...Object.keys(d.vars).filter((k) => !defined.has(k)), ...dashboardVariables(d.widgets, d.computed)])];
   const vars = Object.fromEntries(names.map((k) => [k, opts.withValues ? (d.vars[k] ?? '') : '']));
-  return JSON.stringify({ kladde: SHARE_DASHBOARD, v: 1, title: d.title, refreshMinutes: d.refreshMinutes, columns: d.columns, vars, widgets: d.widgets.map(stripId) }, null, 2);
+  return JSON.stringify(
+    { kladde: SHARE_DASHBOARD, v: 1, title: d.title, refreshMinutes: d.refreshMinutes, columns: d.columns, vars, ...(d.computed?.length ? { computed: d.computed } : {}), widgets: d.widgets.map(stripId) },
+    null,
+    2
+  );
 }
 
 export type SharedCockpit = { kind: 'widgets'; widgets: CockpitDashboardItem[] } | { kind: 'dashboard'; dashboard: CockpitDashboard };
@@ -1129,7 +1481,7 @@ export function readShared(text: string, extra?: readonly CockpitSourceDef[]): S
 
 // ------------------------------------------------------------------ blocks in notes
 
-const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'builtInActionsPosition', 'v']);
+const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'bucket', 'buckets', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'builtInActionsPosition', 'v']);
 
 const yamlText = (v: YamlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
 
@@ -1175,6 +1527,8 @@ export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef
     limit: yamlText(y.limit),
     groupBy: yamlText(y.groupBy),
     heatmapRuns: yamlText(y.heatmapRuns),
+    bucket: yamlText(y.bucket),
+    buckets: yamlText(y.buckets),
     width: yamlText(y.width),
     states: Array.isArray(y.states) ? y.states : [],
     ...(Array.isArray(y.filters) ? { filters: y.filters } : {}),
@@ -1328,7 +1682,8 @@ export function resolveParams(params: Record<string, CockpitParamValue>, vars: R
   const out: Record<string, CockpitParamValue> = {};
   for (const [k, v] of Object.entries(params)) {
     if (typeof v === 'string') out[k] = fill(v);
-    else if (Array.isArray(v)) out[k] = v.map(fill).filter(Boolean);
+    // A list item filled from a multi-value variable (`a,b`) becomes several items
+    else if (Array.isArray(v)) out[k] = v.flatMap((x) => (x.includes('{{') ? fill(x).split(',').map((y) => y.trim()) : [fill(x)])).filter(Boolean);
     else out[k] = v;
   }
   return { params: out, missing: [...missing] };
@@ -1507,6 +1862,16 @@ export function builtInWidgetActions(
     if (project && isSafePath(project)) {
       return [{ id: 'open-branches', label: L('Branches öffnen', 'Open branches'), url: `${gl}/${encPath(project)}/-/branches`, icon: 'branch' }];
     }
+    return [];
+  }
+
+  if ((kind === 'gitlab.tags' || kind === 'gitlab.registry' || kind === 'gitlab.packages') && gl) {
+    const project = resolveMe(params.project);
+    const group = resolveMe(params.group);
+    const page = kind === 'gitlab.tags' ? 'tags' : kind === 'gitlab.registry' ? 'container_registry' : 'packages';
+    const label = kind === 'gitlab.tags' ? L('Tags öffnen', 'Open tags') : kind === 'gitlab.registry' ? L('Registry öffnen', 'Open registry') : L('Pakete öffnen', 'Open packages');
+    if (project && isSafePath(project)) return [{ id: `open-${page}`, label, url: `${gl}/${encPath(project)}/-/${page}`, icon: kind === 'gitlab.tags' ? 'branch' : 'project' }];
+    if (kind !== 'gitlab.tags' && group && isSafePath(group)) return [{ id: `open-${page}`, label, url: `${gl}/groups/${encPath(group)}/-/${page}`, icon: 'group' }];
     return [];
   }
 
@@ -1780,4 +2145,342 @@ export function defaultDashboard(lang: 'de' | 'en' = 'de'): CockpitDashboard {
     ],
   };
   return normalizeDashboard(raw);
+}
+
+/** The date fields of a source (what a timeline can count by) */
+export const dateFieldsOf = (def: Pick<CockpitSourceDef, 'fields'> | undefined): CockpitFieldDef[] => (def?.fields ?? []).filter((f) => f.type === 'date');
+
+/** Bars of a timeline: counts of rows by the day or week (Monday) of a date field, the last `buckets` up to `now` */
+export function timelineBuckets(
+  rows: readonly CockpitRow[],
+  field: string,
+  bucket: CockpitBucket = 'day',
+  buckets = COCKPIT_TIMELINE_BUCKETS.default,
+  now = Date.now()
+): { start: number; count: number; ids: string[] }[] {
+  const startOf = (t: number): number => {
+    const d = new Date(t);
+    d.setHours(0, 0, 0, 0);
+    if (bucket === 'week') d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+    return d.getTime();
+  };
+  const step = (t: number, n: number): number => {
+    const d = new Date(t);
+    d.setDate(d.getDate() + n * (bucket === 'week' ? 7 : 1));
+    return startOf(d.getTime());
+  };
+  const last = startOf(now);
+  const out = Array.from({ length: buckets }, (_, i) => ({ start: step(last, i - buckets + 1), count: 0, ids: [] as string[] }));
+  const index = new Map(out.map((b, i) => [b.start, i]));
+  for (const r of rows) {
+    const v = r.values[field];
+    if (typeof v !== 'number' || !Number.isFinite(v)) continue;
+    const i = index.get(startOf(v));
+    if (i === undefined) continue;
+    out[i].count++;
+    out[i].ids.push(r.id);
+  }
+  return out;
+}
+
+/** Slices of a pie: rows counted by the value of a field (lists count once per entry), largest first */
+export function pieSlices(rows: readonly CockpitRow[], field: string): { value: string; count: number }[] {
+  const counts = new Map<string, number>();
+  for (const r of rows) {
+    const v = r.values[field];
+    const keys = Array.isArray(v) ? (v.length ? v : ['']) : [v === null || v === undefined ? '' : String(v)];
+    for (const k of keys) counts.set(k, (counts.get(k) ?? 0) + 1);
+  }
+  return [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : 1));
+}
+
+/** The dashboard of one repository: merge requests and reviews, merges per day, CI, branches, tags and registries */
+export function repoDashboard(project: string, lang: 'de' | 'en' = 'de'): CockpitDashboard {
+  const de = lang === 'de';
+  const repo = project.trim().replace(/^\/+|\/+$/g, '');
+  const name = repo.slice(repo.lastIndexOf('/') + 1) || repo;
+  const p = { project: '{{var:repo}}' };
+  const open = { kind: 'gitlab.mrs', params: { ...p, scope: 'all', state: 'opened' } };
+  const raw = {
+    title: `Repo · ${name || 'Repository'}`,
+    refreshMinutes: 5,
+    columns: 2,
+    vars: { repo },
+    widgets: [
+      { kind: 'heading', title: de ? 'Merge Requests' : 'Merge requests', ...(repo ? { subtitle: repo } : {}) },
+      {
+        title: de ? 'Offene Merge Requests' : 'Open merge requests',
+        source: open,
+        view: 'count',
+        states: [
+          { op: 'eq', value: 0, label: de ? 'Nichts offen' : 'Nothing open', icon: 'check', tone: 'green' },
+          { op: 'gt', value: 10, label: '', icon: 'warning', tone: 'amber' },
+        ],
+      },
+      {
+        title: de ? 'Offene MRs nach Phase' : 'Open MRs by phase',
+        source: open,
+        view: 'pie',
+        groupBy: 'phase',
+        fields: ['iid', 'title', 'phase'],
+        limit: 300,
+      },
+      {
+        title: de ? 'Merges pro Tag' : 'Merges per day',
+        source: { kind: 'gitlab.mrs', params: { ...p, scope: 'all', state: 'merged', since: '30d' } },
+        view: 'timeline',
+        groupBy: 'merged',
+        bucket: 'day',
+        buckets: 30,
+        fields: ['iid', 'title', 'merged'],
+        limit: 300,
+        width: 2,
+      },
+      {
+        title: de ? 'Offene Merge Requests' : 'Open merge requests',
+        source: open,
+        view: 'table',
+        fields: ['iid', 'title', 'author', 'reviewers', 'reviewed', 'phase', 'conflicts', 'updated'],
+        sort: { field: 'updated', dir: 'desc' },
+        highlight: [
+          { when: { field: 'conflicts', op: 'eq', value: 'true' }, tone: 'red' },
+          { when: { field: 'updated', op: 'older_than', value: '7d' }, tone: 'amber' },
+        ],
+        limit: 50,
+        width: 2,
+      },
+      { kind: 'heading', title: 'CI' },
+      {
+        title: de ? 'CI-Jobs (letzte Läufe)' : 'CI jobs (recent runs)',
+        source: { kind: 'gitlab.jobs', params: { projects: ['{{var:repo}}'], since: '3d', latestOnly: false } },
+        view: 'heatmap',
+        groupBy: 'name',
+        heatmapRuns: 15,
+        fields: ['name', 'status', 'ref', 'finished'],
+        limit: 200,
+        v: 2,
+      },
+      {
+        title: de ? 'Fehlgeschlagene Jobs' : 'Failed jobs',
+        source: { kind: 'gitlab.jobs', params: { projects: ['{{var:repo}}'], since: '24h', latestOnly: true } },
+        filters: [{ field: 'status', op: 'eq', value: 'failed' }],
+        view: 'count',
+        states: [
+          { op: 'eq', value: 0, label: de ? 'Alles grün' : 'All green', icon: 'check', tone: 'green' },
+          { op: 'gt', value: 0, label: de ? '{{count}} fehlgeschlagen' : '{{count}} failed', icon: 'error', tone: 'red' },
+        ],
+        v: 2,
+      },
+      { kind: 'heading', title: de ? 'Stände und Artefakte' : 'Versions and artifacts' },
+      {
+        title: de ? 'Neueste Tags' : 'Latest tags',
+        source: { kind: 'gitlab.tags', params: p },
+        fields: ['name', 'commit', 'created'],
+        limit: 10,
+      },
+      {
+        title: de ? 'Zuletzt geänderte Branches' : 'Recently changed branches',
+        source: { kind: 'gitlab.branches', params: p },
+        fields: ['name', 'author', 'updated'],
+        sort: { field: 'updated', dir: 'desc' },
+        limit: 10,
+      },
+      {
+        title: de ? 'Container-Images' : 'Container images',
+        source: { kind: 'gitlab.registry', params: p },
+        fields: ['image', 'tag', 'size', 'created'],
+        sort: { field: 'created', dir: 'desc' },
+        limit: 10,
+      },
+      {
+        title: de ? 'Pakete' : 'Packages',
+        source: { kind: 'gitlab.packages', params: p },
+        fields: ['name', 'version', 'type', 'created'],
+        sort: { field: 'created', dir: 'desc' },
+        limit: 10,
+      },
+    ],
+  };
+  return normalizeDashboard(raw);
+}
+
+// ------------------------------------------------------------------ quick filters and dynamic variables
+
+/** Variables the dashboard's quick filters and dynamic variables set (not typed by hand) */
+export function definedVariables(d: Pick<CockpitDashboard, 'widgets' | 'computed'>): Set<string> {
+  const out = new Set<string>();
+  for (const w of d.widgets) if (isFilterWidget(w)) for (const f of w.fields) out.add(f.var);
+  for (const c of d.computed ?? []) out.add(c.name);
+  return out;
+}
+
+/** The request behind a field's options or a dynamic variable: a plain widget of the source (no look) */
+export function lookupWidget(id: string, source: { kind: CockpitSourceKind; params: Record<string, CockpitParamValue> }, sort?: { field: string; dir: 'asc' | 'desc' }, limit = COCKPIT_LIMIT.max): CockpitWidget {
+  return {
+    id,
+    title: id,
+    source: { kind: source.kind, params: source.params },
+    filters: [],
+    ...(sort ? { sort } : {}),
+    limit,
+    view: 'list',
+    fields: [],
+    highlight: [],
+    states: [],
+    notify: false,
+    width: 1,
+  };
+}
+
+const asOption = (v: CockpitValue | undefined): string => (v === null || v === undefined ? '' : Array.isArray(v) ? (v[0] ?? '') : String(v)).trim();
+
+/** The options a source's rows give a field: distinct values (no commas), in the rows' order */
+export function optionsFromRows(src: CockpitOptionSource, rows: readonly CockpitRow[]): CockpitFilterOption[] {
+  const seen = new Set<string>();
+  const out: CockpitFilterOption[] = [];
+  for (const r of rows) {
+    const value = asOption(r.values[src.value]);
+    if (!value || value.includes(',') || seen.has(value)) continue;
+    seen.add(value);
+    out.push({ value, label: (src.label && asOption(r.values[src.label])) || value });
+    if (out.length >= MAX_FILTER_OPTIONS) break;
+  }
+  return out;
+}
+
+/** `YYYY-MM-DD` of a time in local time */
+const isoDay = (t: number): string => {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+export interface DashboardVarsResult {
+  /** The variables the widgets see: typed values, then the filters' values, then the dynamic variables */
+  vars: Record<string, string>;
+  /** Options of each select or multi field by field id; null while its source is not read yet */
+  options: Record<string, CockpitFilterOption[] | null>;
+  /** The value of each field by field id (multi: joined by commas) */
+  values: Record<string, string>;
+  /** Source reads still needed (options, dynamic variables); run them and resolve again */
+  requests: { widget: CockpitWidget; vars: Record<string, string> }[];
+  /** Variables that have no value yet because a read is missing or a variable they use is unset */
+  pending: string[];
+}
+
+/**
+ * The variables of an open dashboard. `selection` holds what the person picked while it is open (by variable name);
+ * fields without one take their default. `rows` returns a read's rows or null while it is missing. Fields and dynamic
+ * variables may use each other (a field's options from a source with another variable; a dynamic variable from a
+ * field), so they are worked out in rounds until nothing changes.
+ */
+export function resolveDashboardVars(
+  d: Pick<CockpitDashboard, 'vars' | 'widgets' | 'computed'>,
+  selection: Record<string, string>,
+  rows: (w: CockpitWidget, vars: Record<string, string>) => readonly CockpitRow[] | null,
+  now = Date.now()
+): DashboardVarsResult {
+  const fields = d.widgets.filter(isFilterWidget).flatMap((w) => w.fields);
+  const computed = d.computed ?? [];
+  const vars: Record<string, string> = { ...d.vars };
+  const options: Record<string, CockpitFilterOption[] | null> = {};
+  const values: Record<string, string> = {};
+  const requests = new Map<string, { widget: CockpitWidget; vars: Record<string, string> }>();
+  const pending = new Set<string>();
+
+  const read = (w: CockpitWidget): readonly CockpitRow[] | null => {
+    const used = Object.fromEntries(widgetVariables(w).map((k) => [k, vars[k] ?? '']));
+    const got = rows(w, { ...vars });
+    if (!got) requests.set(JSON.stringify([w.source, w.sort ?? null, used]), { widget: w, vars: { ...vars } });
+    return got;
+  };
+
+  const fieldValue = (f: CockpitFilterField): string | null => {
+    const picked = selection[f.var];
+    if (f.type === 'toggle') return (picked ?? (f.default === 'on' ? f.on : f.off)) ?? '';
+    if (f.type === 'text') return picked ?? f.default;
+    let opts: CockpitFilterOption[] | null = f.options;
+    if (f.source) {
+      if (resolveParams(f.source.params, vars).missing.length) opts = null;
+      else {
+        const got = read(lookupWidget(`filter-${f.id}`, { kind: f.source.kind, params: f.source.params }));
+        opts = got ? optionsFromRows(f.source, got) : null;
+      }
+    }
+    options[f.id] = opts;
+    if (!opts) return null;
+    const known = new Set(opts.map((o) => o.value));
+    if (f.type === 'select') {
+      if (picked !== undefined && (picked === '' || known.has(picked))) return picked;
+      return known.has(f.default) ? f.default : (opts[0]?.value ?? '');
+    }
+    // multi: what is not offered (any more) drops out
+    const chosen = picked ?? (f.default === FILTER_ALL ? opts.map((o) => o.value).join(',') : f.default);
+    return chosen
+      .split(',')
+      .map((x) => x.trim())
+      .filter((x) => known.has(x))
+      .join(',');
+  };
+
+  const computedValue = (c: CockpitComputedVar): string | null => {
+    if (c.from === 'map') {
+      const v = vars[c.input];
+      if (v === undefined) return null;
+      return c.map.find((m) => m.key === v)?.value ?? c.fallback ?? '';
+    }
+    if (c.from === 'since') {
+      const v = vars[c.input];
+      if (v === undefined) return null;
+      const span = parseSpan(v);
+      return span === null ? '' : isoDay(now - span);
+    }
+    const { missing } = resolveParams(c.source.params, vars);
+    if (missing.length) return null;
+    const got = read(lookupWidget(`var-${c.name}`, c.source, c.sort));
+    if (!got) return null;
+    const first = c.sort ? applyWidget(got, { filters: [], sort: c.sort, limit: 1 }, now).rows[0] : got[0];
+    const v = first?.values[c.field];
+    return v === null || v === undefined ? '' : Array.isArray(v) ? v.join(',') : typeof v === 'number' && fieldDef(c.source.kind, c.field)?.type === 'date' ? isoDay(v) : String(v);
+  };
+
+  for (let round = 0; round < 6; round++) {
+    let changed = false;
+    requests.clear();
+    pending.clear();
+    for (const f of fields) {
+      const v = fieldValue(f);
+      if (v === null) {
+        pending.add(f.var);
+        if (f.var in vars && !(f.var in d.vars)) {
+          delete vars[f.var];
+          changed = true;
+        }
+        continue;
+      }
+      values[f.id] = v;
+      if (vars[f.var] !== v) {
+        vars[f.var] = v;
+        changed = true;
+      }
+    }
+    for (const c of computed) {
+      const v = computedValue(c);
+      if (v === null) {
+        pending.add(c.name);
+        continue;
+      }
+      if (vars[c.name] !== v) {
+        vars[c.name] = v;
+        changed = true;
+      }
+    }
+    if (!changed) break;
+  }
+  return { vars, options, values, requests: [...requests.values()], pending: [...pending] };
+}
+
+/** A multi field's value with one option switched */
+export function toggleFilterValue(current: string, value: string): string {
+  const list = current.split(',').map((x) => x.trim()).filter(Boolean);
+  return (list.includes(value) ? list.filter((x) => x !== value) : [...list, value]).join(',');
 }

@@ -1,4 +1,4 @@
-import { adfToMarkdown, jiraWikiToMarkdown, mentionsTicket, namesAnyTicket, releaseBranchMatcher, trimChar, type TicketBranch, type CockpitBuild, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
+import { adfToMarkdown, jiraWikiToMarkdown, mentionsTicket, mrPhase, type MrReviewState, namesAnyTicket, releaseBranchMatcher, trimChar, type TicketBranch, type CockpitBuild, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
 import { RemoteError, type RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
 import type { HttpTransport } from '../confluence/ConfluenceClient.js';
@@ -106,7 +106,38 @@ export async function gitlabWhoAmI(a: GitlabAccess): Promise<{ username: string;
 /** Fills `{{me}}` with the connected account */
 const me = (s: string, username: string) => s.replace(/\{\{\s*me\s*\}\}/g, username);
 
-export async function gitlabMergeRequests(a: GitlabAccess, p: Params): Promise<CockpitRow[]> {
+const MR_SPAN_DAYS: Record<string, number> = { '7d': 7, '14d': 14, '30d': 30, '90d': 90 };
+/** Pages of 100 read when a period is set (timelines over merged requests) */
+const MR_PAGES = 3;
+/** At most this many merge requests get their reviewers' states read (two requests each) */
+const MR_REVIEW_MAX = 60;
+
+/** The furthest state of any reviewer, and who approved */
+async function mrReviews(a: GitlabAccess, projectId: number, iid: number): Promise<{ state: MrReviewState; approvedBy: string[] } | null> {
+  const base = `/projects/${projectId}/merge_requests/${iid}`;
+  const [reviewers, approvals] = await Promise.all([gitlabGet(a, `${base}/reviewers`, 256 * 1024).catch(() => null), gitlabGet(a, `${base}/approvals`, 256 * 1024).catch(() => null)]);
+  if (!Array.isArray(reviewers) && !obj(approvals)) return null;
+  const approved = obj(approvals)?.approved_by;
+  const approvedBy = names(Array.isArray(approved) ? approved.map((x) => obj(x)?.user) : []);
+  const states = Array.isArray(reviewers) ? reviewers.map((r) => text(obj(r)?.state, 40) ?? '') : [];
+  const state: MrReviewState =
+    approvedBy.length || states.includes('approved')
+      ? 'approved'
+      : states.includes('requested_changes')
+        ? 'requested_changes'
+        : states.some((x) => x === 'reviewed' || x === 'review_started')
+          ? 'reviewed'
+          : states.length
+            ? 'unreviewed'
+            : 'none';
+  return { state, approvedBy };
+}
+
+/**
+ * Merge requests of the user, a project, a group or everything visible. With a period (`since`) up to `MR_PAGES`
+ * pages; with `reviews` the reviewers' states of each merge request (two more requests each, at most `MR_REVIEW_MAX`).
+ */
+export async function gitlabMergeRequests(a: GitlabAccess, p: Params, opts: { reviews?: boolean; now?: number } = {}): Promise<{ rows: CockpitRow[]; partial: boolean }> {
   const origin = new URL(a.host.url).origin;
   const project = me(param(p, 'project'), a.connection.username);
   const group = me(param(p, 'group'), a.connection.username);
@@ -126,9 +157,19 @@ export async function gitlabMergeRequests(a: GitlabAccess, p: Params): Promise<C
   if (labels.length) q.set('labels', labels.join(','));
   const search = me(param(p, 'search'), a.connection.username);
   if (search) q.set('search', search.slice(0, 200));
-  const data = await gitlabGet(a, `${base}?${q.toString().replace(/\+/g, '%20')}`);
-  if (!Array.isArray(data)) throw new CockpitError('unreachable');
-  return data.slice(0, 100).flatMap((raw): CockpitRow[] => {
+  const days = MR_SPAN_DAYS[param(p, 'since')];
+  if (days) q.set('updated_after', new Date((opts.now ?? Date.now()) - days * 86_400_000).toISOString());
+  const raws: unknown[] = [];
+  let partial = false;
+  for (let page = 1; page <= (days ? MR_PAGES : 1); page++) {
+    q.set('page', String(page));
+    const data = await gitlabGet(a, `${base}?${q.toString().replace(/\+/g, '%20')}`, 4 * 1024 * 1024);
+    if (!Array.isArray(data)) throw new CockpitError('unreachable');
+    raws.push(...data.slice(0, 100));
+    if (data.length < 100) break;
+    if (page === (days ? MR_PAGES : 1) && days) partial = true;
+  }
+  const rows = raws.flatMap((raw): CockpitRow[] => {
     const mr = obj(raw);
     const iid = num(mr?.iid);
     const projectId = num(mr?.project_id);
@@ -141,6 +182,10 @@ export async function gitlabMergeRequests(a: GitlabAccess, p: Params): Promise<C
     const author = text(obj(mr.author)?.username, 100);
     const mrUrl = pageUrl(mr.web_url, origin);
     const projectUrl = projectPath && isPath(projectPath) ? `${origin}/${encSegs(projectPath)}` : undefined;
+    const mrState = text(mr.state, 40);
+    const status = text(mr.detailed_merge_status, 60) ?? text(mr.merge_status, 60);
+    const isDraft = mr.draft === true || mr.work_in_progress === true;
+    const mergedBy = text(obj(mr.merged_by)?.username, 100) ?? text(obj(mr.merge_user)?.username, 100);
     const values: Record<string, CockpitValue> = {
       iid: `!${iid}`,
       title,
@@ -148,17 +193,20 @@ export async function gitlabMergeRequests(a: GitlabAccess, p: Params): Promise<C
       author,
       assignees: names(mr.assignees),
       reviewers: names(mr.reviewers),
-      state: text(mr.state, 40),
-      status: text(mr.detailed_merge_status, 60) ?? text(mr.merge_status, 60),
-      draft: mr.draft === true || mr.work_in_progress === true,
+      state: mrState,
+      status,
+      draft: isDraft,
       conflicts: mr.has_conflicts === true,
       labels: strings(mr.labels),
       branch,
       target,
       jira: JIRA_KEY.exec(`${title} ${branch ?? ''}`)?.[1] ?? null,
       comments: num(mr.user_notes_count),
+      phase: mrPhase({ state: mrState, draft: isDraft, status }),
       created: time(mr.created_at),
       updated: time(mr.updated_at),
+      merged: time(mr.merged_at),
+      mergedBy,
     };
     return [
       {
@@ -171,8 +219,186 @@ export async function gitlabMergeRequests(a: GitlabAccess, p: Params): Promise<C
           ['branch', projectUrl && branch ? `${projectUrl}/-/tree/${enc(branch)}` : undefined],
           ['target', projectUrl && target ? `${projectUrl}/-/tree/${enc(target)}` : undefined],
           ['author', author ? pageUrl(obj(mr.author)?.web_url, origin) ?? `${origin}/${enc(author)}` : undefined],
+          ['mergedBy', mergedBy ? `${origin}/${enc(mergedBy)}` : undefined],
         ]),
         values,
+      },
+    ];
+  });
+  if (opts.reviews) {
+    const targets = rows.slice(0, MR_REVIEW_MAX);
+    if (rows.length > MR_REVIEW_MAX) partial = true;
+    await pool(targets, 6, async (r) => {
+      const m = /^mr:(\d+)!(\d+)$/.exec(r.id);
+      const review = m ? await mrReviews(a, Number(m[1]), Number(m[2])).catch(() => null) : null;
+      if (!review) {
+        partial = true;
+        return;
+      }
+      r.values.reviewState = review.state;
+      r.values.reviewed = review.state === 'approved' || review.state === 'reviewed' || review.state === 'requested_changes';
+      r.values.approvedBy = review.approvedBy;
+      r.values.phase = mrPhase({ state: r.values.state as string | null, draft: r.values.draft === true, status: r.values.status as string | null, review: review.state });
+    });
+  }
+  return { rows, partial };
+}
+
+/** The tags of one repository, newest first (GitLab's own search on the name, at most 100) */
+export async function gitlabTags(a: GitlabAccess, p: Params): Promise<CockpitRow[]> {
+  const origin = new URL(a.host.url).origin;
+  const project = me(param(p, 'project'), a.connection.username);
+  if (!project) throw new CockpitError('invalid', 'project');
+  if (!isPath(project)) throw new CockpitError('invalid', 'path');
+  const q = new URLSearchParams({ per_page: '100', order_by: 'updated', sort: 'desc' });
+  const search = me(param(p, 'search'), a.connection.username);
+  if (search) q.set('search', search.slice(0, 200));
+  const data = await gitlabGet(a, `/projects/${enc(project)}/repository/tags?${q.toString().replace(/\+/g, '%20')}`);
+  if (!Array.isArray(data)) throw new CockpitError('unreachable');
+  const projectUrl = `${origin}/${encSegs(project)}`;
+  return data.slice(0, 100).flatMap((raw): CockpitRow[] => {
+    const t = obj(raw);
+    const name = text(t?.name, 250);
+    if (!t || !name) return [];
+    const commit = obj(t.commit);
+    const tagUrl = `${projectUrl}/-/tags/${enc(name)}`;
+    const commitUrl = pageUrl(commit?.web_url, origin);
+    const release = obj(t.release);
+    return [
+      {
+        id: `tag:${project}:${name}`,
+        url: tagUrl,
+        ...linksOf([
+          ['name', tagUrl],
+          ['commit', commitUrl],
+          ['sha', commitUrl],
+          ['release', release ? `${projectUrl}/-/releases/${enc(name)}` : undefined],
+        ]),
+        values: {
+          name,
+          message: text(t.message),
+          commit: text(commit?.title),
+          sha: text(commit?.short_id, 40),
+          author: text(commit?.author_name, 100),
+          release: !!release,
+          protected: t.protected === true,
+          created: time(t.created_at) ?? time(commit?.created_at ?? commit?.committed_date),
+        },
+      },
+    ];
+  });
+}
+
+/** Container registry: at most this many repositories (images) and tag details */
+const REGISTRY_REPOS = 20;
+const REGISTRY_TAGS = 80;
+
+/**
+ * The image tags of a project's or group's container registry. GitLab lists repositories with their tag names; the
+ * size and time of a tag need one request each, so at most `REGISTRY_TAGS` are read in detail (the result is
+ * `partial` beyond).
+ */
+export async function gitlabRegistry(a: GitlabAccess, p: Params): Promise<{ rows: CockpitRow[]; partial: boolean }> {
+  const origin = new URL(a.host.url).origin;
+  const project = me(param(p, 'project'), a.connection.username);
+  const group = me(param(p, 'group'), a.connection.username);
+  if (!project && !group) throw new CockpitError('invalid', 'project');
+  if ((project && !isPath(project)) || (group && !isPath(group))) throw new CockpitError('invalid', 'path');
+  const base = project ? `/projects/${enc(project)}/registry/repositories` : `/groups/${enc(group)}/registry/repositories`;
+  const data = await gitlabGet(a, `${base}?per_page=100&tags=true&tags_count=true`);
+  if (!Array.isArray(data)) throw new CockpitError('unreachable');
+  const imageQ = param(p, 'image').toLowerCase();
+  const tagQ = param(p, 'tag').toLowerCase();
+  let partial = false;
+  const repos = data
+    .map((raw) => obj(raw))
+    .filter((r): r is Json => !!r && num(r.id) !== null && num(r.project_id) !== null)
+    .filter((r) => !imageQ || (text(r.path, 300) ?? '').toLowerCase().includes(imageQ));
+  if (repos.length > REGISTRY_REPOS) partial = true;
+  const tags: { repo: Json; name: string }[] = [];
+  for (const repo of repos.slice(0, REGISTRY_REPOS)) {
+    const listed = Array.isArray(repo.tags) ? repo.tags : [];
+    for (const t of listed) {
+      const name = text(obj(t)?.name, 200);
+      if (name && (!tagQ || name.toLowerCase().includes(tagQ))) tags.push({ repo, name });
+    }
+  }
+  if (tags.length > REGISTRY_TAGS) partial = true;
+  const rows = await pool(tags.slice(0, REGISTRY_TAGS), 6, async ({ repo, name }): Promise<CockpitRow | null> => {
+    const projectId = num(repo.project_id)!;
+    const repoId = num(repo.id)!;
+    const detail = obj(await gitlabGet(a, `/projects/${projectId}/registry/repositories/${repoId}/tags/${enc(name)}`, 256 * 1024).catch(() => null));
+    if (!detail) partial = true;
+    const image = text(repo.path, 300) ?? text(repo.name, 200) ?? '';
+    const size = num(detail?.total_size);
+    const projectPath = image.includes('/') ? image.split('/').slice(0, -1).join('/') : image;
+    const registryUrl = isPath(projectPath) ? `${origin}/${encSegs(projectPath)}/container_registry/${repoId}` : undefined;
+    return {
+      id: `image:${repoId}:${name}`,
+      url: registryUrl,
+      ...linksOf([
+        ['image', registryUrl],
+        ['tag', registryUrl],
+      ]),
+      values: {
+        image,
+        tag: name,
+        location: text(detail?.location ?? obj((repo.tags as unknown[]).find((t) => obj(t)?.name === name))?.location, 400),
+        digest: text(detail?.digest, 100),
+        size: size === null ? null : Math.round((size / 1_048_576) * 10) / 10,
+        created: time(detail?.created_at),
+      },
+    };
+  });
+  return { rows: rows.filter((r): r is CockpitRow => !!r), partial };
+}
+
+/** The packages of a project or group, newest first (at most 100) */
+export async function gitlabPackages(a: GitlabAccess, p: Params): Promise<CockpitRow[]> {
+  const origin = new URL(a.host.url).origin;
+  const project = me(param(p, 'project'), a.connection.username);
+  const group = me(param(p, 'group'), a.connection.username);
+  if (!project && !group) throw new CockpitError('invalid', 'project');
+  if ((project && !isPath(project)) || (group && !isPath(group))) throw new CockpitError('invalid', 'path');
+  const q = new URLSearchParams({ per_page: '100', order_by: 'created_at', sort: 'desc' });
+  const name = me(param(p, 'name'), a.connection.username);
+  if (name) q.set('package_name', name.slice(0, 200));
+  const type = param(p, 'type');
+  if (type && type !== 'any' && /^[a-z_]{2,30}$/.test(type)) q.set('package_type', type);
+  const base = project ? `/projects/${enc(project)}/packages` : `/groups/${enc(group)}/packages`;
+  const data = await gitlabGet(a, `${base}?${q.toString().replace(/\+/g, '%20')}`);
+  if (!Array.isArray(data)) throw new CockpitError('unreachable');
+  return data.slice(0, 100).flatMap((raw): CockpitRow[] => {
+    const pk = obj(raw);
+    const id = num(pk?.id);
+    const pkName = text(pk?.name, 250);
+    if (!pk || id === null || !pkName) return [];
+    const webPath = text(obj(pk._links)?.web_path, 500);
+    const pkgUrl = webPath && webPath.startsWith('/') && !webPath.startsWith('//') ? pageUrl(`${origin}${webPath}`, origin) : undefined;
+    const pipelines = Array.isArray(pk.pipelines) ? pk.pipelines : obj(pk.pipeline) ? [pk.pipeline] : [];
+    const pipeline = obj(pipelines[0]);
+    const pipelineId = num(pipeline?.id);
+    const projectPath = text(pk.project_path, 300);
+    return [
+      {
+        id: `package:${id}`,
+        url: pkgUrl,
+        ...linksOf([
+          ['name', pkgUrl],
+          ['version', pkgUrl],
+          ['pipeline', pageUrl(pipeline?.web_url, origin)],
+          ['project', projectPath && isPath(projectPath) ? `${origin}/${encSegs(projectPath)}` : undefined],
+        ]),
+        values: {
+          name: pkName,
+          version: text(pk.version, 120),
+          type: text(pk.package_type, 40),
+          status: text(pk.status, 40),
+          project: projectPath ?? (project || null),
+          tags: names(pk.tags, 'name'),
+          pipeline: pipelineId === null ? null : `#${pipelineId}`,
+          created: time(pk.created_at),
+        },
       },
     ];
   });
