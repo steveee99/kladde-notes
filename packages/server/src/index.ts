@@ -237,6 +237,9 @@ async function main(): Promise<void> {
 
   // Confluence (#48): push what changed while the server was down
   setTimeout(() => confluence.catchUp(), 60_000).unref();
+  // Two-way Confluence syncs read their pages back every few minutes, a few syncs per tick
+  const runConfluencePull = () => void confluence.tick().catch((err) => console.error('Confluence pull failed:', err));
+  setInterval(runConfluencePull, 60_000).unref();
 
   // Synced remote notes: the ones that are due are read a few at a time, checked every minute
   const runRemoteSync = () => void remoteSync.tick().catch((err) => console.error('Remote sync failed:', err));

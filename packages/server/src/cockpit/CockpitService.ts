@@ -3,6 +3,8 @@ import net from 'node:net';
 import {
   applyWidget,
   COCKPIT_SOURCES,
+  MR_REVIEW_FIELDS,
+  normalizeSourceParams,
   normalizeRemoteHost,
   PLUGIN_SOURCE_RE,
   relateTickets,
@@ -11,6 +13,7 @@ import {
   resolveParams,
   sourceDef,
   trimChar,
+  widgetUsesField,
   type AtlassianInstanceInfo,
   type CockpitConnections,
   type CockpitParamValue,
@@ -32,11 +35,18 @@ import { httpOrHttpsTransport, type HttpTransport } from '../confluence/Confluen
 import { isPrivateAddress } from '../RecipeImport.js';
 import type { CockpitStore, GitlabConnection, JenkinsConnection, JiraConnection } from './CockpitStore.js';
 import type { CockpitSimulator } from './simulator.js';
-import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabProjects, gitlabReleaseBranches, gitlabTicketBranches, gitlabTicketMergeRequests, gitlabUnlinkedMergeRequests, gitlabWhoAmI, buildAfter, jenkinsJobFor, pool, JenkinsClient, JiraClient, type GitlabAccess, type JenkinsJobBuilds } from './sources.js';
+import { CockpitError, gitlabBranches, gitlabCompare, gitlabGroups, gitlabJobs, gitlabMergeRequests, gitlabPackages, gitlabProjects, gitlabRegistry, gitlabTags, gitlabReleaseBranches, gitlabTicketBranches, gitlabTicketMergeRequests, gitlabUnlinkedMergeRequests, gitlabWhoAmI, buildAfter, jenkinsJobFor, pool, JenkinsClient, JiraClient, type GitlabAccess, type JenkinsJobBuilds } from './sources.js';
 
 /** A source's rows are read again after this long (all widgets of a dashboard with the same source share one read) */
 const FRESH_MS = 60_000;
-const CACHE_ENTRIES = 300;
+/**
+ * Answers kept: least recently used go first. An answer older than FRESH_MS is never served, so those are dropped
+ * before anything else; the bounds only matter while many people ask within the same minute
+ */
+const CACHE_ENTRIES = 2_000;
+const CACHE_ROWS = 100_000;
+/** Repositories read one by one when a quick filter picks several for a source that reads one */
+const MAX_FANOUT = 10;
 
 /** A GitLab the cockpit may read with personal tokens */
 export interface CockpitHost {
@@ -170,6 +180,7 @@ export function cockpitHosts(instances: () => RemoteInstance[], env: NodeJS.Proc
 export class CockpitService {
   private readonly cache = new Map<string, { at: number; rows: CockpitRow[]; partial: boolean }>();
   private readonly running = new Map<string, Promise<{ rows: CockpitRow[]; partial: boolean }>>();
+  private cachedRows = 0;
   readonly jenkinsDefaultUrl: string;
   private readonly jenkinsPublicTransport: HttpTransport;
   private readonly jenkinsPrivateTransport: HttpTransport;
@@ -349,22 +360,50 @@ export class CockpitService {
   }
 
   forget(userId: string): void {
-    for (const key of this.cache.keys()) if (key.startsWith(`${userId}\n`)) this.cache.delete(key);
+    for (const [key, v] of this.cache) {
+      if (!key.startsWith(`${userId}\n`)) continue;
+      this.cache.delete(key);
+      this.cachedRows -= v.rows.length;
+    }
   }
 
   /** The rows of a widget's source, before its filters (cached a minute; `fresh` reads again) */
   async rows(userId: string, w: CockpitWidget, vars: Record<string, string>, fresh = false): Promise<{ rows: CockpitRow[]; partial: boolean } | { missing: string[] }> {
-    const { params, missing } = resolveParams(w.source.params, vars);
+    const { params: filled, missing } = resolveParams(w.source.params, vars);
     if (missing.length) return { missing };
-    const key = `${userId}\n${w.source.kind}\n${JSON.stringify(params)}`;
+    const kind = w.source.kind;
+    // Filled-in placeholders are checked like typed values (an enum that is not offered falls back to its default)
+    const params = PLUGIN_SOURCE_RE.test(kind) ? filled : normalizeSourceParams(kind, filled);
+    // The reviewers' states cost two requests per merge request: only for widgets that use them
+    const reviews = kind === 'gitlab.mrs' && widgetUsesField(w, MR_REVIEW_FIELDS);
+    // Several repositories (a quick filter's multi choice) for a source that reads one: each is read on its own
+    const projects = typeof params.project === 'string' && params.project.includes(',') && sourceDef(kind)?.params.some((p) => p.key === 'project' && p.type === 'text')
+      ? [...new Set(params.project.split(',').map((x) => x.trim()).filter(Boolean))]
+      : null;
+    if (!projects) return this.cachedRead(userId, kind, params, fresh, reviews);
+    const results = await Promise.allSettled(projects.slice(0, MAX_FANOUT).map((project) => this.cachedRead(userId, kind, { ...params, project }, fresh, reviews)));
+    const ok = results.filter((r): r is PromiseFulfilledResult<{ rows: CockpitRow[]; partial: boolean }> => r.status === 'fulfilled').map((r) => r.value);
+    if (!ok.length) throw (results[0] as PromiseRejectedResult).reason;
+    const seen = new Set<string>();
+    const rows = ok.flatMap((r) => r.rows).filter((r) => (seen.has(r.id) ? false : (seen.add(r.id), true)));
+    return { rows, partial: projects.length > MAX_FANOUT || ok.length < results.length || ok.some((r) => r.partial) };
+  }
+
+  /** One read of a source, cached a minute (`fresh` reads again); the same read running twice is shared */
+  private cachedRead(userId: string, kind: CockpitWidget['source']['kind'], params: CockpitWidget['source']['params'], fresh: boolean, reviews: boolean): Promise<{ rows: CockpitRow[]; partial: boolean }> {
+    const key = `${userId}\n${kind}\n${JSON.stringify(params)}${reviews ? '\nreviews' : ''}`;
     const hit = this.cache.get(key);
-    if (hit && !fresh && Date.now() - hit.at < FRESH_MS) return hit;
+    if (hit && !fresh && Date.now() - hit.at < FRESH_MS) {
+      // Most recently used goes to the end
+      this.cache.delete(key);
+      this.cache.set(key, hit);
+      return Promise.resolve(hit);
+    }
     let job = this.running.get(key);
     if (!job) {
-      job = this.read(userId, w.source.kind, params, fresh)
+      job = this.read(userId, kind, params, fresh, reviews)
         .then((value) => {
-          this.cache.set(key, { ...value, at: Date.now() });
-          if (this.cache.size > CACHE_ENTRIES) this.cache.delete(this.cache.keys().next().value!);
+          this.remember(key, { ...value, at: Date.now() });
           return value;
         })
         .finally(() => this.running.delete(key));
@@ -373,7 +412,27 @@ export class CockpitService {
     return job;
   }
 
-  private async read(userId: string, kind: CockpitWidget['source']['kind'], params: CockpitWidget['source']['params'], fresh: boolean): Promise<{ rows: CockpitRow[]; partial: boolean }> {
+  private remember(key: string, entry: { at: number; rows: CockpitRow[]; partial: boolean }): void {
+    const old = this.cache.get(key);
+    if (old) this.cachedRows -= old.rows.length;
+    this.cache.delete(key);
+    this.cache.set(key, entry);
+    this.cachedRows += entry.rows.length;
+    const stale = Date.now() - FRESH_MS;
+    for (const [k, v] of this.cache) {
+      if (this.cache.size <= CACHE_ENTRIES && this.cachedRows <= CACHE_ROWS && v.at >= stale) break;
+      if (k === key) continue;
+      this.cache.delete(k);
+      this.cachedRows -= v.rows.length;
+    }
+  }
+
+  /** Size of the answer cache (metrics, tests) */
+  cacheSize(): { entries: number; rows: number } {
+    return { entries: this.cache.size, rows: this.cachedRows };
+  }
+
+  private async read(userId: string, kind: CockpitWidget['source']['kind'], params: CockpitWidget['source']['params'], fresh: boolean, reviews = false): Promise<{ rows: CockpitRow[]; partial: boolean }> {
     if (PLUGIN_SOURCE_RE.test(kind)) {
       if (!this.opts.pluginSources) throw new CockpitError('not_found', 'plugin');
       return this.opts.pluginSources.fetch(userId, kind, params);
@@ -403,8 +462,11 @@ export class CockpitService {
     if (kind === 'gitlab.projects') return { rows: await gitlabProjects(access, params), partial: false };
     if (kind === 'gitlab.groups') return { rows: await gitlabGroups(access, params), partial: false };
     if (kind === 'gitlab.branches') return { rows: await gitlabBranches(access, params), partial: false };
+    if (kind === 'gitlab.tags') return { rows: await gitlabTags(access, params), partial: false };
+    if (kind === 'gitlab.registry') return gitlabRegistry(access, params);
+    if (kind === 'gitlab.packages') return { rows: await gitlabPackages(access, params), partial: false };
     if (kind === 'gitlab.unlinked') return gitlabUnlinkedMergeRequests(access, params);
-    return { rows: await gitlabMergeRequests(access, params), partial: false };
+    return gitlabMergeRequests(access, params, { reviews });
   }
 
   /** Tickets from JQL with the merge requests of the listed repositories and groups that name them */

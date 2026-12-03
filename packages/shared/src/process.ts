@@ -1235,7 +1235,7 @@ Strings fill {{run.x}}; bare names (ticket, run.ticket) are run variables. Notif
 Steps ("id" unique in the stage; "label"; "hint"; "kind"):
 - "task": a checkbox ticked by hand.
 - "link": a page made elsewhere is linked; "var": where the URL is kept, "source": jira | confluence | gitlab | kladde | web, optional "createUrl" (may use {{run.x}}).
-- "check": a live cockpit query, "query": { "source": "jira.issues" | "gitlab.mrs" | "gitlab.jobs" | "gitlab.branches" | "gitlab.compare" | "gitlab.projects" | "gitlab.groups", "params": { … }, "filters": [{ "field": "…", "op": "eq", "value": "…" }] }, "expect": "any" (met when rows are found) or "none" (met when none are).
+- "check": a live cockpit query, "query": { "source": "jira.issues" | "gitlab.mrs" | "gitlab.jobs" | "gitlab.branches" | "gitlab.tags" | "gitlab.registry" | "gitlab.packages" | "gitlab.compare" | "gitlab.projects" | "gitlab.groups", "params": { … }, "filters": [{ "field": "…", "op": "eq", "value": "…" }] }, "expect": "any" (met when rows are found) or "none" (met when none are).
 - "branch": the run's branch exists in every repository of the run.
 - "mr": the merge request from the run's branch into the target branch is open ("mrState": "opened") or merged ("merged") in every repository.
 - "retro": true makes a step that is added later to a stage running runs already left a step they must catch up.

@@ -52,12 +52,15 @@ export const handle =
       });
   };
 
-/** Simple fixed-window limit per IP and bucket (auth endpoints) */
+/**
+ * Simple fixed-window limit per bucket: per signed-in person behind `requireUser` (many people behind one NAT or a
+ * proxy without `trustProxy` share an IP), otherwise per IP (sign-in, webhooks, public routes)
+ */
 export function rateLimit(limit: number, windowMs: number) {
   const hits = new Map<string, { count: number; reset: number }>();
   return (req: Request, res: Response, next: NextFunction) => {
     const now = Date.now();
-    const key = req.ip ?? 'unknown';
+    const key = req.user ? `u:${req.user.id}` : `ip:${req.ip ?? 'unknown'}`;
     const entry = hits.get(key);
     if (!entry || entry.reset < now) hits.set(key, { count: 1, reset: now + windowMs });
     else if (++entry.count > limit) {

@@ -167,6 +167,18 @@ export function confluenceRouter(opts: ConfluenceRouterOptions): express.Router 
     })
   );
 
+  // What a sync would meet in Confluence before it is set up (existing page, pages below a folder)
+  router.post(
+    '/preview',
+    handle(async (req, res) => {
+      try {
+        res.json(await sync.preview(req.user!.id, (req.body ?? {}) as ConfluenceSyncInput));
+      } catch (err) {
+        fail(res, err);
+      }
+    })
+  );
+
   router.post(
     '/syncs/:id/run',
     handle(async (req, res) => {
@@ -193,7 +205,7 @@ export function confluenceRouter(opts: ConfluenceRouterOptions): express.Router 
     handle(async (req, res) => {
       try {
         connected(req.user!.id);
-        await sync.runNote(req.user!.id, String(req.params.id), req.body?.force === true);
+        await sync.runNote(req.user!.id, String(req.params.id), req.body?.force === true, req.body?.take === 'confluence' ? 'confluence' : undefined);
         res.json({ state: sync.noteState(req.user!.id, String(req.params.id)) });
       } catch (err) {
         fail(res, err);

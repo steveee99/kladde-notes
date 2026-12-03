@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import crypto from 'node:crypto';
-import { blankWidget, type CockpitResult } from '@kladde/shared';
+import { blankWidget, isLayoutWidget, repoDashboard, type CockpitResult, type CockpitWidget } from '@kladde/shared';
 import { DataCipher } from '../src/crypto';
 import { openDatabase } from '../src/db';
 import { UserStore } from '../src/UserStore';
@@ -63,6 +63,9 @@ describe('cockpit dev simulator', () => {
       blankWidget('gitlab.projects'),
       blankWidget('gitlab.groups'),
       { ...blankWidget('gitlab.branches'), source: { kind: 'gitlab.branches' as const, params: { project: 'team/api' } } },
+      { ...blankWidget('gitlab.tags'), source: { kind: 'gitlab.tags' as const, params: { project: 'team/api' } } },
+      { ...blankWidget('gitlab.registry'), source: { kind: 'gitlab.registry' as const, params: { project: 'team/api' } } },
+      { ...blankWidget('gitlab.packages'), source: { kind: 'gitlab.packages' as const, params: { group: 'team' } } },
       blankWidget('jira.issues'),
       blankWidget('jenkins.builds'),
       { ...blankWidget('jenkins.builds'), source: { kind: 'jenkins.builds' as const, params: { view: 'Release', latestOnly: true } } },
@@ -73,6 +76,26 @@ describe('cockpit dev simulator', () => {
       const res: CockpitResult = await service.run(userId, w, {}, true);
       expect('rows' in res && res.rows.length).toBeGreaterThan(0);
     }
+  });
+
+  it('serves every widget of a repository dashboard, with review states and merges per day', async () => {
+    await service.connectGitlab(userId, sim.credentials.gitlabInstanceId, sim.credentials.gitlabToken);
+    const d = repoDashboard('team/api');
+    for (const w of d.widgets) {
+      if (isLayoutWidget(w)) continue;
+      const res = await service.run(userId, w, d.vars, true);
+      expect('rows' in res, `${w.title}: ${JSON.stringify(res)}`).toBe(true);
+    }
+    const table = d.widgets.find((w): w is CockpitWidget => !isLayoutWidget(w) && w.view === 'table')!;
+    const res = await service.run(userId, { ...table, limit: 100 }, d.vars, true);
+    const byIid = new Map('rows' in res ? res.rows.map((r) => [r.values.iid, r.values]) : []);
+    expect(byIid.get('!14')).toMatchObject({ reviewed: true, reviewState: 'approved', approvedBy: ['cara'], phase: 'ready' });
+    expect(byIid.get('!12')).toMatchObject({ reviewed: true, reviewState: 'requested_changes', phase: 'reviewed' });
+    expect(byIid.get('!15')).toMatchObject({ reviewed: false, phase: 'draft' });
+    const merges = d.widgets.find((w): w is CockpitWidget => !isLayoutWidget(w) && w.view === 'timeline')!;
+    const merged = await service.run(userId, merges, d.vars, true);
+    expect('rows' in merged && merged.rows.length).toBeGreaterThan(10);
+    expect('rows' in merged && merged.rows.every((r) => typeof r.values.merged === 'number')).toBe(true);
   });
 
   it('links Jira tickets to the merge requests of the listed repositories and groups', async () => {

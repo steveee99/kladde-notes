@@ -1,6 +1,16 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import type { ConfluenceLinkTarget, ConfluenceNoteState, ConfluenceOverview, ConfluencePageRef, ConfluenceSpace, ConfluenceSyncInfo } from '@kladde/shared';
+import type {
+  ConfluenceInitial,
+  ConfluenceLinkTarget,
+  ConfluenceNoteState,
+  ConfluenceOverview,
+  ConfluencePageRef,
+  ConfluencePreview,
+  ConfluenceSpace,
+  ConfluenceSyncInfo,
+  ConfluenceSyncMode,
+} from '@kladde/shared';
 import { AlertTriangle, CheckCircle2, Cloud, ExternalLink, Loader2, RefreshCw, Search, Settings, X } from '../lib/icons';
 import { api } from '../lib/api';
 import { refreshConfluence, setConfluenceOverview, useConfluence } from '../lib/confluence';
@@ -98,6 +108,13 @@ export function ConfluenceDialog({ target, onClose }: { target: ConfluenceTarget
 
   const title = isNote ? tl(lang, 'confluence.noteTitle', { name: target.title }) : tl(lang, 'confluence.folderTitle', { name: folderLeafDisplayName(target.folder, lang) });
   const synced = isNote ? noteState : folderSync;
+  const syncInfo = isNote ? overview?.syncs.find((s) => s.id === noteState?.syncId) : folderSync;
+  const twoWay = !!syncInfo?.twoWay;
+
+  const takeConfluence = () =>
+    run(async () => {
+      if (isNote) setNoteState((await api<{ state: ConfluenceNoteState | null }>(`/confluence/notes/${encodeURIComponent(target.note)}/run`, { method: 'POST', json: { take: 'confluence' } })).state);
+    });
 
   let body: React.ReactNode;
   if (!overview || (isNote && noteState === undefined)) {
@@ -125,6 +142,12 @@ export function ConfluenceDialog({ target, onClose }: { target: ConfluenceTarget
         <dl className="grid grid-cols-[auto,1fr] gap-x-3 gap-y-1 text-sm">
           <dt className="text-on-surface-variant">{tl(lang, 'confluence.lastSync')}</dt>
           <dd>{when(lang, isNote ? noteState!.lastSyncAt : folderSync!.lastSyncAt)}</dd>
+          {syncInfo && (
+            <>
+              <dt className="text-on-surface-variant">{tl(lang, 'confluence.direction')}</dt>
+              <dd data-confluence-direction={twoWay ? 'two-way' : 'one-way'}>{tl(lang, twoWay ? 'confluence.twoWayOn' : 'confluence.oneWayOn')}</dd>
+            </>
+          )}
           {!isNote && (
             <>
               <dt className="text-on-surface-variant">{tl(lang, 'confluence.space')}</dt>
@@ -144,9 +167,16 @@ export function ConfluenceDialog({ target, onClose }: { target: ConfluenceTarget
         )}
         <div className="flex flex-wrap gap-2">
           {status === 'conflict' ? (
-            <button className="btn-primary px-4" disabled={busy} onClick={() => void syncNow(true)}>
-              {tl(lang, 'confluence.overwrite')}
-            </button>
+            <>
+              <button className="btn-primary px-4" disabled={busy} onClick={() => void syncNow(true)}>
+                {tl(lang, 'confluence.overwrite')}
+              </button>
+              {isNote && twoWay && (
+                <button className="btn-tonal px-4" disabled={busy} onClick={() => void takeConfluence()} data-confluence-take>
+                  {tl(lang, 'confluence.takeConfluence')}
+                </button>
+              )}
+            </>
           ) : (
             <button className="btn-tonal px-4" disabled={busy} onClick={() => void syncNow(status === 'error' && isNote)}>
               <RefreshCw size={16} className={busy ? 'animate-spin' : ''} /> {tl(lang, 'confluence.syncNow')}
@@ -156,7 +186,7 @@ export function ConfluenceDialog({ target, onClose }: { target: ConfluenceTarget
             {tl(lang, 'confluence.stop')}
           </button>
         </div>
-        {status === 'conflict' && <p className="text-xs text-on-surface-variant">{tl(lang, 'confluence.conflictHint')}</p>}
+        {status === 'conflict' && <p className="text-xs text-on-surface-variant">{tl(lang, twoWay ? 'confluence.conflictHintTwoWay' : 'confluence.conflictHint')}</p>}
       </div>
     );
   } else {
@@ -364,16 +394,22 @@ function SpaceField({ value, onPick, onClear }: { value: ConfluenceSpace | null;
 
 function SetupForm({ target, busy, onSubmit }: { target: ConfluenceTarget; busy: boolean; onSubmit: (input: Record<string, unknown>) => void }) {
   const lang = useLang();
+  const isNote = 'note' in target;
   const [space, setSpace] = useState<ConfluenceSpace | null>(null);
   const [query, setQuery] = useState('');
   const [pages, setPages] = useState<ConfluencePageRef[]>([]);
   const [parent, setParent] = useState<ConfluencePageRef | null>(null);
+  const [mode, setMode] = useState<ConfluenceSyncMode>('child');
+  const [twoWay, setTwoWay] = useState(true);
+  const [initial, setInitial] = useState<ConfluenceInitial>('confluence');
   const [trash, setTrash] = useState(false);
+  const [preview, setPreview] = useState<ConfluencePreview | null | undefined>(undefined);
   const [error, setError] = useState('');
 
   const pickSpace = (next: ConfluenceSpace | null, page: ConfluencePageRef | null = null) => {
     setSpace(next);
     setParent(page);
+    setMode(page ? 'page' : 'child');
     setQuery('');
     setError('');
   };
@@ -393,26 +429,53 @@ function SetupForm({ target, busy, onSubmit }: { target: ConfluenceTarget; busy:
     };
   }, [space, query]);
 
+  const effectiveMode: ConfluenceSyncMode = parent ? mode : 'child';
+  const input = space
+    ? {
+        kind: isNote ? 'note' : 'folder',
+        ...(isNote ? { noteId: target.note } : { folder: target.folder }),
+        spaceKey: space.key,
+        parentId: parent?.id ?? null,
+        parentTitle: parent?.title ?? null,
+        mode: effectiveMode,
+        twoWay,
+        initial,
+        trashOnDelete: trash,
+      }
+    : null;
+
+  // What is there already: the page that stands for the note or folder and the pages below it
+  const previewKey = input ? JSON.stringify([input.spaceKey, input.parentId, input.mode, twoWay]) : '';
+  useEffect(() => {
+    if (!input) return setPreview(undefined);
+    let cancelled = false;
+    setPreview(undefined);
+    const timer = setTimeout(() => {
+      api<ConfluencePreview>('/confluence/preview', { method: 'POST', json: input }).then(
+        (p) => !cancelled && setPreview(p),
+        () => !cancelled && setPreview(null)
+      );
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [previewKey]);
+
   // A parent from a pasted link may not be among the search results
   const pageList = parent && !pages.some((p) => p.id === parent.id) ? [parent, ...pages] : pages;
+  const meets = !!preview && (!!preview.root && (isNote || preview.pages.some((p) => p.action === 'link')));
 
   return (
     <form
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
-        if (!space) return;
-        onSubmit({
-          kind: 'note' in target ? 'note' : 'folder',
-          ...('note' in target ? { noteId: target.note } : { folder: target.folder }),
-          spaceKey: space.key,
-          parentId: parent?.id ?? null,
-          parentTitle: parent?.title ?? null,
-          trashOnDelete: trash,
-        });
+        if (input) onSubmit(input);
       }}
     >
-      <p className="text-sm text-on-surface-variant">{tl(lang, 'note' in target ? 'confluence.setupNoteHint' : 'confluence.setupFolderHint')}</p>
+      <p className="text-sm text-on-surface-variant">{tl(lang, isNote ? 'confluence.setupNoteHint' : 'confluence.setupFolderHint')}</p>
       <div className="space-y-1.5">
         <label className="text-sm font-medium" htmlFor="confluence-space">
           {tl(lang, 'confluence.space')}
@@ -446,22 +509,98 @@ function SetupForm({ target, busy, onSubmit }: { target: ConfluenceTarget; busy:
                   type="button"
                   className={`w-full truncate rounded-xl px-3 py-1.5 text-left text-sm ${parent?.id === p.id ? 'bg-secondary-container text-on-secondary-container' : 'hover:bg-surface-container'}`}
                   onClick={() => setParent(p)}
+                  data-confluence-page={p.id}
                 >
                   {p.title}
                 </button>
               </li>
             ))}
           </ul>
+          {parent && (
+            <div className="segmented mt-1" role="group" aria-label={tl(lang, 'confluence.parent')}>
+              <button type="button" aria-pressed={mode === 'child'} onClick={() => setMode('child')}>
+                {tl(lang, 'confluence.modeChild')}
+              </button>
+              <button type="button" aria-pressed={mode === 'page'} onClick={() => setMode('page')} data-confluence-mode="page">
+                {tl(lang, isNote ? 'confluence.modePageNote' : 'confluence.modePageFolder')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {space && <PreviewBox preview={preview} isNote={isNote} lang={lang} />}
+      <div className="space-y-1">
+        <div className="flex items-center justify-between gap-3">
+          <span className="text-sm">{tl(lang, 'confluence.twoWay')}</span>
+          <Switch checked={twoWay} onChange={setTwoWay} label={tl(lang, 'confluence.twoWay')} />
+        </div>
+        <p className="text-xs text-on-surface-variant">{tl(lang, 'confluence.twoWayHint')}</p>
+      </div>
+      {meets && (
+        <div className="space-y-1.5">
+          <span className="text-sm font-medium">{tl(lang, 'confluence.initial')}</span>
+          <div className="segmented" role="group" aria-label={tl(lang, 'confluence.initial')}>
+            <button type="button" aria-pressed={initial === 'confluence'} onClick={() => setInitial('confluence')} data-confluence-initial="confluence">
+              {tl(lang, 'confluence.initialConfluence')}
+            </button>
+            <button type="button" aria-pressed={initial === 'kladde'} onClick={() => setInitial('kladde')} data-confluence-initial="kladde">
+              {tl(lang, 'confluence.initialKladde')}
+            </button>
+          </div>
+          <p className="text-xs text-on-surface-variant">{tl(lang, 'confluence.initialHint')}</p>
         </div>
       )}
       <div className="flex items-center justify-between gap-3">
-        <span className="text-sm">{tl(lang, 'note' in target ? 'confluence.trashNote' : 'confluence.trashFolder')}</span>
-        <Switch checked={trash} onChange={setTrash} label={tl(lang, 'note' in target ? 'confluence.trashNote' : 'confluence.trashFolder')} />
+        <span className="text-sm">{tl(lang, isNote ? 'confluence.trashNote' : 'confluence.trashFolder')}</span>
+        <Switch checked={trash} onChange={setTrash} label={tl(lang, isNote ? 'confluence.trashNote' : 'confluence.trashFolder')} />
       </div>
       {error && <p className="text-sm text-error">{error}</p>}
       <button className="btn-primary px-5" disabled={busy || !space}>
         <Cloud size={16} /> {tl(lang, 'confluence.start')}
       </button>
     </form>
+  );
+}
+
+/** The pages a sync will meet: the note's or folder's page and, for a folder, what becomes of each page below it */
+function PreviewBox({ preview, isNote, lang }: { preview: ConfluencePreview | null | undefined; isNote: boolean; lang: Lang }) {
+  if (preview === undefined) {
+    return (
+      <p className="flex items-center gap-2 text-xs text-on-surface-variant" role="status">
+        <Loader2 size={14} className="animate-spin" /> {tl(lang, 'confluence.previewLoading')}
+      </p>
+    );
+  }
+  if (preview === null) return null;
+  const tone = { link: 'text-acc-hi', import: 'text-green', keep: 'text-amber' } as const;
+  return (
+    <div className="space-y-1.5 rounded-lg border border-line bg-bar px-3 py-2.5" data-confluence-preview>
+      <p className="text-sm">
+        {preview.root ? (
+          <a className="underline decoration-line2 underline-offset-2" href={preview.root.url} target="_blank" rel="noopener noreferrer">
+            {tl(lang, 'confluence.previewRoot', { title: preview.root.title })}
+          </a>
+        ) : (
+          tl(lang, 'confluence.previewNone')
+        )}
+      </p>
+      {!isNote && preview.pages.length > 0 && (
+        <>
+          <p className="text-label-m text-muted">{tl(lang, 'confluence.previewPages')}</p>
+          <ul className="max-h-48 space-y-0.5 overflow-y-auto text-sm">
+            {preview.pages.map((p) => (
+              <li key={p.id} className="flex min-w-0 items-baseline gap-2" style={{ paddingLeft: `${Math.min(p.depth, 6) * 14}px` }} data-preview-action={p.action}>
+                <span className="min-w-0 shrink truncate">{p.title}</span>
+                <span className={`min-w-0 flex-1 truncate text-caption ${tone[p.action]}`}>
+                  {p.action === 'keep' ? tl(lang, 'confluence.previewKeep') : tl(lang, p.action === 'link' ? 'confluence.previewLink' : 'confluence.previewImport', { note: p.note ?? '' })}
+                </span>
+              </li>
+            ))}
+          </ul>
+          {preview.truncated && <p className="text-caption text-faint">{tl(lang, 'confluence.previewMore')}</p>}
+        </>
+      )}
+      {!isNote && preview.newPages > 0 && <p className="text-caption text-muted">{tl(lang, 'confluence.previewNew', { count: preview.newPages })}</p>}
+    </div>
   );
 }

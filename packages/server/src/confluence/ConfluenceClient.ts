@@ -281,6 +281,60 @@ export class ConfluenceClient {
     }
   }
 
+  /** A page with its storage body; null when it is gone */
+  async pageWithBody(id: string): Promise<(PageInfo & { body: string }) | null> {
+    try {
+      const p = await this.call<RawPage & { status?: string; body?: { storage?: { value?: string } } }>('GET', `/content/${encodeURIComponent(id)}?expand=version,space,ancestors,body.storage`);
+      if (!p || (p.status && p.status !== 'current')) return null;
+      return { ...this.info(p), body: p.body?.storage?.value ?? '' };
+    } catch (err) {
+      if (err instanceof ConfluenceError && err.status === 404) return null;
+      throw err;
+    }
+  }
+
+  /**
+   * All pages below a page (any depth) with version and parent, through CQL so a large tree costs a request per
+   * 100 pages; at most `max`. `truncated` when there are more
+   */
+  async descendants(id: string, max = 1000): Promise<{ pages: PageInfo[]; truncated: boolean }> {
+    const pages: PageInfo[] = [];
+    const cql = encodeURIComponent(`type=page AND ancestor=${/^\d{1,30}$/.test(id) ? id : '0'}`);
+    for (let start = 0; pages.length < max; ) {
+      const res = await this.call<{ results?: RawPage[]; size?: number; _links?: { next?: string } }>('GET', `/content/search?limit=100&start=${start}&expand=version,space,ancestors&cql=${cql}`);
+      const list = res?.results ?? [];
+      pages.push(...list.map((p) => this.info(p)));
+      if (!list.length || !res?._links?.next) return { pages: pages.slice(0, max), truncated: false };
+      start += list.length;
+    }
+    return { pages: pages.slice(0, max), truncated: true };
+  }
+
+  /** Direct child pages of a page (title lookups before creating one) */
+  async children(id: string): Promise<PageInfo[]> {
+    const out: PageInfo[] = [];
+    for (let start = 0; start < 1000; ) {
+      const res = await this.call<{ results?: RawPage[]; _links?: { next?: string } }>('GET', `/content/${encodeURIComponent(id)}/child/page?limit=100&start=${start}&expand=version,space,ancestors`);
+      const list = res?.results ?? [];
+      out.push(...list.map((p) => this.info(p)));
+      if (!list.length || !res?._links?.next) break;
+      start += list.length;
+    }
+    return out;
+  }
+
+  /** A page of the space with exactly this title, if any */
+  async pageByTitle(spaceKey: string, title: string): Promise<PageInfo | null> {
+    const res = await this.call<{ results?: RawPage[] }>('GET', `/content?type=page&expand=version,space,ancestors&spaceKey=${encodeURIComponent(spaceKey)}&title=${encodeURIComponent(title)}`);
+    const p = res?.results?.[0];
+    return p ? this.info(p) : null;
+  }
+
+  /** Where Confluence serves an attachment of a page (a pulled page links its attachments there) */
+  attachmentUrl(pageId: string, filename: string): string {
+    return `${this.base}/download/attachments/${encodeURIComponent(pageId)}/${encodeURIComponent(filename)}`;
+  }
+
   private info(p: RawPage): PageInfo {
     const ancestors = p.ancestors ?? [];
     return { id: String(p.id), title: p.title, version: p.version?.number ?? 1, spaceKey: p.space?.key ?? '', parentId: ancestors.length ? String(ancestors[ancestors.length - 1].id) : null };

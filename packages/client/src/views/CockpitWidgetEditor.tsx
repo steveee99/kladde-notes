@@ -13,7 +13,9 @@ import {
   COCKPIT_ACTION_ICONS,
   COCKPIT_ACTION_POSITIONS,
   COCKPIT_FILTER_OPS,
+  COCKPIT_BUCKETS,
   COCKPIT_HEATMAP_RUNS,
+  COCKPIT_TIMELINE_BUCKETS,
   COCKPIT_LAYOUT_KINDS,
   COCKPIT_LIMIT,
   COCKPIT_MAX_COLUMNS,
@@ -23,6 +25,7 @@ import {
   COCKPIT_TONES,
   viewsOf,
   isCockpitColor,
+  isFilterWidget,
   isLayoutWidget,
   listCockpitSources,
   newWidgetId,
@@ -56,6 +59,9 @@ import {
 import { ensureConnections, useConnections } from '../data/cockpit';
 import { ClipboardPaste, Code, Copy, Plus, Trash2, X } from '../lib/icons';
 import { copyText } from '../lib/clipboard';
+import { FilterBar } from './CockpitFilterBar';
+import { FilterFieldsEditor } from './CockpitVarEditors';
+import { useDashboardFilters } from '../data/cockpitFilters';
 import { tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 import { useModal } from '../lib/modal';
 import { showToast } from '../lib/toast';
@@ -84,6 +90,8 @@ const VIEW_KEYS: Record<CockpitWidget['view'], I18nKey> = {
   count: 'cockpit.view.count',
   board: 'cockpit.view.board',
   heatmap: 'cockpit.view.heatmap',
+  timeline: 'cockpit.view.timeline',
+  pie: 'cockpit.view.pie',
   relations: 'cockpit.view.relations',
   releases: 'cockpit.view.releases',
 };
@@ -215,7 +223,7 @@ export function ParamField({
     <label className="block">
       <span className="mb-1 block text-label-m text-muted">{label}</span>
       {def.type === 'enum' ? (
-        <Dropdown aria-label={label} value={String(value ?? def.default ?? '')} options={(def.options ?? []).map((o) => ({ value: o.value, label: o.label[lang] }))} onChange={(v) => onChange(v)} />
+        <Dropdown aria-label={label} value={String(value ?? def.default ?? def.options?.[0]?.value ?? '')} options={(def.options ?? []).map((o) => ({ value: o.value, label: o.label[lang] }))} onChange={(v) => onChange(v)} />
       ) : def.type === 'number' ? (
         <input
           className="input"
@@ -361,6 +369,13 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   );
 }
 
+/** A quick filter as it will look, with its own selection (nothing of it reaches the dashboard) */
+function FilterPreview({ widget, vars }: { widget: CockpitLayoutWidget; vars: Record<string, string> }) {
+  const d = useMemo(() => ({ vars, widgets: [widget] }), [vars, widget]);
+  const state = useDashboardFilters(d, 'preview');
+  return state ? <FilterBar widget={widget} state={state} /> : null;
+}
+
 export interface WidgetEditorProps {
   /** null: a new widget */
   widget: CockpitDashboardItem | null;
@@ -447,7 +462,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
     update({
       ...fresh,
       id: item.id,
-      ...(layout ? { title: item.title || fresh.title, width: item.width, ...(kind === 'heading' && item.subtitle ? { subtitle: item.subtitle } : {}) } : {}),
+      ...(layout ? { title: item.title || fresh.title, width: item.width, ...(kind === 'heading' && item.subtitle ? { subtitle: item.subtitle } : {}), ...(kind === 'filter' && item.fields?.length ? { fields: item.fields } : {}) } : {}),
     });
   };
   const kindValue = layout ? `layout.${item.kind}` : (w?.source.kind ?? '');
@@ -479,16 +494,33 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
         limit: Math.max(w.limit, 100),
         ...(nextParams !== w.source.params ? { source: { ...w.source, params: nextParams } } : {}),
       });
+    } else if (v === 'timeline') {
+      const dates = def.fields.filter((f) => f.type === 'date');
+      const current = dates.find((f) => f.key === w.groupBy)?.key;
+      patch({
+        view: v,
+        groupBy: current ?? dates.find((f) => f.key === 'merged' && w.source.params.state === 'merged')?.key ?? dates[0]?.key,
+        bucket: w.bucket ?? 'day',
+        buckets: w.buckets ?? COCKPIT_TIMELINE_BUCKETS.default,
+        limit: COCKPIT_LIMIT.max,
+      });
+    } else if (v === 'pie') {
+      patch({
+        view: v,
+        groupBy: w.groupBy || (w.source.kind === 'gitlab.mrs' ? 'phase' : def.fields.find((f) => f.type === 'state')?.key ?? def.titleField),
+        limit: COCKPIT_LIMIT.max,
+      });
     } else {
       patch({ view: v });
     }
   };
+  const dateOptions = useMemo(() => (def ? def.fields.filter((f) => f.type === 'date').map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
   const fieldOptions = useMemo(() => (def ? def.fields.map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
 
   const firstField = def?.fields[0]?.key ?? 'title';
-  const canSave = layout ? item.kind === 'divider' || !!item.title.trim() : !!item.title.trim();
+  const canSave = layout ? item.kind !== 'heading' || !!item.title.trim() : !!item.title.trim();
   const save = () => {
-    const clean = layout ? normalizeLayoutWidget(item) : normalizeWidget(item, pluginSources);
+    const clean = layout ? normalizeLayoutWidget(item, pluginSources) : normalizeWidget(item, pluginSources);
     if (clean) onSave({ ...clean, id: item.id });
   };
 
@@ -548,6 +580,12 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                 </div>
               </div>
               {kindDescription && <p className="-mt-1.5 text-caption text-faint">{kindDescription}</p>}
+
+              {layout && item.kind === 'filter' && (
+                <Section title={tl(lang, 'cockpit.filter.fields')}>
+                  <FilterFieldsEditor fields={item.fields ?? []} extra={pluginSources} onChange={(fields) => patchLayout({ fields })} />
+                </Section>
+              )}
 
               {layout && (
                 <Section title={tl(lang, 'cockpit.display')}>
@@ -778,6 +816,40 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                       )}
                     </div>
                   )}
+                  {w.view === 'pie' && (
+                    <label className="block">
+                      <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.slicesBy')}</span>
+                      <Dropdown aria-label={tl(lang, 'cockpit.slicesBy')} value={w.groupBy ?? ''} options={fieldOptions} onChange={(groupBy) => patch({ groupBy })} />
+                    </label>
+                  )}
+                  {w.view === 'timeline' && (
+                    <div className="grid gap-2.5 sm:grid-cols-3" data-cockpit-timeline-options>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.countBy')}</span>
+                        <Dropdown aria-label={tl(lang, 'cockpit.countBy')} value={w.groupBy ?? ''} options={dateOptions} onChange={(groupBy) => patch({ groupBy })} />
+                      </label>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.bucket')}</span>
+                        <Dropdown
+                          aria-label={tl(lang, 'cockpit.bucket')}
+                          value={w.bucket ?? 'day'}
+                          options={COCKPIT_BUCKETS.map((b) => ({ value: b, label: tl(lang, `cockpit.bucket.${b}` as I18nKey) }))}
+                          onChange={(b) => patch({ bucket: b === 'week' ? 'week' : 'day' })}
+                        />
+                      </label>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.buckets')}</span>
+                        <input
+                          className="input"
+                          type="number"
+                          min={COCKPIT_TIMELINE_BUCKETS.min}
+                          max={COCKPIT_TIMELINE_BUCKETS.max}
+                          value={w.buckets ?? COCKPIT_TIMELINE_BUCKETS.default}
+                          onChange={(e) => patch({ buckets: Math.max(COCKPIT_TIMELINE_BUCKETS.min, Math.min(COCKPIT_TIMELINE_BUCKETS.max, Number(e.target.value) || COCKPIT_TIMELINE_BUCKETS.default)) })}
+                        />
+                      </label>
+                    </div>
+                  )}
                   <div className="grid grid-cols-2 gap-2.5">
                     <label className="block min-w-0">
                       <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.sortBy')}</span>
@@ -881,7 +953,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
               </div>
             )}
             <span className="section-label">{tl(lang, 'cockpit.preview')}</span>
-            {isLayoutWidget(preview) ? <LayoutCard widget={preview} /> : <WidgetCard widget={preview} vars={vars} />}
+            {isFilterWidget(preview) ? <FilterPreview widget={preview} vars={vars} /> : isLayoutWidget(preview) ? <LayoutCard widget={preview} /> : <WidgetCard widget={preview} vars={vars} />}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-2.5">

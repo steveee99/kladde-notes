@@ -3,6 +3,7 @@ import { parseMarkdownForExport, type ExportBlock, type ExportInline, type Expor
 import { extractMeta } from './markdown.js';
 import { formatValue, type QueryResult } from './query.js';
 import { safeUrl } from './util.js';
+import { isStorageFragment } from './confluenceImport.js';
 
 // ------------------------------------------------------------------ API types (#48)
 
@@ -153,6 +154,41 @@ export interface ConfluenceSyncInput {
   parentTitle?: string | null;
   /** Deleting (or moving a note out of a synced folder) moves its page to the Confluence trash */
   trashOnDelete?: boolean;
+  /**
+   * `child` (default): a new page below `parentId` (an existing one with the same title there is taken over).
+   * `page`: `parentId` names an existing page that is the note itself, or the folder whose subpages are its notes
+   */
+  mode?: ConfluenceSyncMode;
+  /** Changes made in Confluence come back into the notes (and new pages below a synced folder become notes) */
+  twoWay?: boolean;
+  /** A page that exists already and meets a note: whose text wins the first time (the other one stays in its history) */
+  initial?: ConfluenceInitial;
+}
+
+export type ConfluenceSyncMode = 'child' | 'page';
+export type ConfluenceInitial = 'kladde' | 'confluence';
+
+/** What setting up a sync will do with the pages that are there already (shown before it starts) */
+export interface ConfluencePreview {
+  /** The page that stands for the note or the folder, when it exists already */
+  root: ConfluencePageRef | null;
+  /** Pages below it (folder sync), in tree order */
+  pages: ConfluencePreviewPage[];
+  /** Notes that become new pages */
+  newPages: number;
+  /** More pages than listed */
+  truncated: boolean;
+}
+
+export interface ConfluencePreviewPage {
+  id: string;
+  title: string;
+  depth: number;
+  url: string;
+  /** link: meets the note `note`; import: becomes a new note (two-way); keep: stays as it is, not synced */
+  action: 'link' | 'import' | 'keep';
+  /** Path of the note it meets or becomes */
+  note: string | null;
 }
 
 export interface ConfluenceSyncInfo {
@@ -166,6 +202,8 @@ export interface ConfluenceSyncInfo {
   parentId: string | null;
   parentTitle: string | null;
   trashOnDelete: boolean;
+  twoWay: boolean;
+  mode: ConfluenceSyncMode;
   createdAt: number;
   /** Folder page (folder sync) or the note's page */
   pageUrl: string | null;
@@ -195,6 +233,8 @@ export interface ConfluenceConvertContext {
   spaceKey?: string;
   /** Fills `{{var:name}}` placeholders */
   variables?: VariableScope;
+  /** File name of an attachment of the page itself, by the address a pulled page shows it with (two-way sync) */
+  pageAttachment?: (url: string) => string | null;
 }
 
 export interface ConfluencePage {
@@ -330,6 +370,8 @@ export function markdownToConfluence(path: string, content: string, ctx: Conflue
         return `<ac:link><ri:page ri:content-title="${xmlEscape(title)}"${space} /><ac:plain-text-link-body>${cdata(span.label)}</ac:plain-text-link-body></ac:link>`;
       }
       case 'link': {
+        const own = ctx.pageAttachment?.(span.url);
+        if (own) return `<ac:link><ri:attachment ri:filename="${xmlEscape(own)}" /><ac:plain-text-link-body>${cdata(span.text.replace(/^\[|\]$/g, ''))}</ac:plain-text-link-body></ac:link>`;
         const file = useAttachment(span.url);
         if (file) {
           return `<ac:link><ri:attachment ri:filename="${xmlEscape(file.filename)}" /><ac:plain-text-link-body>${cdata(span.text.replace(/^\[|\]$/g, ''))}</ac:plain-text-link-body></ac:link>`;
@@ -342,6 +384,8 @@ export function markdownToConfluence(path: string, content: string, ctx: Conflue
   };
 
   const image = (alt: string, url: string): string => {
+    const own = ctx.pageAttachment?.(url);
+    if (own) return `<p><ac:image${alt ? ` ac:alt="${xmlEscape(alt)}"` : ''}><ri:attachment ri:filename="${xmlEscape(own)}" /></ac:image></p>`;
     const file = useAttachment(url);
     if (file) {
       if (file.mime === 'application/pdf') {
@@ -480,6 +524,8 @@ export function markdownToConfluence(path: string, content: string, ctx: Conflue
       }
       case 'code': {
         if (block.lang === 'query') return renderQuery(block.code);
+        // Kept from a pulled page (two-way sync): goes back as it came, if it is still a balanced fragment
+        if (block.lang === 'confluence' && isStorageFragment(block.code)) return block.code;
         const only = KLADDE_ONLY[block.lang];
         if (only) return `${hint(`(${only} aus Kladde – hier als Quelltext)`)}${codeMacro('text', block.code)}`;
         return codeMacro(block.lang, block.code, block.title);
