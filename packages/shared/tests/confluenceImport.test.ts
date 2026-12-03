@@ -29,6 +29,11 @@ describe('Confluence storage to Markdown', () => {
     );
   });
 
+  it('keeps a backslash before a pipe in a table cell from swallowing the escape', () => {
+    const md = confluenceToMarkdown('<table><tbody><tr><th>A</th></tr><tr><td>a\\|b</td></tr></tbody></table>');
+    expect(md).toContain('| a\\\\\\|b |');
+  });
+
   it('keeps what Markdown cannot say as a confluence block, which goes back unchanged', () => {
     const mention = '<p>Hallo <ac:link><ri:user ri:account-id="abc" /></ac:link>, siehe <ac:structured-macro ac:name="status"><ac:parameter ac:name="title">OK</ac:parameter></ac:structured-macro></p>';
     const out = md(`<p>vorher</p>${mention}<p>nachher</p>`);

@@ -476,7 +476,7 @@ export function confluenceToMarkdown(body: string, ctx: StorageToMarkdownContext
         }
         const v = inline(own);
         if (v.lossy) return null;
-        line.push(v.md.trim().replace(/\n/g, '<br>').replace(/\|/g, '\\|') || ' ');
+        line.push(v.md.trim().replace(/\n/g, '<br>').replace(/(\\*)\|/g, (_, bs: string) => `${bs}${bs}\\|`) || ' ');
       }
       cells.push(line);
     }

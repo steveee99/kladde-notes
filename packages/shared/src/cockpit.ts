@@ -2194,10 +2194,19 @@ export function pieSlices(rows: readonly CockpitRow[], field: string): { value: 
   return [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : 1));
 }
 
+/** Without leading and trailing slashes (a loop: a regex with both anchors is slow on long runs of `/`) */
+function trimSlashes(s: string): string {
+  let a = 0;
+  let b = s.length;
+  while (a < b && s[a] === '/') a++;
+  while (b > a && s[b - 1] === '/') b--;
+  return s.slice(a, b);
+}
+
 /** The dashboard of one repository: merge requests and reviews, merges per day, CI, branches, tags and registries */
 export function repoDashboard(project: string, lang: 'de' | 'en' = 'de'): CockpitDashboard {
   const de = lang === 'de';
-  const repo = project.trim().replace(/^\/+|\/+$/g, '');
+  const repo = trimSlashes(project.trim());
   const name = repo.slice(repo.lastIndexOf('/') + 1) || repo;
   const p = { project: '{{var:repo}}' };
   const open = { kind: 'gitlab.mrs', params: { ...p, scope: 'all', state: 'opened' } };
