@@ -68,8 +68,9 @@ import {
 } from '../lib/icons';
 import { compareText, locale, tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 import { openTicketNote } from '../data/jiraNotes';
+import { AgingView, BarsView, CalendarView, CardsView, ChainView, LineView, MatrixView, TrendView } from './CockpitCharts';
 
-const TONE: Record<CockpitTone, string> = {
+export const TONE: Record<CockpitTone, string> = {
   amber: 'bg-amber-bg text-amber',
   orange: 'bg-orange-bg text-orange',
   red: 'bg-red-bg text-red',
@@ -81,7 +82,7 @@ const TONE: Record<CockpitTone, string> = {
   accent: 'bg-acc-bg text-acc-hi',
 };
 /** The token of each tone, for the edge mark and the tint of highlighted rows */
-const TONE_VAR: Record<CockpitTone, string> = {
+export const TONE_VAR: Record<CockpitTone, string> = {
   amber: '--amber',
   orange: '--orange',
   red: '--red',
@@ -135,7 +136,7 @@ const HYGIENE_TONE: Record<TicketHygiene, CockpitTone> = {
 const isHygiene = (v: unknown): v is TicketHygiene => typeof v === 'string' && (HYGIENE as readonly string[]).includes(v);
 
 /** States of GitLab, Jenkins, Jira and plugins in the colors of the design */
-function stateTone(v: string): CockpitTone | null {
+export function stateTone(v: string): CockpitTone | null {
   const s = v.toLowerCase();
   if (/^(failed|failure|error|canceled|cancelled|conflict|broken_status|blocked_status|ci_still_running_failed|bad|down)$/.test(s)) return 'red';
   if (/^(success|passed|merged|mergeable|ready|approved|done|closed|erledigt|ok|good|up|healthy)$/.test(s)) return 'green';
@@ -161,7 +162,7 @@ export function relativeTime(ms: number, lang: Lang, now = Date.now()): string {
   return new Date(ms).toLocaleDateString(locale(lang), { dateStyle: 'medium' });
 }
 
-function duration(seconds: number): string {
+export function duration(seconds: number): string {
   // Cycle times run into days: "3d 4h" reads better than "76:00:00"
   if (seconds >= 86_400) {
     const d = Math.floor(seconds / 86_400);
@@ -226,7 +227,7 @@ const PIE_ORDER: CockpitTone[] = ['blue', 'violet', 'teal', 'orange', 'pink', 'a
 const PIE_MAX = 8;
 
 /** A stable color per value: known states keep theirs, others follow a hash into the fixed order (free slot first) */
-function pieColors(values: string[]): Map<string, string> {
+export function pieColors(values: string[]): Map<string, string> {
   const out = new Map<string, string>();
   const used = new Set<CockpitTone>();
   for (const v of values) if (PIE_FIXED[v]) out.set(v, PIE_FIXED[v]);
@@ -395,7 +396,7 @@ function ticketClick(open: ((row: CockpitRow) => void) | null, row: CockpitRow |
   };
 }
 
-function RowLink({ row, children, className = '' }: { row: CockpitRow; children: ReactNode; className?: string }) {
+export function RowLink({ row, children, className = '' }: { row: CockpitRow; children: ReactNode; className?: string }) {
   const open = useContext(TicketOpener);
   const href = row.url ? safeUrl(row.url) : '';
   if (!href) return <span className={className}>{children}</span>;
@@ -431,9 +432,9 @@ function CellLink({ href, field, children, className = '', row }: { href: string
   );
 }
 
-type ViewProps = { w: CockpitWidget; rows: CockpitRow[]; lang: Lang; def?: CockpitSourceDef; jiraUrl?: string; tv?: boolean };
+export type ViewProps = { w: CockpitWidget; rows: CockpitRow[]; lang: Lang; def?: CockpitSourceDef; jiraUrl?: string; tv?: boolean; vars?: Record<string, string> };
 
-function ListView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
+export function ListView({ w, rows, lang, def, jiraUrl, tv }: ViewProps) {
   const titleField = def?.titleField ?? w.fields[0] ?? 'title';
   const rest = w.fields.filter((f) => f !== titleField);
   return (
@@ -1123,6 +1124,9 @@ export function LayoutCard({ widget: w, actions, className = '', style }: { widg
 }
 
 /** A widget with its header, its rows and its state */
+/** Views that still say something without rows (a zero trend, an empty calendar, a chain without gaps) */
+const EMPTY_OK = new Set<CockpitWidget['view']>(['timeline', 'trend', 'aging', 'calendar', 'chain']);
+
 export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onConnect, onSetVar, embedded, tv, className = '', style }: WidgetCardProps) {
   const lang = useLang();
   useResults();
@@ -1216,10 +1220,10 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         </span>
       </div>
     );
-  } else if (shown && shown.rows.length === 0 && w.view !== 'timeline') {
+  } else if (shown && shown.rows.length === 0 && !EMPTY_OK.has(w.view)) {
     body = <p className={`${tv ? 'px-2.5 py-2' : 'px-3.5 py-4'} text-body-s text-muted`}>{tl(lang, 'cockpit.empty')}</p>;
   } else if (shown) {
-    const viewProps: ViewProps = { w: shownWidget, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url, tv };
+    const viewProps: ViewProps = { w: shownWidget, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url, tv, vars };
     body =
       w.view === 'table' ? (
         <TableView {...viewProps} />
@@ -1235,6 +1239,22 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         <RelationsView {...viewProps} />
       ) : w.view === 'releases' ? (
         <ReleasesView {...viewProps} />
+      ) : w.view === 'trend' ? (
+        <TrendView {...viewProps} />
+      ) : w.view === 'aging' ? (
+        <AgingView {...viewProps} />
+      ) : w.view === 'bars' || w.view === 'progress' ? (
+        <BarsView {...viewProps} />
+      ) : w.view === 'matrix' ? (
+        <MatrixView {...viewProps} />
+      ) : w.view === 'line' ? (
+        <LineView {...viewProps} />
+      ) : w.view === 'cards' ? (
+        <CardsView {...viewProps} />
+      ) : w.view === 'calendar' ? (
+        <CalendarView {...viewProps} />
+      ) : w.view === 'chain' ? (
+        <ChainView {...viewProps} />
       ) : (
         <ListView {...viewProps} />
       );

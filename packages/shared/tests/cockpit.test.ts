@@ -35,6 +35,7 @@ import {
   type CockpitWidget,
   MR_REVIEW_FIELDS,
   mrPhase,
+  mrTodo,
   pieSlices,
   repoDashboard,
   timelineBuckets,
@@ -393,6 +394,24 @@ describe('merge request phases, timelines, pies and the repository dashboard', (
     expect(mrPhase({ state: 'closed', draft: true, status: null })).toBe('closed');
   });
 
+  it('says what the connected person has to do with a merge request', () => {
+    const open = { state: 'opened', draft: false };
+    // As a reviewer: until their own review is done
+    expect(mrTodo({ ...open, myReview: 'unreviewed' }, 'reviewer')).toBe('review');
+    expect(mrTodo({ ...open, myReview: null }, 'reviewer')).toBe('review');
+    expect(mrTodo({ ...open, myReview: 'approved' }, 'reviewer')).toBeNull();
+    expect(mrTodo({ ...open, myReview: 'requested_changes' }, 'reviewer')).toBeNull();
+    expect(mrTodo({ ...open, draft: true, myReview: 'unreviewed' }, 'reviewer')).toBeNull();
+    // As the author: add a reviewer, merge once reviewed, rework when changes are asked for, else wait
+    expect(mrTodo({ ...open, reviewers: [] }, 'author')).toBe('reviewer');
+    expect(mrTodo({ ...open, reviewers: ['ben'], reviewState: 'approved' }, 'author')).toBe('merge');
+    expect(mrTodo({ ...open, reviewers: ['ben'], reviewState: 'unreviewed', phase: 'ready' }, 'author')).toBeNull();
+    expect(mrTodo({ ...open, reviewers: ['ben'], reviewState: 'requested_changes' }, 'author')).toBe('changes');
+    expect(mrTodo({ ...open, reviewers: ['ben'], reviewState: 'unreviewed', phase: 'review' }, 'author')).toBeNull();
+    expect(mrTodo({ state: 'merged', draft: false, reviewers: [] }, 'author')).toBeNull();
+    expect(mrTodo({ ...open, draft: true, reviewers: [] }, 'author')).toBeNull();
+  });
+
   it('knows when a widget uses the review fields', () => {
     const w = blankWidget('gitlab.mrs');
     expect(widgetUsesField(w, MR_REVIEW_FIELDS)).toBe(false);
@@ -440,7 +459,7 @@ describe('merge request phases, timelines, pies and the repository dashboard', (
     expect(d.title).toBe('Repo · api');
     expect(d.vars).toEqual({ repo: 'team/api' });
     const kinds = d.widgets.filter((w): w is CockpitWidget => !isLayoutWidget(w)).map((w) => `${w.source.kind}:${w.view}`);
-    expect(kinds).toEqual(expect.arrayContaining(['gitlab.mrs:pie', 'gitlab.mrs:timeline', 'gitlab.mrs:table', 'gitlab.tags:list', 'gitlab.registry:list', 'gitlab.packages:list', 'gitlab.jobs:heatmap']));
+    expect(kinds).toEqual(expect.arrayContaining(['gitlab.mrs:pie', 'gitlab.mrs:timeline', 'gitlab.mrs:table', 'gitlab.tags:cards', 'gitlab.registry:cards', 'gitlab.packages:cards', 'gitlab.jobs:heatmap', 'gitlab.jobs:matrix']));
     expect(parseDashboardNote(serializeDashboard(d))).toEqual(d);
     const table = d.widgets.find((w): w is CockpitWidget => !isLayoutWidget(w) && w.view === 'table')!;
     expect(table.fields).toContain('reviewed');

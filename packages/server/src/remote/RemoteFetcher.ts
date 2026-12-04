@@ -13,6 +13,7 @@ import {
 } from '@kladde/shared';
 import { sha256 } from '../crypto.js';
 import type { RemoteInstance, RemoteInstances } from './RemoteInstances.js';
+import { outcomeOf, type ServiceStats } from '../admin/ServiceStats.js';
 
 /**
  * Reads files from the configured GitLab and GitHub instances. What keeps it from becoming an open proxy:
@@ -91,7 +92,7 @@ export class RemoteFetcher {
 
   constructor(
     private readonly instances: RemoteInstances,
-    private readonly opts: { timeoutMs?: number; maxText?: number; maxImage?: number; perHost?: number } = {}
+    private readonly opts: { timeoutMs?: number; maxText?: number; maxImage?: number; perHost?: number; /** Counts the requests for the admin dashboard */ stats?: ServiceStats } = {}
   ) {}
 
   private readonly slots = new Map<string, { active: number; waiting: (() => void)[] }>();
@@ -291,15 +292,28 @@ export class RemoteFetcher {
       if (url.origin !== root.origin || !url.pathname.startsWith(root.pathname) || url.username || url.password) throw new RemoteError('redirect');
       const target = url;
       const answer = await this.limited(root.origin, signal, async () => {
+        // Counted once the body is read: the time a file or list takes includes its transfer
+        const end = this.opts.stats?.begin(instance.kind);
         let res: Response;
         try {
           res = await fetch(target, { headers, redirect: 'manual', signal });
         } catch {
+          end?.('failed');
           throw new RemoteError('unreachable');
         }
-        if (res.status < 300 || res.status >= 400 || res.status === 304) return { status: res.status, headers: res.headers, body: await readBody(res, opts.max) };
-        await res.body?.cancel().catch(() => undefined);
-        return { status: res.status, headers: res.headers, body: null };
+        try {
+          if (res.status < 300 || res.status >= 400 || res.status === 304) {
+            const body = await readBody(res, opts.max);
+            end?.(outcomeOf(res.status));
+            return { status: res.status, headers: res.headers, body };
+          }
+          await res.body?.cancel().catch(() => undefined);
+          end?.(outcomeOf(res.status));
+          return { status: res.status, headers: res.headers, body: null };
+        } catch (err) {
+          end?.('failed');
+          throw err;
+        }
       });
       if (answer.body) return answer as Answer;
       const location = answer.headers.get('location');

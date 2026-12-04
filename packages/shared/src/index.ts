@@ -58,6 +58,8 @@ export * from './textSearch.js';
 export * from './printSize.js';
 export * from './habits.js';
 export * from './cockpit.js';
+export * from './cockpitViews.js';
+export * from './cockpitTemplates.js';
 export * from './ticketGit.js';
 export * from './ticketDetail.js';
 export * from './process.js';

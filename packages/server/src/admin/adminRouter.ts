@@ -1,5 +1,5 @@
 import express, { Request } from 'express';
-import type { AdminUser, AdminAuditEntry, AdminOverview, AdminStatus } from '@kladde/shared';
+import { ADMIN_SERVICE_RANGES, type AdminUser, type AdminAuditEntry, type AdminOverview, type AdminServiceRange, type AdminServiceStats, type AdminStatus } from '@kladde/shared';
 import { AccountError, UserStore } from '../UserStore.js';
 import { AuditLog } from '../security/AuditLog.js';
 import { handle, requireUser } from '../http.js';
@@ -19,6 +19,8 @@ export interface AdminRouterOptions {
   status: () => AdminStatus;
   /** The dashboard (counts, machine, online users, recent jobs) */
   overview?: () => AdminOverview;
+  /** Time line of the outgoing requests to the connected services */
+  services?: (range: AdminServiceRange) => AdminServiceStats;
   /** Access to GitLab and GitHub for remote notes */
   remote?: { instances: RemoteInstances; fetcher: RemoteFetcher };
   /** Atlassian Cloud / Data Center servers users can pick in Credentials */
@@ -34,7 +36,7 @@ export interface AdminRouterOptions {
 }
 
 /** Admin area of the web app: accounts, invites, password resets and the audit log (admins only) */
-export function adminRouter({ users, storage, audit, status, overview, remote, atlassian, access, backups, onRestore, enterMaintenance }: AdminRouterOptions): express.Router {
+export function adminRouter({ users, storage, audit, status, overview, services, remote, atlassian, access, backups, onRestore, enterMaintenance }: AdminRouterOptions): express.Router {
   const router = express.Router();
   const authed = requireUser(users);
   router.use(authed, (req, res, next) => {
@@ -58,6 +60,12 @@ export function adminRouter({ users, storage, audit, status, overview, remote, a
 
   router.get('/status', (_req, res) => res.json(status()));
   router.get('/overview', (_req, res) => (overview ? res.json(overview()) : res.status(404).json({ error: 'Nicht verfügbar' })));
+  router.get('/services', (req, res) => {
+    if (!services) return res.status(404).json({ error: 'Nicht verfügbar' });
+    const range = typeof req.query.range === 'string' && Object.hasOwn(ADMIN_SERVICE_RANGES, req.query.range) ? (req.query.range as AdminServiceRange) : '1h';
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(services(range));
+  });
 
   // ---------------------------------------------------------------- permissions
 

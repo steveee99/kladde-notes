@@ -1,10 +1,11 @@
 import { useEffect, useState, type ComponentType, type ReactNode } from 'react';
 import type { AdminJob, AdminOverview } from '@kladde/shared';
-import { Backup, CheckCircle2, Database, FileText, HardDrive, Images, Memory, Person, Speed, Sync, Trash2, Users, AlertTriangle, Monitor, RefreshCw, Webhook } from '../lib/icons';
+import { Backup, CheckCircle2, Database, FileText, HardDrive, Images, Memory, Person, Speed, Sync, Trash2, Users, AlertTriangle, Monitor, RefreshCw, Webhook, Network, GitBranch, Cloud, Ticket } from '../lib/icons';
 import { api } from '../lib/api';
 import { locale, tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 import { Avatar } from './Avatar';
 import { formatStorage } from './StorageMeter';
+import { AdminServicesPanel, SERVICE_NAMES, formatMs, outcomeSummary } from './AdminServices';
 
 /*
  * Admin dashboard: tiles with what the server holds (notes count once, however often shared), how the machine runs
@@ -49,6 +50,8 @@ function Meter({ ratio, label }: { ratio: number | null; label: string }) {
     </div>
   );
 }
+
+const SERVICE_ICONS = { gitlab: GitBranch, confluence: Cloud, jira: Ticket } satisfies Record<string, IconType>;
 
 const JOB_LABELS: Record<AdminJob['kind'], I18nKey> = { sync: 'admin.job.sync', backup: 'admin.job.backup', trash: 'admin.job.trash', event: 'admin.job.event' };
 const JOB_ICONS: Record<AdminJob['kind'], IconType> = { sync: Sync, backup: Backup, trash: Trash2, event: Webhook };
@@ -155,6 +158,37 @@ export function AdminOverviewTab({ onError }: { onError: (msg: string) => void }
           />
         </Tile>
       </div>
+
+      <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+        <Tile Icon={Network} label={tl(lang, 'admin.tile.openConnections')} data="connections">
+          <Big
+            value={data.connections.http === null ? n(data.connections.streams) : n(data.connections.http)}
+            hint={tl(lang, 'admin.tile.openConnectionsHint', { streams: n(data.connections.streams), outgoing: n(data.connections.outgoing) })}
+          />
+        </Tile>
+        {(['gitlab', 'confluence', 'jira'] as const).map((id) => {
+          const s = data.services.find((x) => x.service === id);
+          if (!s) return null;
+          const Icon = SERVICE_ICONS[id];
+          return (
+            <Tile key={id} Icon={Icon} label={tl(lang, 'admin.tile.service10m', { service: SERVICE_NAMES[id] })} data={`service-${id}`}>
+              <Big
+                value={n(s.last10m.total)}
+                hint={
+                  <>
+                    <span className={s.last10m.rejected + s.last10m.failed > 0 ? 'text-amber' : ''}>{outcomeSummary(s.last10m, lang)}</span>
+                    <br />
+                    {tl(lang, 'admin.services.avgShort')} {formatMs(s.last10m.avgMs)}
+                    {s.running > 0 && ` · ${tl(lang, 'admin.services.running', { n: s.running })}`}
+                  </>
+                }
+              />
+            </Tile>
+          );
+        })}
+      </div>
+
+      <AdminServicesPanel onError={onError} refresh={tick} />
 
       <div className="grid gap-3 lg:grid-cols-3">
         <Tile Icon={Monitor} label={tl(lang, 'admin.tile.online', { n: online.users.length })} data="online">

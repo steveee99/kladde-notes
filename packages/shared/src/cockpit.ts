@@ -185,8 +185,28 @@ export interface CockpitState {
   tone: CockpitStateTone;
 }
 
-export type CockpitView = 'list' | 'table' | 'count' | 'board' | 'heatmap' | 'timeline' | 'pie' | 'relations' | 'releases';
-export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'timeline', 'pie', 'relations', 'releases'];
+export type CockpitView =
+  | 'list'
+  | 'table'
+  | 'count'
+  | 'board'
+  | 'heatmap'
+  | 'timeline'
+  | 'pie'
+  | 'relations'
+  | 'releases'
+  | 'trend'
+  | 'aging'
+  | 'bars'
+  | 'progress'
+  | 'matrix'
+  | 'line'
+  | 'cards'
+  | 'calendar'
+  | 'chain';
+export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'timeline', 'pie', 'relations', 'releases', 'trend', 'aging', 'bars', 'progress', 'matrix', 'line', 'cards', 'calendar', 'chain'];
+/** Views that count by a date field (`groupBy`) in buckets (`bucket`, `buckets`) */
+export const BUCKET_VIEWS: readonly CockpitView[] = ['timeline', 'trend', 'calendar'];
 /** Timeline: the length of one bar */
 export type CockpitBucket = 'day' | 'week';
 export const COCKPIT_BUCKETS: CockpitBucket[] = ['day', 'week'];
@@ -197,7 +217,9 @@ export const COCKPIT_TIMELINE_BUCKETS = { default: 14, min: 3, max: 90 };
  * release and branch) only for Jira tickets
  */
 export const viewsOf = (kind: CockpitSourceKind): CockpitView[] =>
-  COCKPIT_VIEWS.filter((v) => (v === 'relations' ? kind === 'jira.git' : v === 'releases' ? kind === 'jira.git' || kind === 'jira.issues' : true));
+  COCKPIT_VIEWS.filter((v) =>
+    v === 'relations' ? kind === 'jira.git' : v === 'releases' ? kind === 'jira.git' || kind === 'jira.issues' : v === 'chain' ? kind === 'gitlab.compare' : true
+  );
 
 export type CockpitActionPosition = 'footer' | 'header';
 export const COCKPIT_ACTION_POSITIONS: CockpitActionPosition[] = ['footer', 'header'];
@@ -286,11 +308,18 @@ export interface CockpitWidget {
   limit: number;
   view: CockpitView;
   fields: string[];
-  /** Board / heatmap / pie: the field whose values become the lanes, rows or slices; timeline: the date field counted */
+  /**
+   * Board / heatmap / pie / bars / progress / cards: the field whose values become the lanes, rows, slices, bars or
+   * cards; matrix: the rows; timeline / trend / aging / calendar / line: the date field
+   */
   groupBy?: string;
-  /** Timeline: one bar per day or per week */
+  /** Bars / progress: the field that splits each bar; matrix: the columns */
+  splitBy?: string;
+  /** Line: the number or duration field drawn */
+  valueField?: string;
+  /** Timeline / trend: one bar per day or per week */
   bucket?: CockpitBucket;
-  /** Timeline: how many bars, ending today */
+  /** Timeline / trend: how many bars, ending today; calendar: how many days from today */
   buckets?: number;
   /** Vertical heatmap: maximum runs (boxes) shown per row (default 10) */
   heatmapRuns?: number;
@@ -364,6 +393,7 @@ const MR_FIELDS: CockpitFieldDef[] = [
   { key: 'reviewed', label: L('Review gemacht', 'Reviewed'), type: 'bool' },
   { key: 'reviewState', label: L('Review-Stand', 'Review state'), type: 'state' },
   { key: 'approvedBy', label: L('Freigegeben von', 'Approved by'), type: 'labels' },
+  { key: 'myReview', label: L('Mein Review', 'My review'), type: 'state' },
   { key: 'phase', label: L('Phase', 'Phase'), type: 'state' },
   { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
   { key: 'updated', label: L('Aktualisiert', 'Updated'), type: 'date' },
@@ -375,7 +405,7 @@ const MR_FIELDS: CockpitFieldDef[] = [
  * Merge request fields that need one more request per merge request (the reviewers' states): read only when a widget
  * shows, filters, sorts, groups or highlights by one of them
  */
-export const MR_REVIEW_FIELDS = ['reviewed', 'reviewState', 'approvedBy'] as const;
+export const MR_REVIEW_FIELDS = ['reviewed', 'reviewState', 'approvedBy', 'myReview'] as const;
 
 /** Where an open merge request stands (`phase`): a draft, waiting for review, reviewed, ready to merge; or done */
 export type MrPhase = 'draft' | 'review' | 'reviewed' | 'ready' | 'merged' | 'closed';
@@ -396,6 +426,29 @@ export function mrPhase(mr: { state: string | null; draft: boolean; status: stri
   if (mr.status === 'mergeable') return 'ready';
   if (mr.review === 'approved' || mr.review === 'reviewed' || mr.review === 'requested_changes') return 'reviewed';
   return 'review';
+}
+
+/**
+ * What the connected person has to do with an open merge request (start page): review it (they are a reviewer and
+ * have not finished theirs), merge it (their own, reviewed or approved), rework it (their own, changes requested) or
+ * add a reviewer (their own, no draft, nobody asked). Null: nothing to do (a draft, waiting for the reviewers, done).
+ * `role` says from which list the row came: merge requests with a review of theirs, or their own.
+ */
+export type MrTodo = 'review' | 'merge' | 'changes' | 'reviewer';
+export const MR_TODOS: MrTodo[] = ['review', 'merge', 'changes', 'reviewer'];
+
+export function mrTodo(values: Record<string, CockpitValue>, role: 'reviewer' | 'author'): MrTodo | null {
+  if (values.state !== 'opened' || values.draft === true) return null;
+  if (role === 'reviewer') {
+    const mine = values.myReview;
+    return mine === 'approved' || mine === 'reviewed' || mine === 'requested_changes' ? null : 'review';
+  }
+  const reviewers = Array.isArray(values.reviewers) ? values.reviewers : [];
+  if (!reviewers.length) return 'reviewer';
+  if (values.reviewState === 'requested_changes') return 'changes';
+  // Mergeable alone is not enough: without approval rules GitLab says so before anybody looked at it
+  if (values.reviewState === 'approved' || values.reviewState === 'reviewed') return 'merge';
+  return null;
 }
 
 /** Whether a widget uses a field anywhere (shown, filtered, sorted, grouped, highlighted) */
@@ -495,6 +548,8 @@ const COMMIT_FIELDS: CockpitFieldDef[] = [
   { key: 'jira', label: L('Jira', 'Jira'), type: 'key' },
   { key: 'merge', label: L('Merge-Commit', 'Merge commit'), type: 'bool' },
   { key: 'created', label: L('Erstellt', 'Created'), type: 'date' },
+  { key: 'from', label: L('Quelle', 'Source'), type: 'text' },
+  { key: 'to', label: L('Ziel', 'Target'), type: 'text' },
 ];
 
 const ISSUE_FIELDS: CockpitFieldDef[] = [
@@ -694,6 +749,13 @@ export const COCKPIT_SOURCES: Record<CockpitBuiltInSourceKind, CockpitSourceDef>
       { key: 'project', label: L('Repository', 'Repository'), type: 'text', placeholder: 'gruppe/repo' },
       { key: 'from', label: L('Quelle (Branch oder Tag)', 'Source (branch or tag)'), type: 'text', placeholder: '10.100' },
       { key: 'to', label: L('Ziel (Branch oder Tag)', 'Target (branch or tag)'), type: 'text', placeholder: '10.101' },
+      {
+        key: 'chain',
+        label: L('Oder eine Kette (älteste zuerst)', 'Or a chain (oldest first)'),
+        type: 'list',
+        placeholder: '10.99, 10.100, 10.101, main',
+        hint: L('Vergleicht jeden Branch mit dem nächsten (höchstens 6); Quelle und Ziel bleiben dann leer', 'Compares each branch with the next (at most 6); source and target stay empty then'),
+      },
       {
         key: 'cherryPicks',
         label: L('Cherry-Picks', 'Cherry-picks'),
@@ -1307,9 +1369,11 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     view,
     fields: fields.length ? fields : [...(def?.defaultFields ?? [])],
     ...(known(w.groupBy) ? { groupBy: w.groupBy as string } : {}),
+    ...(known(w.splitBy) && (view === 'bars' || view === 'progress' || view === 'matrix') ? { splitBy: w.splitBy as string } : {}),
+    ...(known(w.valueField) && view === 'line' ? { valueField: w.valueField as string } : {}),
     ...(heatmapRuns !== undefined ? { heatmapRuns } : {}),
-    ...(view === 'timeline' && bucket ? { bucket } : {}),
-    ...(view === 'timeline' && buckets !== undefined ? { buckets } : {}),
+    ...(BUCKET_VIEWS.includes(view) && bucket ? { bucket } : {}),
+    ...(BUCKET_VIEWS.includes(view) && buckets !== undefined ? { buckets } : {}),
     highlight,
     states,
     notify: w.notify === true,
@@ -1481,7 +1545,7 @@ export function readShared(text: string, extra?: readonly CockpitSourceDef[]): S
 
 // ------------------------------------------------------------------ blocks in notes
 
-const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'bucket', 'buckets', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'builtInActionsPosition', 'v']);
+const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'bucket', 'buckets', 'splitBy', 'valueField', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'builtInActionsPosition', 'v']);
 
 const yamlText = (v: YamlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
 
@@ -1526,6 +1590,8 @@ export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef
     fields: list(y.fields),
     limit: yamlText(y.limit),
     groupBy: yamlText(y.groupBy),
+    splitBy: yamlText(y.splitBy),
+    valueField: yamlText(y.valueField),
     heatmapRuns: yamlText(y.heatmapRuns),
     bucket: yamlText(y.bucket),
     buckets: yamlText(y.buckets),
@@ -2192,125 +2258,6 @@ export function pieSlices(rows: readonly CockpitRow[], field: string): { value: 
     for (const k of keys) counts.set(k, (counts.get(k) ?? 0) + 1);
   }
   return [...counts].map(([value, count]) => ({ value, count })).sort((a, b) => b.count - a.count || (a.value < b.value ? -1 : 1));
-}
-
-/** Without leading and trailing slashes (a loop: a regex with both anchors is slow on long runs of `/`) */
-function trimSlashes(s: string): string {
-  let a = 0;
-  let b = s.length;
-  while (a < b && s[a] === '/') a++;
-  while (b > a && s[b - 1] === '/') b--;
-  return s.slice(a, b);
-}
-
-/** The dashboard of one repository: merge requests and reviews, merges per day, CI, branches, tags and registries */
-export function repoDashboard(project: string, lang: 'de' | 'en' = 'de'): CockpitDashboard {
-  const de = lang === 'de';
-  const repo = trimSlashes(project.trim());
-  const name = repo.slice(repo.lastIndexOf('/') + 1) || repo;
-  const p = { project: '{{var:repo}}' };
-  const open = { kind: 'gitlab.mrs', params: { ...p, scope: 'all', state: 'opened' } };
-  const raw = {
-    title: `Repo · ${name || 'Repository'}`,
-    refreshMinutes: 5,
-    columns: 2,
-    vars: { repo },
-    widgets: [
-      { kind: 'heading', title: de ? 'Merge Requests' : 'Merge requests', ...(repo ? { subtitle: repo } : {}) },
-      {
-        title: de ? 'Offene Merge Requests' : 'Open merge requests',
-        source: open,
-        view: 'count',
-        states: [
-          { op: 'eq', value: 0, label: de ? 'Nichts offen' : 'Nothing open', icon: 'check', tone: 'green' },
-          { op: 'gt', value: 10, label: '', icon: 'warning', tone: 'amber' },
-        ],
-      },
-      {
-        title: de ? 'Offene MRs nach Phase' : 'Open MRs by phase',
-        source: open,
-        view: 'pie',
-        groupBy: 'phase',
-        fields: ['iid', 'title', 'phase'],
-        limit: 300,
-      },
-      {
-        title: de ? 'Merges pro Tag' : 'Merges per day',
-        source: { kind: 'gitlab.mrs', params: { ...p, scope: 'all', state: 'merged', since: '30d' } },
-        view: 'timeline',
-        groupBy: 'merged',
-        bucket: 'day',
-        buckets: 30,
-        fields: ['iid', 'title', 'merged'],
-        limit: 300,
-        width: 2,
-      },
-      {
-        title: de ? 'Offene Merge Requests' : 'Open merge requests',
-        source: open,
-        view: 'table',
-        fields: ['iid', 'title', 'author', 'reviewers', 'reviewed', 'phase', 'conflicts', 'updated'],
-        sort: { field: 'updated', dir: 'desc' },
-        highlight: [
-          { when: { field: 'conflicts', op: 'eq', value: 'true' }, tone: 'red' },
-          { when: { field: 'updated', op: 'older_than', value: '7d' }, tone: 'amber' },
-        ],
-        limit: 50,
-        width: 2,
-      },
-      { kind: 'heading', title: 'CI' },
-      {
-        title: de ? 'CI-Jobs (letzte Läufe)' : 'CI jobs (recent runs)',
-        source: { kind: 'gitlab.jobs', params: { projects: ['{{var:repo}}'], since: '3d', latestOnly: false } },
-        view: 'heatmap',
-        groupBy: 'name',
-        heatmapRuns: 15,
-        fields: ['name', 'status', 'ref', 'finished'],
-        limit: 200,
-        v: 2,
-      },
-      {
-        title: de ? 'Fehlgeschlagene Jobs' : 'Failed jobs',
-        source: { kind: 'gitlab.jobs', params: { projects: ['{{var:repo}}'], since: '24h', latestOnly: true } },
-        filters: [{ field: 'status', op: 'eq', value: 'failed' }],
-        view: 'count',
-        states: [
-          { op: 'eq', value: 0, label: de ? 'Alles grün' : 'All green', icon: 'check', tone: 'green' },
-          { op: 'gt', value: 0, label: de ? '{{count}} fehlgeschlagen' : '{{count}} failed', icon: 'error', tone: 'red' },
-        ],
-        v: 2,
-      },
-      { kind: 'heading', title: de ? 'Stände und Artefakte' : 'Versions and artifacts' },
-      {
-        title: de ? 'Neueste Tags' : 'Latest tags',
-        source: { kind: 'gitlab.tags', params: p },
-        fields: ['name', 'commit', 'created'],
-        limit: 10,
-      },
-      {
-        title: de ? 'Zuletzt geänderte Branches' : 'Recently changed branches',
-        source: { kind: 'gitlab.branches', params: p },
-        fields: ['name', 'author', 'updated'],
-        sort: { field: 'updated', dir: 'desc' },
-        limit: 10,
-      },
-      {
-        title: de ? 'Container-Images' : 'Container images',
-        source: { kind: 'gitlab.registry', params: p },
-        fields: ['image', 'tag', 'size', 'created'],
-        sort: { field: 'created', dir: 'desc' },
-        limit: 10,
-      },
-      {
-        title: de ? 'Pakete' : 'Packages',
-        source: { kind: 'gitlab.packages', params: p },
-        fields: ['name', 'version', 'type', 'created'],
-        sort: { field: 'created', dir: 'desc' },
-        limit: 10,
-      },
-    ],
-  };
-  return normalizeDashboard(raw);
 }
 
 // ------------------------------------------------------------------ quick filters and dynamic variables

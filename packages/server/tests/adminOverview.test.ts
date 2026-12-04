@@ -6,10 +6,11 @@ import os from 'os';
 import path from 'path';
 import type { AddressInfo } from 'net';
 import type { Server } from 'http';
-import type { AdminOverview, PushChange } from '@kladde/shared';
+import type { AdminOverview, AdminServiceStats, PushChange } from '@kladde/shared';
 import { apiRouter, LiveUpdates } from '../src/api';
 import { adminRouter } from '../src/admin/adminRouter';
 import { JobLog } from '../src/admin/JobLog';
+import { ServiceStats } from '../src/admin/ServiceStats';
 import { overviewBuilder } from '../src/admin/overview';
 import { AuditLog } from '../src/security/AuditLog';
 import { DataCipher } from '../src/crypto';
@@ -30,6 +31,7 @@ const notes = new NoteStore(db, cipher);
 const groups = new GroupStore(db);
 const jobs = new JobLog();
 const live = new LiveUpdates();
+const services = new ServiceStats();
 // The first account becomes admin on its own
 const root = users.createUser('root');
 const ben = users.createUser('ben');
@@ -51,12 +53,14 @@ beforeAll(async () => {
     jobs,
     online: () => live.online(),
     connections: () => live.connections,
+    httpConnections: () => 4,
+    services,
     databases: () => notes.countDatabases(),
     lastBackupAt: () => null,
   });
   const app = express();
   app.use('/api', express.json({ limit: '1mb' }));
-  app.use('/api/admin', adminRouter({ users, storage: new StorageStore(db), audit: new AuditLog(db), status: () => ({ version: 't', startedAt: 0, users: 0, notes: 0, shares: 0, connections: 0 }), overview }));
+  app.use('/api/admin', adminRouter({ users, storage: new StorageStore(db), audit: new AuditLog(db), status: () => ({ version: 't', startedAt: 0, users: 0, notes: 0, shares: 0, connections: 0 }), overview, services: (range) => services.series(range) }));
   app.use('/api', apiRouter(users, notes, files, live, { groups, jobs }));
   server = app.listen(0);
   await new Promise((r) => server.once('listening', r));
@@ -92,6 +96,32 @@ describe('admin dashboard', () => {
     expect(o.system.cpu.cores).toBeGreaterThan(0);
     expect(o.system.disk?.total).toBeGreaterThan(0);
     expect(o.online).toEqual({ connections: 0, users: [] });
+  });
+
+  it('shows open connections and the GitLab requests of the last 10 minutes', async () => {
+    services.record('gitlab', 'ok', 120);
+    services.record('gitlab', 'rejected', 40);
+    services.record('gitlab', 'ok', 30, Date.now() - 11 * 60_000);
+    const end = services.begin('confluence');
+    const o = (await (await get(rootCookie)).json()) as AdminOverview;
+    end('ok');
+    expect(o.connections).toEqual({ http: 4, streams: 0, outgoing: 1 });
+    const gitlab = o.services.find((s) => s.service === 'gitlab')!;
+    expect(gitlab.last10m).toMatchObject({ total: 2, ok: 1, rejected: 1, failed: 0, avgMs: 80, maxMs: 120 });
+    expect(o.services.find((s) => s.service === 'confluence')?.running).toBe(1);
+  });
+
+  it('serves the time line of the services for a range', async () => {
+    const res = await fetch(`${base}/api/admin/services?range=3h`, { headers: { Cookie: rootCookie } });
+    const t = (await res.json()) as AdminServiceStats;
+    expect(t.range).toBe('3h');
+    expect(t.bucketMs).toBe(5 * 60_000);
+    const gitlab = t.services.find((s) => s.service === 'gitlab')!;
+    expect(gitlab.buckets).toHaveLength(36);
+    expect(gitlab.totals.total).toBe(3);
+    // An unknown range falls back to the last hour; not for other accounts
+    expect(((await (await fetch(`${base}/api/admin/services?range=99h`, { headers: { Cookie: rootCookie } })).json()) as AdminServiceStats).range).toBe('1h');
+    expect((await fetch(`${base}/api/admin/services`, { headers: { Cookie: benCookie } })).status).toBe(403);
   });
 
   it('keeps the latest jobs only', () => {

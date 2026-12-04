@@ -1,9 +1,10 @@
 import fs from 'fs';
 import os from 'os';
 import type { DatabaseSync } from 'node:sqlite';
-import { APP_VERSION, type AdminOverview } from '@kladde/shared';
+import { ADMIN_SERVICES, APP_VERSION, type AdminOverview } from '@kladde/shared';
 import { INVITE_MAX_AGE_MS } from '../UserStore.js';
 import type { JobLog } from './JobLog.js';
+import type { ServiceStats } from './ServiceStats.js';
 
 export interface OverviewSources {
   db: DatabaseSync;
@@ -14,6 +15,9 @@ export interface OverviewSources {
   /** Users with an open event stream, with the number of their devices */
   online: () => Map<string, number>;
   connections: () => number;
+  /** TCP connections to the server's port; missing when the server is not known (tests) */
+  httpConnections?: () => number | null;
+  services: ServiceStats;
   /** Database notes; expensive, kept for a minute */
   databases: () => number;
   lastBackupAt: () => number | null;
@@ -89,6 +93,7 @@ export function overviewBuilder(src: OverviewSources): () => AdminOverview {
     const mem = process.memoryUsage();
     const cpus = os.cpus();
     const load = os.loadavg();
+    const running = src.services.running();
 
     return {
       version: APP_VERSION,
@@ -128,6 +133,12 @@ export function overviewBuilder(src: OverviewSources): () => AdminOverview {
       },
       lastBackupAt: src.lastBackupAt(),
       jobs: src.jobs.list(),
+      connections: {
+        http: src.httpConnections?.() ?? null,
+        streams: src.connections(),
+        outgoing: Object.values(running).reduce((a, b) => a + b, 0),
+      },
+      services: ADMIN_SERVICES.map((service) => ({ service, running: running[service], last10m: src.services.totals(service, 10 * 60_000, now) })),
     };
   };
 }

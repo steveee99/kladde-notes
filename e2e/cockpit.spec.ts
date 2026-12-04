@@ -25,7 +25,8 @@ test('switching the cockpit on creates "My day", widgets travel as JSON and work
   // The first dashboard is a hidden note at the top of the space
   await expect
     .poll(async () => (await serverNotes(page.request)).filter((n) => /^_dashboard-[0-9a-f-]+\.md$/.test(n.path) && n.content.includes('type: dashboard')).length)
-    .toBe(1);
+    // Other tests of the shared account may have made theirs already
+    .toBeGreaterThanOrEqual(1);
 
   await page.goto('/cockpit');
   await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
@@ -311,7 +312,7 @@ test('a repository dashboard shows merges per day, open merge requests by phase 
       rows = phases.map((phase, i) => ({
         id: `mr:1!${20 + i}`,
         url: `https://git.example.com/team/api/-/merge_requests/${20 + i}`,
-        values: { iid: `!${20 + i}`, title: `Feature ${i}`, author: 'ben', reviewers: ['anna'], reviewed: phase === 'reviewed' || phase === 'ready', phase, conflicts: false, updated: now - i * DAY },
+        values: { iid: `!${20 + i}`, title: `Feature ${i}`, author: 'ben', reviewers: ['anna'], reviewed: phase === 'reviewed' || phase === 'ready', phase, conflicts: false, updated: now - i * DAY, created: now - i * i * DAY },
       }));
     } else if (kind === 'gitlab.tags') {
       rows = [{ id: 'tag:1', values: { name: 'v2.0.0', commit: 'chore: release', created: now - DAY } }];
@@ -319,6 +320,16 @@ test('a repository dashboard shows merges per day, open merge requests by phase 
       rows = [{ id: 'image:1', values: { image: 'team/api', tag: 'latest', size: 142.3, created: now - DAY } }];
     } else if (kind === 'gitlab.packages') {
       rows = [{ id: 'package:1', values: { name: '@team/client', version: '2.0.0', type: 'npm', created: now - DAY } }];
+    } else if (kind === 'gitlab.jobs') {
+      const runs = ['success', 'failed', 'success', 'success', 'failed', 'success'];
+      rows = ['build', 'test', 'deploy'].flatMap((name, j) =>
+        runs.map((status, i) => ({ id: `job:${name}:${i}`, values: { name, status: j === 2 || i % 2 ? status : 'success', ref: i % 2 ? '10.100' : 'main', duration: 200 + i * 40 + j * 10, finished: now - i * 3_600_000 } }))
+      );
+    } else if (kind === 'gitlab.compare') {
+      rows = [
+        { id: 'c1', values: { sha: 'aaaa1111', title: 'PAY-1 Fix rounding', from: '10.100', to: 'main' } },
+        { id: 'c2', values: { sha: 'bbbb2222', title: 'Fix login', from: '10.100', to: 'main' } },
+      ];
     }
     return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows, total: rows.length, fetchedAt: now }) });
   });
@@ -327,9 +338,14 @@ test('a repository dashboard shows merges per day, open merge requests by phase 
   await page.getByRole('button', { name: 'Dashboard actions' }).click();
   await page.getByRole('menuitem', { name: 'New dashboard' }).click();
   const sheet = page.getByRole('dialog', { name: 'New dashboard' });
+  await expect(sheet.locator('[data-cockpit-template]')).toHaveCount(5);
   await sheet.locator('[data-cockpit-template="repo"]').click();
-  await expect(sheet.getByRole('button', { name: 'Create' })).toBeDisabled();
+  await sheet.getByRole('button', { name: 'Create' }).click();
+  await expect(sheet.getByText('Please fill this in.')).toBeVisible();
   await sheet.locator('[data-cockpit-repo]').fill('team/api');
+  await sheet.locator('[data-template-param="job"]').fill('deploy');
+  await sheet.locator('[data-template-param="branches"]').fill('10.100, main');
+  if (process.env.COCKPIT_SHOTS) await page.screenshot({ path: `${process.env.COCKPIT_SHOTS}/gallery-${test.info().project.name}.png` });
   await sheet.getByRole('button', { name: 'Create' }).click();
   await expect(page.getByRole('heading', { name: 'Repo · api', level: 1 })).toBeVisible();
 
@@ -346,11 +362,98 @@ test('a repository dashboard shows merges per day, open merge requests by phase 
   await expect(grid.getByRole('region', { name: 'Latest tags' })).toContainText('v2.0.0');
   await expect(grid.getByRole('region', { name: 'Container images' })).toContainText('latest');
   await expect(grid.getByRole('region', { name: 'Packages' })).toContainText('@team/client');
+  // The new chart views
+  await expect(grid.getByRole('region', { name: 'Merged per week' }).locator('[data-cockpit-trend]')).toBeVisible();
+  const aging = grid.getByRole('region', { name: 'Waiting for review' });
+  await expect(aging.locator('[data-aging-class]')).toHaveCount(4);
+  const load = grid.getByRole('region', { name: 'Review load per person' });
+  await expect(load.locator('[data-bar-group="anna"]')).toBeVisible();
+  await load.locator('[data-bar-group="anna"] button').first().click();
+  await expect(load.locator('[data-cockpit-drill]')).toBeVisible();
+  const matrix = grid.getByRole('region', { name: 'Pipelines per branch' });
+  await expect(matrix.locator('tbody tr')).toHaveCount(3);
+  await expect(matrix.locator('[data-matrix-cell="failed"]').first()).toBeVisible();
+  await expect(grid.getByRole('region', { name: 'Build duration · deploy' }).locator('[data-cockpit-line]')).toBeVisible();
+  const chain = grid.getByRole('region', { name: 'Branch comparison' });
+  await expect(chain.locator('[data-chain-pair="10.100..main"]')).toHaveAttribute('data-count', '2');
+  await expect(chain.locator('[data-cockpit-drill]')).toContainText('PAY-1 Fix rounding');
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await page.waitForTimeout(400);
   expect(await axe(page)).toEqual([]);
-  if (process.env.COCKPIT_SHOTS) await page.screenshot({ path: `${process.env.COCKPIT_SHOTS}/repo-${test.info().project.name}.png`, fullPage: true });
+  if (process.env.COCKPIT_SHOTS) {
+    await page.setViewportSize({ width: 1440, height: 2600 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${process.env.COCKPIT_SHOTS}/repo-${test.info().project.name}.png` });
+  }
+});
+
+test('the gallery builds a Jira dashboard with release progress, a due calendar and bug ages', async ({ page }) => {
+  await enableFeature(page, 'cockpit');
+  const now = Date.now();
+  const DAY = 86_400_000;
+  await page.route('**/api/cockpit/connections', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ gitlab: null, jira: { url: 'https://jira.example.com', kind: 'cloud', email: 'x', accountName: 'Anna', updatedAt: now }, instances: [] }),
+    })
+  );
+  const jqls: string[] = [];
+  await page.route('**/api/cockpit/query', async (route) => {
+    const body = route.request().postDataJSON() as { widget: { source: { kind: string; params: Record<string, unknown> } }; vars?: Record<string, string> };
+    const jql = String(body.widget.source.params.jql ?? '');
+    if (jql.includes('{{var:project}}')) jqls.push(jql.replace('{{var:project}}', body.vars?.project ?? ''));
+    const cats = ['done', 'done', 'active', 'open', 'done', 'active'];
+    const rows = cats.map((category, i) => ({
+      id: `PAY-${i + 1}`,
+      url: `https://jira.example.com/browse/PAY-${i + 1}`,
+      values: {
+        key: `PAY-${i + 1}`,
+        title: `Issue ${i + 1}`,
+        status: category === 'done' ? 'Done' : category === 'active' ? 'In Progress' : 'To Do',
+        category,
+        assignee: i % 2 ? 'Ben' : 'Cara',
+        fixVersions: [i < 4 ? '2.1' : '2.2'],
+        due: now + (i - 1) * DAY,
+        created: now - i * 2 * DAY,
+        resolved: category === 'done' ? now - i * DAY : null,
+      },
+    }));
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows, total: rows.length, fetchedAt: now }) });
+  });
+
+  await page.goto('/cockpit');
+  await page.getByRole('button', { name: 'Dashboard actions' }).click();
+  await page.getByRole('menuitem', { name: 'New dashboard' }).click();
+  const sheet = page.getByRole('dialog', { name: 'New dashboard' });
+  await expect(sheet.locator('[data-cockpit-template="repo"]')).toContainText('Needs a connection to GitLab');
+  await sheet.locator('[data-cockpit-template="jira"]').click();
+  await sheet.locator('[data-template-param="project"]').fill('pay');
+  await sheet.getByRole('button', { name: 'Create' }).click();
+  await expect(page.getByRole('heading', { name: 'Jira · PAY', level: 1 })).toBeVisible();
+
+  const grid = page.locator('[data-cockpit-grid]');
+  const progress = grid.getByRole('region', { name: 'Release progress' });
+  await expect(progress.locator('[data-bar-group="2.1"]')).toContainText('2 of 4 done');
+  const calendar = grid.getByRole('region', { name: 'Due in the next 14 days' });
+  await expect(calendar.locator('[data-calendar-day]').first()).toBeVisible();
+  await expect(calendar.locator('[data-calendar-day="overdue"]')).toContainText('1');
+  await calendar.locator('[data-calendar-day="overdue"]').click();
+  await expect(calendar.locator('[data-cockpit-drill]')).toContainText('Issue 1');
+  await expect(grid.getByRole('region', { name: 'Age of open bugs' }).locator('[data-aging-class]')).toHaveCount(4);
+  await expect(grid.getByRole('region', { name: 'Load per assignee' }).locator('[data-bar-group]')).toHaveCount(2);
+  expect(jqls.length).toBeGreaterThan(5);
+  expect(jqls.filter((q) => !q.startsWith('project = PAY '))).toEqual([]);
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForTimeout(400);
+  expect(await axe(page)).toEqual([]);
+  if (process.env.COCKPIT_SHOTS) {
+    await page.setViewportSize({ width: 1440, height: 2600 });
+    await page.waitForTimeout(300);
+    await page.screenshot({ path: `${process.env.COCKPIT_SHOTS}/jira-${test.info().project.name}.png` });
+  }
 });
 
 test('a quick filter sets variables while the dashboard is open and only the widgets that use them ask again', async ({ page }) => {

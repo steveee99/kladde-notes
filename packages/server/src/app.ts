@@ -74,6 +74,7 @@ import { accountExportRouter } from './export/router.js';
 import { Metrics, metricsHandler, metricsTokenFromEnv, type MetricsSources } from './metrics.js';
 import { JobLog } from './admin/JobLog.js';
 import { overviewBuilder } from './admin/overview.js';
+import { ServiceStats } from './admin/ServiceStats.js';
 import { backupDatabase } from './db.js';
 import { PluginHost } from './plugins/PluginHost.js';
 import { AccessControl, defaultGrantsFromEnv } from './access/AccessControl.js';
@@ -109,6 +110,8 @@ export interface KladdeAppOptions {
   dbPath?: string;
   /** Build-time plugins (docs/PLUGINS.md); default: the ones `npm run plugins` built into this image */
   plugins?: InstalledServerPlugin[];
+  /** TCP connections open on the server's port, for the admin dashboard */
+  httpConnections?: () => number;
 }
 
 export interface KladdeAppContext {
@@ -236,8 +239,10 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   const atlassianInstances = new AtlassianInstances(env, serverSettings, cipher);
   const atlassianAllowPrivate = ['1', 'true'].includes(env.ATLASSIAN_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
   const confluenceAllowPrivate = atlassianAllowPrivate || ['1', 'true'].includes(env.CONFLUENCE_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
-  const confluencePublicTransport = opts.confluenceTransport ?? httpsTransport({ allowPrivate: confluenceAllowPrivate });
-  const confluenceAdminTransport = opts.confluenceTransport ?? httpsTransport({ allowPrivate: true });
+  // Outgoing requests to GitLab, GitHub, Confluence, Jira and Jenkins, counted for the admin dashboard
+  const serviceStats = new ServiceStats();
+  const confluencePublicTransport = serviceStats.transport('confluence', opts.confluenceTransport ?? httpsTransport({ allowPrivate: confluenceAllowPrivate }));
+  const confluenceAdminTransport = serviceStats.transport('confluence', opts.confluenceTransport ?? httpsTransport({ allowPrivate: true }));
   confluence = new ConfluenceSync(new ConfluenceStore(opts.db, cipher), notes, files, {
     transport: confluencePublicTransport,
     transportForUrl: (url) => (atlassianInstances.isAdminUrl(url) ? confluenceAdminTransport : confluencePublicTransport),
@@ -347,6 +352,8 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     jobs,
     online: () => live.online(),
     connections: () => live.connections,
+    httpConnections: opts.httpConnections,
+    services: serviceStats,
     databases: () => notes.countDatabases(),
     lastBackupAt: metricsSources.lastBackupAt,
   });
@@ -472,6 +479,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         openSignup: openSignupFromEnv(env),
         loginMethods: loginMethodsFromEnv(env, !!gitlabConfig),
         onRegistered: opts.onRegistered,
+        gitlabFetch: serviceStats.fetch('gitlab', fetch),
       })
     );
   }
@@ -511,20 +519,21 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   app.use('/api/confluence', confluenceRouter({ users, sync: confluence, audit, allowPrivate: confluenceAllowPrivate, atlassianInstances, standaloneUser }));
   // Remote notes: Markdown from GitLab/GitHub, read live with the access configured for everyone
   const remoteInstances = new RemoteInstances(env, serverSettings, cipher);
-  const remoteFetcher = new RemoteFetcher(remoteInstances);
+  const remoteFetcher = new RemoteFetcher(remoteInstances, { stats: serviceStats });
   // Synced ones (`sync: true`) are read every REMOTE_SYNC_HOURS and kept as an encrypted copy (search, offline)
   remoteSync = new RemoteSync(new RemoteSnapshotStore(opts.db, cipher), notes, remoteFetcher, remoteSyncHours(env) * 3_600_000);
   // Development cockpit: GitLab/Jira widgets with each user's own tokens; GitLab only on the configured instances
   const jiraAllowPrivate = atlassianAllowPrivate || ['1', 'true'].includes(env.JIRA_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
   const jenkinsAllowPrivate = ['1', 'true'].includes(env.JENKINS_ALLOW_PRIVATE?.trim().toLowerCase() ?? '');
-  const jiraPublicTransport = opts.jiraTransport ?? httpsTransport({ allowPrivate: jiraAllowPrivate });
-  const jiraAdminTransport = opts.jiraTransport ?? httpsTransport({ allowPrivate: true });
+  const jiraPublicTransport = serviceStats.transport('jira', opts.jiraTransport ?? httpsTransport({ allowPrivate: jiraAllowPrivate }));
+  const jiraAdminTransport = serviceStats.transport('jira', opts.jiraTransport ?? httpsTransport({ allowPrivate: true }));
   const cockpit = new CockpitService(new CockpitStore(opts.db, cipher), {
     gitlabHosts: cockpitHosts(() => remoteInstances.gitlabHosts(), env, gitlabConfigFromEnv(env)),
     atlassianInstances: () => atlassianInstances.active(),
     jenkinsDefaultUrl: env.JENKINS_URL,
     jenkinsAllowPrivate,
     jenkinsTransport: opts.jenkinsTransport,
+    measure: (t) => serviceStats.transport('jenkins', t),
     fetcher: remoteFetcher,
     jiraTransport: jiraPublicTransport,
     jiraTransportForUrl: (url) => (atlassianInstances.isAdminUrl(url) ? jiraAdminTransport : jiraPublicTransport),
@@ -558,6 +567,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         audit,
         status,
         overview,
+        services: (range) => serviceStats.series(range),
         remote: { instances: remoteInstances, fetcher: remoteFetcher },
         atlassian: atlassianInstances,
         access,

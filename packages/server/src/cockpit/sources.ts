@@ -1,4 +1,4 @@
-import { adfToMarkdown, jiraWikiToMarkdown, mentionsTicket, mrPhase, type MrReviewState, namesAnyTicket, releaseBranchMatcher, trimChar, type TicketBranch, type CockpitBuild, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
+import { adfToMarkdown, chainRefs, jiraWikiToMarkdown, mentionsTicket, mrPhase, type MrReviewState, namesAnyTicket, releaseBranchMatcher, trimChar, type TicketBranch, type CockpitBuild, type CockpitParamValue, type CockpitProblem, type CockpitRow, type CockpitValue, type TicketMergeRequest } from '@kladde/shared';
 import { RemoteError, type RemoteFetcher } from '../remote/RemoteFetcher.js';
 import type { RemoteInstance } from '../remote/RemoteInstances.js';
 import type { HttpTransport } from '../confluence/ConfluenceClient.js';
@@ -112,14 +112,23 @@ const MR_PAGES = 3;
 /** At most this many merge requests get their reviewers' states read (two requests each) */
 const MR_REVIEW_MAX = 60;
 
-/** The furthest state of any reviewer, and who approved */
-async function mrReviews(a: GitlabAccess, projectId: number, iid: number): Promise<{ state: MrReviewState; approvedBy: string[] } | null> {
+/** The furthest state of any reviewer, who approved, and the connected person's own state (null: not a reviewer) */
+async function mrReviews(a: GitlabAccess, projectId: number, iid: number): Promise<{ state: MrReviewState; approvedBy: string[]; mine: MrReviewState | null } | null> {
   const base = `/projects/${projectId}/merge_requests/${iid}`;
   const [reviewers, approvals] = await Promise.all([gitlabGet(a, `${base}/reviewers`, 256 * 1024).catch(() => null), gitlabGet(a, `${base}/approvals`, 256 * 1024).catch(() => null)]);
   if (!Array.isArray(reviewers) && !obj(approvals)) return null;
   const approved = obj(approvals)?.approved_by;
   const approvedBy = names(Array.isArray(approved) ? approved.map((x) => obj(x)?.user) : []);
-  const states = Array.isArray(reviewers) ? reviewers.map((r) => text(obj(r)?.state, 40) ?? '') : [];
+  const list = Array.isArray(reviewers) ? reviewers.map((r) => ({ user: text(obj(obj(r)?.user)?.username, 100), state: text(obj(r)?.state, 40) ?? '' })) : [];
+  const states = list.map((r) => r.state);
+  const own = list.find((r) => r.user === a.connection.username);
+  const mine: MrReviewState | null = approvedBy.includes(a.connection.username)
+    ? 'approved'
+    : !own
+      ? null
+      : own.state === 'approved' || own.state === 'requested_changes' || own.state === 'reviewed'
+        ? own.state
+        : 'unreviewed';
   const state: MrReviewState =
     approvedBy.length || states.includes('approved')
       ? 'approved'
@@ -130,7 +139,7 @@ async function mrReviews(a: GitlabAccess, projectId: number, iid: number): Promi
           : states.length
             ? 'unreviewed'
             : 'none';
-  return { state, approvedBy };
+  return { state, approvedBy, mine };
 }
 
 /**
@@ -238,6 +247,7 @@ export async function gitlabMergeRequests(a: GitlabAccess, p: Params, opts: { re
       r.values.reviewState = review.state;
       r.values.reviewed = review.state === 'approved' || review.state === 'reviewed' || review.state === 'requested_changes';
       r.values.approvedBy = review.approvedBy;
+      r.values.myReview = review.mine;
       r.values.phase = mrPhase({ state: r.values.state as string | null, draft: r.values.draft === true, status: r.values.status as string | null, review: review.state });
     });
   }
@@ -580,12 +590,28 @@ async function commitRange(a: GitlabAccess, project: string, from: string, to: s
  * same commit, or that has the same title; merge commits only count with `merges`.
  */
 export async function gitlabCompare(a: GitlabAccess, p: Params): Promise<{ rows: CockpitRow[]; partial: boolean }> {
-  const origin = new URL(a.host.url).origin;
   const project = me(param(p, 'project'), a.connection.username);
+  // A chain compares each ref with the next (10.99 → 10.100 → main); rows carry their pair in `from` and `to`
+  const chain = chainRefs(p.chain);
+  if (chain.length >= 2) {
+    if (!project) throw new CockpitError('invalid', 'compare');
+    if (!isPath(project) || !chain.every(isRef)) throw new CockpitError('invalid', 'path');
+    const pairs = await pool(
+      chain.slice(0, -1).map((from, i) => [from, chain[i + 1]] as const),
+      3,
+      ([from, to]) => comparePair(a, p, project, from, to, true)
+    );
+    return { rows: pairs.flatMap((x) => x.rows), partial: pairs.some((x) => x.partial) };
+  }
   const from = param(p, 'from');
   const to = param(p, 'to');
   if (!project || !from || !to) throw new CockpitError('invalid', 'compare');
   if (!isPath(project) || !isRef(from) || !isRef(to)) throw new CockpitError('invalid', 'path');
+  return comparePair(a, p, project, from, to);
+}
+
+async function comparePair(a: GitlabAccess, p: Params, project: string, from: string, to: string, inChain = false): Promise<{ rows: CockpitRow[]; partial: boolean }> {
+  const origin = new URL(a.host.url).origin;
   const missing = await commitRange(a, project, to, from);
   let partial = !missing.full;
   let candidates = missing.commits;
@@ -612,7 +638,8 @@ export async function gitlabCompare(a: GitlabAccess, p: Params): Promise<{ rows:
     const short = text(c.json.short_id, 20) ?? c.sha.slice(0, 8);
     const cUrl = pageUrl(c.json.web_url, origin);
     return {
-      id: `commit:${project}:${c.sha}`,
+      // Ids of a single pair stay as they were (watches compare them); a chain may list one commit for two pairs
+      id: inChain ? `commit:${project}:${from}..${to}:${c.sha}` : `commit:${project}:${c.sha}`,
       url: cUrl,
       ...linksOf([
         ['sha', cUrl],
@@ -627,6 +654,8 @@ export async function gitlabCompare(a: GitlabAccess, p: Params): Promise<{ rows:
         jira: JIRA_KEY.exec(c.title)?.[1] ?? null,
         merge: Array.isArray(c.json.parent_ids) && c.json.parent_ids.length > 1,
         created: time(c.json.created_at),
+        from,
+        to,
       },
     };
   });
