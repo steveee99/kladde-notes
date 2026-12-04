@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+## [2.39.0] – 2026-12-04
+
 - New: Cockpit views "Number with trend" (this day or week against the one before, with a sparkline), "Waiting time" (rows by age: under a day, 1–3, 3–7, over 7 days), "Bars" (counted by a field and split by a second, e.g. review load per person by review state), "Progress" (each bar to its own total, e.g. issues per release by status category), "Matrix" (the newest row per cell of two fields, e.g. job × branch), "Line" (a number or duration over time with its median, failed runs marked), "Cards" (the newest row per group, e.g. the latest image per repository), "Calendar" (overdue rows and the days ahead by a due date) and "Branch chain". Clicking a bar, age class or day lists its rows.
 - New: "GitLab · compare branches" can compare a chain of up to six branches (oldest first): each lacks-in-the-next pair at once, shown as a chain with the number of missing commits between the branches.
 - New: Dashboard gallery: a new dashboard starts empty or from a template, and the template asks for its values (a repository, a GitLab group, a Jira project), which become the dashboard's variables. New templates "Reviews" (what waits for your review, your merge requests by phase, waiting time, review load and long-open merge requests of the team or a group) and "Jira project" (done per week, release progress, due calendar, open bugs by age, load per assignee, and with repositories the issues' merge requests).
