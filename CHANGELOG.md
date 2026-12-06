@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- Fixed: Plugin pages (e.g. a plugin's navigation entry) now appear in the menu on phones as well, not only in the desktop rail and the tablet bottom bar.
+
 ## [2.39.0] – 2026-12-04
 
 - New: Cockpit views "Number with trend" (this day or week against the one before, with a sparkline), "Waiting time" (rows by age: under a day, 1–3, 3–7, over 7 days), "Bars" (counted by a field and split by a second, e.g. review load per person by review state), "Progress" (each bar to its own total, e.g. issues per release by status category), "Matrix" (the newest row per cell of two fields, e.g. job × branch), "Line" (a number or duration over time with its median, failed runs marked), "Cards" (the newest row per group, e.g. the latest image per repository), "Calendar" (overdue rows and the days ahead by a due date) and "Branch chain". Clicking a bar, age class or day lists its rows.
