@@ -100,6 +100,7 @@ import { openSavedSearch, savedSearchCount } from '../lib/savedSearch';
 import type { SavedSearch } from '../data/vault';
 import { openInSide, useSplitAvailable } from '../lib/panes';
 import { appTitle } from '../lib/appTitle';
+import { pluginNavItems } from '../plugins/registry';
 
 /** The own folder a route shows (`/f/<folder>`) or that holds the open own note; null elsewhere */
 export function folderOfRoute(path: string): string | null {
@@ -1389,6 +1390,10 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
               {features.habits.enabled && navRow('habits', Flame, t('habits.title'), { to: '/habits' })}
               {features.cockpit.enabled && navRow('cockpit', Speed, t('cockpit.title'), { to: '/cockpit', active: path === '/cockpit' || path.startsWith('/cockpit/') })}
               {features.cockpit.enabled && !vault.standalone && navRow('processes', Route, t('proc.title'), { to: '/processes', active: path === '/processes' || path.startsWith('/processes/') })}
+              {/* Destinations of build-time plugins: the rail shows them on the desktop, this list in the phone's drawer */}
+              {pluginNavItems().map((n) =>
+                navRow(`plugin-${n.key}`, n.Icon, n.label, { to: n.to, active: path === n.to || path.startsWith(`${n.to}/`) })
+              )}
               {!vault.standalone &&
                 !DEMO &&
                 navRow('notifications', Bell, t('notices.title'), { to: '/notifications', badge: <NavBadge count={vault.unreadNotifications} /> })}
