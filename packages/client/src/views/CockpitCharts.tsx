@@ -476,8 +476,8 @@ export function SegmentsView(p: ViewProps) {
               <button
                 type="button"
                 key={s.value}
-                className="flex min-w-0 flex-col items-start gap-0.5 overflow-hidden border-r-2 border-panel px-2 py-1.5 text-left last:border-r-0 hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-acc"
-                style={{ width: `${share * 100}%`, backgroundColor: `color-mix(in srgb, ${color} 22%, rgb(var(--panel)))`, boxShadow: `inset 0 3px 0 ${color}` }}
+                className={`block min-w-0 overflow-hidden p-0 text-left hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-acc`}
+                style={{ width: `${share * 100}%`, backgroundColor: `color-mix(in srgb, ${color} 22%, rgb(var(--panel)))`, boxShadow: `inset 0 3px 0 ${color}, inset -2px 0 0 rgb(var(--panel))` }}
                 title={text}
                 aria-label={share >= 0.06 ? undefined : text}
                 aria-pressed={drill?.key === s.value}
@@ -487,7 +487,7 @@ export function SegmentsView(p: ViewProps) {
                 onClick={() => toggle({ key: s.value, label, ids: s.rows.map((r) => r.id) })}
               >
                 {share >= 0.06 && (
-                  <>
+                  <span className="flex min-w-0 flex-col items-start gap-0.5 py-1.5" style={{ paddingInline: 'min(0.5rem, 12%)' }}>
                     <span className="w-full truncate font-display text-[18px] font-semibold leading-6 text-strong">{mainText(s)}</span>
                     {rest.map((f) => (
                       <span key={f} className="w-full truncate text-caption text-soft">
@@ -495,7 +495,7 @@ export function SegmentsView(p: ViewProps) {
                       </span>
                     ))}
                     <span className="sr-only">{text}</span>
-                  </>
+                  </span>
                 )}
               </button>
             );
