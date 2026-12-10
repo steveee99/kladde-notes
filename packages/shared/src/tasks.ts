@@ -11,7 +11,8 @@
  * Reminder time: "⏰ 09:00" or "remind:9:00" (on the due day; Web Push reminders, calendar feed).
  * Repeat: "🔁 <rule>" or "every:<rule>" with day|week|month|year, täglich|wöchentlich|monatlich|jährlich,
  * or "2 weeks", "3 tage", or weekdays like "mo,do".
- * Completing a repeating task ticks it and inserts the next open one with the following due date above.
+ * Completing a repeating task ticks it and inserts the next open one with the following due date above
+ * (once: ticking it again after reopening adds no second one).
  *
  * Status lives in the checkbox: [ ] open, [O] in progress, [H] blocked (on hold), [x] done.
  *
@@ -376,8 +377,24 @@ export function toggleTask(content: string, line: number, today = new Date()): s
 }
 
 /**
+ * Whether the note already holds the occurrence that finishing `task` would add: a task on another line with the
+ * same text, repeat rule and indentation, due on `next` (any due date when the finished task has none, since its
+ * next date counts from the day it was finished). Re-ticking a task after setting it back then adds nothing.
+ */
+function hasNextOccurrence(content: string, line: number, task: Task, next: string, today: Date): boolean {
+  return parseTasks(content, today).some(
+    (t) =>
+      t.line !== line &&
+      t.text === task.text &&
+      t.repeat === task.repeat &&
+      t.indent === task.indent &&
+      (task.due ? t.due === next : t.due !== null)
+  );
+}
+
+/**
  * Sets the status of the task in `line`. Finishing stamps the done date and gives a repeating task its
- * next occurrence (inserted above); leaving "done" removes the done date.
+ * next occurrence (inserted above) unless the note already has it (re-ticking after setting it back); leaving "done" removes the done date.
  */
 export function setTaskStatus(content: string, line: number, status: TaskStatus, today = new Date()): string {
   const lines = content.split('\n');
@@ -394,7 +411,7 @@ export function setTaskStatus(content: string, line: number, status: TaskStatus,
   lines[line] = `${m[1]}[x] ${withoutDoneDate(m[3])} ✅ ${toDateString(today)}`;
   if (task?.repeat) {
     const next = nextDue(task.repeat, task.due, today);
-    if (next) {
+    if (next && !hasNextOccurrence(content, line, task, next, today)) {
       const rest = DUE.test(m[3]) ? m[3].replace(DUE, (s, value: string) => s.slice(0, s.length - value.length) + next) : `${m[3]} 📅 ${next}`;
       lines.splice(line, 0, `${m[1]}[ ] ${rest}`);
     }

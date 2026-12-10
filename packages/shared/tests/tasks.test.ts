@@ -43,6 +43,37 @@ describe('tasks', () => {
     expect(toggleTask(out, 1, today).split('\n')[1]).toBe('- [ ] Gießen 📅 2026-11-08 🔁 wöchentlich');
   });
 
+  it('re-ticking a repeating task after reopening adds no second occurrence', () => {
+    const once = toggleTask('- [ ] Gießen 📅 2026-11-08 🔁 wöchentlich', 0, today);
+    const again = toggleTask(toggleTask(once, 1, today), 1, today);
+    expect(again.split('\n')).toEqual(['- [ ] Gießen 📅 2026-11-15 🔁 wöchentlich', '- [x] Gießen 📅 2026-11-08 🔁 wöchentlich ✅ 2026-11-08']);
+    for (const status of ['doing', 'blocked'] as const) {
+      const back = setTaskStatus(setTaskStatus(once, 1, status, today), 1, 'done', today);
+      expect(back.split('\n')).toHaveLength(2);
+    }
+  });
+
+  it('counts a next occurrence that was already finished', () => {
+    const first = toggleTask('- [ ] Gießen 📅 2026-11-08 🔁 wöchentlich', 0, today);
+    const second = toggleTask(first, 0, today);
+    expect(second.split('\n')).toHaveLength(3);
+    const again = toggleTask(toggleTask(second, 2, today), 2, today);
+    expect(again.split('\n')).toHaveLength(3);
+    expect(again.split('\n').filter((l) => l.includes('📅 2026-11-15'))).toHaveLength(1);
+  });
+
+  it('adds no second occurrence of an undated repeating task re-ticked later', () => {
+    const a = toggleTask('- [ ] Lüften 🔁 täglich', 0, today);
+    const b = toggleTask(toggleTask(a, 1, today), 1, new Date(2026, 10, 10));
+    expect(b.split('\n').filter((l) => l.includes('[ ]'))).toHaveLength(1);
+  });
+
+  it('is not blocked by other repeating tasks', () => {
+    const out = toggleTask('- [ ] Müll 📅 2026-11-15 🔁 wöchentlich\n- [ ] Gießen 📅 2026-11-08 🔁 wöchentlich', 1, today);
+    expect(out.split('\n')).toHaveLength(3);
+    expect(out).toContain('- [ ] Gießen 📅 2026-11-15 🔁 wöchentlich');
+  });
+
   it('links subtasks and dependencies (#75)', () => {
     const tasks = parseTasks(
       [
