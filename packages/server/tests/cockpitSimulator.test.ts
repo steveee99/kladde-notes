@@ -9,12 +9,15 @@ import { RemoteInstances } from '../src/remote/RemoteInstances';
 import { RemoteFetcher } from '../src/remote/RemoteFetcher';
 import { CockpitStore } from '../src/cockpit/CockpitStore';
 import { CockpitService, cockpitHosts } from '../src/cockpit/CockpitService';
+import { NoteStore } from '../src/NoteStore';
+import { TOOLS } from '../src/mcp/tools';
 import { startCockpitSimulator, type CockpitSimulator } from '../src/cockpit/simulator';
 
 describe('cockpit dev simulator', () => {
   let sim: CockpitSimulator;
   let service: CockpitService;
   let userId: string;
+  let notes: NoteStore;
 
   beforeAll(async () => {
     sim = await startCockpitSimulator({ port: 0 });
@@ -22,6 +25,8 @@ describe('cockpit dev simulator', () => {
     const cipher = new DataCipher(crypto.randomBytes(32));
     const users = new UserStore(db);
     userId = users.createUser('anna').id;
+    notes = new NoteStore(db, cipher);
+    notes.push(userId, [{ id: `syssettings-${userId}`, baseVersion: 0, path: '.kladde/settings.json', content: JSON.stringify({ features: { cockpit: { enabled: true } } }), deleted: false, createdAt: 1, updatedAt: Date.now() }]);
     const instances = new RemoteInstances({}, new ServerSettings(db), cipher);
     service = new CockpitService(new CockpitStore(db, cipher), {
       gitlabHosts: cockpitHosts(() => instances.gitlabHosts(), {}, null),
@@ -76,6 +81,24 @@ describe('cockpit dev simulator', () => {
       const res: CockpitResult = await service.run(userId, w, {}, true);
       expect('rows' in res && res.rows.length).toBeGreaterThan(0);
     }
+  });
+
+  it('previews a widget for the MCP tools through the real service', async () => {
+    await service.connectGitlab(userId, sim.credentials.gitlabInstanceId, sim.credentials.gitlabToken);
+    const preview = TOOLS.find((t) => t.name === 'cockpit_preview')!;
+    const ctx = {
+      userId,
+      canWrite: false,
+      notes,
+      cockpit: {
+        run: (u: string, w: CockpitWidget, v?: Record<string, string>) => service.run(u, w, v ?? {}),
+        sourceDefsFor: (u: string) => service.sourceDefsFor(u),
+        connections: (u: string) => service.connections(u),
+      },
+    };
+    const res = (await preview.run({ source: { kind: 'gitlab.branches', params: { project: 'team/api' } } }, ctx)) as { total: number; rows: unknown[] };
+    expect(res.total).toBeGreaterThan(0);
+    expect(res.rows.length).toBeGreaterThan(0);
   });
 
   it('serves every widget of a repository dashboard, with review states and merges per day', async () => {
