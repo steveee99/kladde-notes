@@ -241,3 +241,72 @@ describe('the example plugin page', () => {
     act(() => root.unmount());
   });
 });
+
+describe('home boxes and cockpit views of plugins (plugin API 1.6)', () => {
+  it('lists home boxes only for plugins that are on, checked and guarded', async () => {
+    const { pluginHomeWidgets, visiblePluginHomeWidgets } = await import('../src/plugins/registry');
+    const box = logbook.home![0];
+    setInstalledPlugins([installed()]);
+    expect(pluginHomeWidgets('en')).toEqual([]);
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const custom = {
+      ...logbook,
+      home: [
+        box,
+        { ...box, id: 'today' },
+        { ...box, id: 'Bad Id' },
+        { ...box, id: 'boom', when: () => { throw new Error('boom'); } },
+        { ...box, id: 'never', when: () => false },
+        { ...box, id: 'heavy', weight: 99, href: '/p/logbook/entry' },
+        { ...box, id: 'foreign', href: 'https://evil.example' },
+      ],
+    };
+    setInstalledPlugins([installed({ plugin: custom, defaultEnabled: true })]);
+    expect(pluginHomeWidgets('en').map((x) => x.key)).toEqual(['plugin:logbook:today', 'plugin:logbook:boom', 'plugin:logbook:never', 'plugin:logbook:heavy', 'plugin:logbook:foreign']);
+    const visible = visiblePluginHomeWidgets('en');
+    expect(visible.map((x) => x.key)).toEqual(['plugin:logbook:today', 'plugin:logbook:heavy', 'plugin:logbook:foreign']);
+    expect(visible.find((x) => x.key.endsWith('heavy'))).toMatchObject({ weight: 4, href: '/p/logbook/entry' });
+    expect(visible.find((x) => x.key.endsWith('foreign'))!.href).toBeUndefined();
+    error.mockRestore();
+  });
+
+  it('shows a crashing home box as a small error state', async () => {
+    const { PluginHomeContent, pluginHomeWidgets } = await import('../src/plugins/registry');
+    const Boom = () => {
+      throw new Error('boom');
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    setInstalledPlugins([installed({ plugin: { ...logbook, home: [{ ...logbook.home![0], component: Boom }] }, defaultEnabled: true })]);
+    const [item] = pluginHomeWidgets('en');
+    const el = document.createElement('div');
+    const root = createRoot(el);
+    await act(async () => root.render(<PluginHomeContent item={item} compact={false} />));
+    expect(el.querySelector('[role="alert"]')).not.toBeNull();
+    act(() => root.unmount());
+    error.mockRestore();
+  });
+
+  it('offers plugin views only while the plugin is on', async () => {
+    const { pluginCockpitViews, pluginViewFor } = await import('../src/plugins/registry');
+    setInstalledPlugins([installed()]);
+    expect(pluginCockpitViews()).toEqual([]);
+    expect(pluginViewFor('plugin:logbook:gauge')).toBeNull();
+    setInstalledPlugins([installed({ defaultEnabled: true })]);
+    expect(pluginViewFor('plugin:logbook:gauge')?.def).toMatchObject({ view: 'plugin:logbook:gauge', tv: true, needs: { groupBy: ['state', 'text'] } });
+    expect(pluginViewFor('plugin:logbook:other')).toBeNull();
+  });
+
+  it('tints rows and groups tables', async () => {
+    const el = document.createElement('div');
+    document.body.append(el);
+    const root = createRoot(el);
+    const columns = [{ key: 'a', label: 'A' }];
+    const rows = [{ id: '1', a: 'x', g: 'one' }, { id: '2', a: 'y', g: 'two' }];
+    await act(async () => root.render(<PluginTable columns={columns} rows={rows} rowKey="id" rowTone={(r) => (r.id === '1' ? 'amber' : null)} />));
+    expect(el.querySelectorAll('tr.wz-row-tone-amber')).toHaveLength(1);
+    await act(async () => root.render(<PluginTable columns={columns} rows={rows} rowKey="id" groupBy="g" />));
+    expect(el.querySelectorAll('[data-plugin-table]')).toHaveLength(2);
+    expect([...el.querySelectorAll('h3')].map((h) => h.textContent)).toEqual(['one', 'two']);
+    act(() => root.unmount());
+  });
+});

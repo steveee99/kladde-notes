@@ -10,6 +10,7 @@ import {
   COCKPIT_TIMELINE_BUCKETS,
   dateFieldsOf,
   highlightOf,
+  isPluginView,
   pieSlices,
   timelineBuckets,
   HYGIENE,
@@ -68,6 +69,8 @@ import {
 } from '../lib/icons';
 import { compareText, locale, tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 import { openTicketNote } from '../data/jiraNotes';
+import { PluginViewBody, pluginViewMissingText } from '../plugins/PluginCockpit';
+import { pluginNameOf, pluginViewFor } from '../plugins/registry';
 import { AgingView, BarsView, CalendarView, CardsView, ChainView, LineView, MatrixView, SegmentsView, TrendView } from './CockpitCharts';
 
 export const TONE: Record<CockpitTone, string> = {
@@ -121,7 +124,7 @@ const HEATMAP_BOX: Record<CockpitStateTone, string> = {
 };
 
 /** A count tile in the color of its state */
-const STATE_TILE: Record<CockpitStateTone, string> = { ...TONE, neutral: 'bg-raised text-soft' };
+export const STATE_TILE: Record<CockpitStateTone, string> = { ...TONE, neutral: 'bg-raised text-soft' };
 export const STATE_ICONS: Record<Exclude<CockpitStateIcon, 'none'>, typeof Info> = { check: CheckCircle2, warning: AlertTriangle, error: Ban, clock: Clock, info: Info };
 
 /** What stands out about a ticket (`jira.git`): red for what is wrong, amber for what wants a look */
@@ -1125,7 +1128,7 @@ export function LayoutCard({ widget: w, actions, className = '', style }: { widg
 
 /** A widget with its header, its rows and its state */
 /** Views that still say something without rows (a zero trend, an empty calendar, a chain without gaps) */
-const EMPTY_OK = new Set<CockpitWidget['view']>(['timeline', 'trend', 'aging', 'calendar', 'chain']);
+const EMPTY_OK = new Set<string>(['timeline', 'trend', 'aging', 'calendar', 'chain']);
 
 export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onConnect, onSetVar, embedded, tv, className = '', style }: WidgetCardProps) {
   const lang = useLang();
@@ -1202,6 +1205,12 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
     [w, vars, connections?.gitlab?.username]
   );
 
+  // A plugin's view while its plugin is on and allowed; else a table (the stored widget stays as it is)
+  const pluginView = isPluginView(w.view) ? pluginViewFor(w.view) : null;
+  const pluginUsable = !!pluginView && (!tv || pluginView.view.tv === true);
+  const view = isPluginView(w.view) && !pluginUsable ? ('table' as const) : w.view;
+  const missingPlugin = isPluginView(w.view) && !pluginView;
+
   let body: ReactNode;
   if (shown && w.view === 'count') {
     const st = stateOf(shown.total, w.states);
@@ -1220,42 +1229,44 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         </span>
       </div>
     );
-  } else if (shown && shown.rows.length === 0 && !EMPTY_OK.has(w.view)) {
+  } else if (shown && shown.rows.length === 0 && !pluginUsable && !EMPTY_OK.has(view)) {
     body = <p className={`${tv ? 'px-2.5 py-2' : 'px-3.5 py-4'} text-body-s text-muted`}>{tl(lang, 'cockpit.empty')}</p>;
   } else if (shown) {
-    const viewProps: ViewProps = { w: shownWidget, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url, tv, vars };
+    const viewProps: ViewProps = { w: view === w.view ? shownWidget : { ...shownWidget, view }, rows: shown.rows, lang, def, jiraUrl: connections?.jira?.url, tv, vars };
     body =
-      w.view === 'table' ? (
+      pluginUsable && pluginView ? (
+        <PluginViewBody found={pluginView} w={shownWidget} rows={shown.rows} total={shown.total} def={def} lang={lang} tv={tv} />
+      ) : view === 'table' ? (
         <TableView {...viewProps} />
-      ) : w.view === 'board' ? (
+      ) : view === 'board' ? (
         <BoardView {...viewProps} />
-      ) : w.view === 'heatmap' ? (
+      ) : view === 'heatmap' ? (
         <HeatmapView {...viewProps} />
-      ) : w.view === 'timeline' ? (
+      ) : view === 'timeline' ? (
         <TimelineView {...viewProps} />
-      ) : w.view === 'pie' ? (
+      ) : view === 'pie' ? (
         <PieView {...viewProps} />
-      ) : w.view === 'relations' ? (
+      ) : view === 'relations' ? (
         <RelationsView {...viewProps} />
-      ) : w.view === 'releases' ? (
+      ) : view === 'releases' ? (
         <ReleasesView {...viewProps} />
-      ) : w.view === 'trend' ? (
+      ) : view === 'trend' ? (
         <TrendView {...viewProps} />
-      ) : w.view === 'aging' ? (
+      ) : view === 'aging' ? (
         <AgingView {...viewProps} />
-      ) : w.view === 'bars' || w.view === 'progress' ? (
+      ) : view === 'bars' || view === 'progress' ? (
         <BarsView {...viewProps} />
-      ) : w.view === 'matrix' ? (
+      ) : view === 'matrix' ? (
         <MatrixView {...viewProps} />
-      ) : w.view === 'line' ? (
+      ) : view === 'line' ? (
         <LineView {...viewProps} />
-      ) : w.view === 'cards' ? (
+      ) : view === 'cards' ? (
         <CardsView {...viewProps} />
-      ) : w.view === 'segments' ? (
+      ) : view === 'segments' ? (
         <SegmentsView {...viewProps} />
-      ) : w.view === 'calendar' ? (
+      ) : view === 'calendar' ? (
         <CalendarView {...viewProps} />
-      ) : w.view === 'chain' ? (
+      ) : view === 'chain' ? (
         <ChainView {...viewProps} />
       ) : (
         <ListView {...viewProps} />
@@ -1291,6 +1302,11 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
     </div>
   );
 
+  const pluginNote = missingPlugin && (
+    <p className="px-3.5 pt-2 text-caption text-muted" data-cockpit-plugin-missing>
+      {pluginViewMissingText(lang, pluginNameOf(w.view))}
+    </p>
+  );
   const offline = problem?.problem === 'offline' && shown;
   return (
     <section
@@ -1351,6 +1367,7 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         </button>
         {actions}
       </div>
+      {pluginNote}
       {problemBox}
       {body}
       {hasFooter && (

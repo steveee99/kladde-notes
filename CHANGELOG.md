@@ -4,7 +4,14 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: Plugins can add boxes to the home screen and their own views to cockpit widgets (dashboards, TV mode and ```cockpit blocks). A widget whose plugin is missing or switched off is shown as a table with a note and keeps its view for when the plugin is back.
+- New: Settings → Home screen: hide and reorder the boxes of the home screen (Kladde's own and those of plugins); the choice is synced with the account.
+
 - New: MCP tools for cockpit dashboards: assistants list the data sources, connections and templates, create dashboards, add, change, move and remove single widgets with version checks, preview a widget's rows before saving it and get a cockpit block for a note; every change reports what Kladde dropped or adjusted.
+
+### Plugin API
+
+- 1.6.0 (additions only): `home` on `defineClientPlugin` (`PluginHomeWidget`, `PluginHomeWidgetProps`), `cockpitViews` (`PluginCockpitView`, `PluginCockpitViewProps`), `useCockpitSource` on `KladdeHost`, the chart components `ui.Pie`, `ui.Bars`, `ui.Line`, `ui.Trend`, `ui.Count`, `ui.Segments`, `ui.Badge`, `ui.Empty` and `ui.Loading`, and `rowTone`/`groupBy` on `ui.Table`. The cockpit types (`PluginCockpitRow`, …) moved into a shared module and stay exported from `/server`; `/client` exports them too. Plugins that use `home` or `cockpitViews` should require `^1.6.0`.
 
 ## [2.41.0] – 2026-12-10
 

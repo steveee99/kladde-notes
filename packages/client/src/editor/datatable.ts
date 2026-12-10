@@ -126,6 +126,8 @@ export function dataTable(
     selected?: number;
     /** The first column stays in view while the table scrolls sideways */
     stickyFirst?: boolean;
+    /** Extra class per row (by index in `rows`), e.g. a tint */
+    rowClass?: (string | null | undefined)[];
   } = {}
 ): HTMLElement {
   const wrap = document.createElement('div');
@@ -395,6 +397,8 @@ export function dataTable(
           tr.tabIndex = 0;
           tr.className = 'wz-row-link';
         }
+        const rowExtra = opts.rowClass?.[index];
+        if (rowExtra) tr.classList.add(rowExtra);
         if (opts.selected === index) {
           tr.classList.add('wz-row-selected');
           tr.setAttribute('aria-current', 'true');

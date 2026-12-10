@@ -11,6 +11,7 @@ import {
   EditNote,
   Extension,
   FolderInput,
+  Home,
   Images,
   KeyRound,
   LayoutTemplate,
@@ -59,6 +60,7 @@ function useGroups(me: Me): Group[] {
       entries: [
         { path: '/settings/account', Icon: AccountCircle, label: 'settings.navAccount', desc: 'settings.navAccountDesc' },
         { path: '/settings/appearance', Icon: Palette, label: 'settings.navAppearance', desc: 'settings.navAppearanceDesc' },
+        { path: '/settings/home', Icon: Home, label: 'settings.homeTitle', desc: 'settings.homeDesc' },
         { path: '/settings/editor', Icon: EditNote, label: 'settings.navEditor', desc: 'settings.navEditorDesc' },
         { path: '/settings/sync', Icon: Sync, label: 'settings.navSync', desc: 'settings.navSyncDesc' },
       ],

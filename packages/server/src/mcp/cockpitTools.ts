@@ -264,7 +264,7 @@ function widgetWarnings(input: Obj, w: CockpitWidget, columns: number, defs: rea
   }
   if (typeof input.view === 'string' && input.view !== w.view) out.push(`Ansicht „${input.view}“ bietet die Quelle nicht; gespeichert als „${w.view}“.`);
   for (const need of VIEW_NEEDS[w.view] ?? []) {
-    if (!w[need]) out.push(`Die Ansicht „${w.view}“ braucht „${need}“${need === 'groupBy' && BUCKET_VIEWS.includes(w.view) ? ' (ein Datumsfeld)' : ''}.`);
+    if (!w[need]) out.push(`Die Ansicht „${w.view}“ braucht „${need}“${need === 'groupBy' && (BUCKET_VIEWS as readonly string[]).includes(w.view) ? ' (ein Datumsfeld)' : ''}.`);
   }
   for (const opt of ['splitBy', 'valueField', 'mainField'] as const) {
     if (input[opt] && !w[opt] && fieldDef(kind, String(input[opt]), defs)) out.push(`„${opt}“ gilt nur für ${OPTION_VIEWS[opt].join('/')} und wurde verworfen.`);
@@ -444,7 +444,7 @@ function guideText(): string {
     '- notify: false by default. true makes new rows a notification and push to the user – set it only when the user asks for it.',
     '',
     '## Options a view needs',
-    ...Object.entries(VIEW_NEEDS).map(([v, needs]) => `- ${v}: ${needs!.join(' + ')}${BUCKET_VIEWS.includes(v as CockpitView) ? ' (groupBy is a date field)' : ''}`),
+    ...Object.entries(VIEW_NEEDS).map(([v, needs]) => `- ${v}: ${needs!.join(' + ')}${(BUCKET_VIEWS as readonly string[]).includes(v) ? ' (groupBy is a date field)' : ''}`),
     `- splitBy: ${OPTION_VIEWS.splitBy.join('/')}; valueField (number or duration field): ${OPTION_VIEWS.valueField.join('/')}; mainField: segments; ${bucketNote}; heatmapRuns ${COCKPIT_HEATMAP_RUNS.min}–${COCKPIT_HEATMAP_RUNS.max} (heatmap).`,
     '- list, table, count, relations, releases and chain need no option. Options that do not fit the view are dropped.',
     '',

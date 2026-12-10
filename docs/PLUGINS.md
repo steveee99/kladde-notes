@@ -333,6 +333,71 @@ cockpitSources: [
 ],
 ```
 
+## Home screen boxes
+
+Since plugin API **1.6** (`"@kladde/plugin-api": "^1.6.0"`; an older host ignores the field). `home` on `defineClientPlugin` adds boxes to the home screen for users who may use the plugin and switched it on. The host draws the frame (card, icon, heading, optional link); the plugin draws the content.
+
+```tsx
+home: [{ id: 'today', label: { de: 'Logbuch', en: 'Logbook' }, weight: 1, href: '/p/logbook', component: LogbookHome }],
+
+function LogbookHome({ compact }: PluginHomeWidgetProps) {
+  const { ui, useCockpitSource } = useKladde();
+  const { rows, loading } = useCockpitSource('plugin:logbook:entries', { limit: 20 });
+  return loading ? <ui.Loading /> : <ui.Count value={rows.length} label="entries" />;
+}
+```
+
+- `id` is `a–z`, `0–9`, `-` (1–32); the box's key is `plugin:<plugin id>:<id>`. Boxes come after Kladde's own by default.
+- `weight` (default 1, clamped to 0.3–4) is the approximate height for the column balancing. `when(host)` hides the box (e.g. without a connection); an error in it counts as "no". A component that renders `null` after loading leaves an empty frame.
+- `href` makes the heading a link; only the plugin's own pages (`/p/<id>/…`) and notes (`/n/<id>`) are accepted.
+- A crashing component shows a small error state inside its box; the rest of the home screen is not affected.
+- Users hide and order all boxes (Kladde's and plugins') under Settings → Home screen (the synced setting `homeLayout`).
+
+## Cockpit views
+
+Since plugin API **1.6**. `cockpitViews` on `defineClientPlugin` adds ways to draw the rows of a cockpit widget, next to Kladde's lists, tables, pies and so on. A widget stores the view as `view: "plugin:<id>:<name>"` and its settings in `viewOptions`.
+
+```tsx
+cockpitViews: [
+  {
+    name: 'gauge',
+    label: { de: 'Anzeige', en: 'Gauge' },
+    needs: { groupBy: ['state', 'text'] },      // field types the source must have
+    options: [{ key: 'value', type: 'text', label: { de: 'Zielwert', en: 'Target value' }, default: 'good' }],
+    tv: true,                                     // also in TV mode (?tv=1)
+    component: GaugeView,
+  },
+],
+```
+
+- The component gets `PluginCockpitViewProps`: the rows after the widget's filters, sort and limit (read only, plain values), the source's `fields`, the widget's `shown` fields, `groupBy`/`splitBy`/`valueField`, `options` (checked against `options` of the view, defaults filled in), `toneOf(row)` (the widget's highlight rules as one of six tones), `open(row, field?)` (opens a row's URL or `links[field]` after Kladde's URL check), `lang`, `tv` and `width` (grid columns).
+- `sources` limits a view to source kinds; `needs` asks for field types (at least one field of each list). The widget editor lists the views a source matches next to Kladde's and shows `options`.
+- Highlight tones map to the six plugin tones: `accent`/`blue` → `accent`, `green`/`teal` → `green`, `amber`/`orange` → `amber`, `red`/`pink` → `red`, `violet` → `violet`.
+- **Fallback:** if the plugin is missing, off or not allowed, the widget is drawn as a table with a note "View of plugin X not available". The stored widget is never changed, so the view comes back with the plugin. In TV mode a view without `tv: true` is drawn as a table without the note.
+- Views run in dashboards, TV mode, ```` ```cockpit ```` blocks and the editor preview. Public links and folder websites show no cockpit data, so they run none either.
+- Each view has its own error boundary: a crashing view shows an error state inside its tile only.
+
+## Building blocks for views
+
+The same `ui` object that has `Table` has chart parts that follow the account's accent and the color scheme (Werkbank tokens only). They take plain data:
+
+| `ui.` | Data | Purpose |
+|---|---|---|
+| `Table` | `rowTone(row)`, `groupBy` (since 1.6) | tints rows by a tone; one table per value of a row property |
+| `Pie` | `data: { label, value, tone? }[]`, `label` | donut with a legend |
+| `Bars` | `data: { label, value, tone?, split? }[]`, `max?`, `onSelect?` | horizontal bars, stacked with `split` |
+| `Line` | `points: { at, value }[]`, `format?` | line over time |
+| `Trend` | `points`, `current`, `previous?` | big number with a small curve |
+| `Count` | `value`, `label?`, `tone?`, `icon?` | big number in a colored tile |
+| `Segments` | `data: { label, value, tone? }[]` | one strip split by the values |
+| `Badge`, `Empty`, `Loading` | `text`/`tone`, `text?`, `label?` | consistent states |
+
+Tones are `neutral`, `accent`, `green`, `amber`, `red`, `violet`; anything else is neutral. Charts set `role="img"` with a text summary and render text through React only.
+
+## `useCockpitSource`
+
+`useKladde().useCockpitSource(kind, params?, opts?)` runs a cockpit source (Kladde's or a plugin's) with the person's own connections, through `POST /api/cockpit/query` (same cache, rate limits and `{{var:}}`/`{{me}}` handling as widgets), and returns `{ rows, total, loading, problem, refresh }`. `opts`: `fields`, `limit` (default 50), `sort`, `vars` (values for `{{var:name}}`), `refreshMinutes`. It is a hook: call it while a component renders (home boxes, pages, blocks).
+
 ## Tables
 
 Since plugin API **1.2** (`"@kladde/plugin-api": "^1.2.0"`). `host.ui.Table` is the table of notes: the same look, sorting by a click on a header (numbers and dates by value), the filter field and the row count. It works on pages, in settings and in blocks. Whether it can be edited is up to the plugin:
@@ -681,6 +746,7 @@ For everyone working on Kladde, so that releases stay safe for plugins:
 
 Left open on purpose, to be added as minor versions of the plugin API:
 
+- the plugin views each cockpit source offers in MCP (`cockpit_sources`): plugin views are client code, so this needs a server-side declaration of views
 - offline sync of plugin tables (today: offline through notes)
 - switching plugins on per group instead of per user
 - the standalone desktop app (builds without plugins)

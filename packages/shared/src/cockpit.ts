@@ -185,7 +185,7 @@ export interface CockpitState {
   tone: CockpitStateTone;
 }
 
-export type CockpitView =
+export type CockpitBuiltInView =
   | 'list'
   | 'table'
   | 'count'
@@ -205,9 +205,25 @@ export type CockpitView =
   | 'segments'
   | 'calendar'
   | 'chain';
-export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'timeline', 'pie', 'relations', 'releases', 'trend', 'aging', 'bars', 'progress', 'matrix', 'line', 'cards', 'segments', 'calendar', 'chain'];
+/** A view a plugin brings (`plugin:<id>:<name>`, plugin API 1.6); drawn by the client, kept as written everywhere else */
+export type CockpitPluginView = `plugin:${string}:${string}`;
+export type CockpitView = CockpitBuiltInView | CockpitPluginView;
+export const PLUGIN_VIEW_RE = /^plugin:[a-z][a-z0-9-]{1,30}[a-z0-9]:[a-z][a-z0-9_-]{0,39}$/;
+export const isPluginView = (v: unknown): v is CockpitPluginView => typeof v === 'string' && PLUGIN_VIEW_RE.test(v);
+/** What the client knows about a plugin's view, without its component */
+export interface CockpitPluginViewDef {
+  view: CockpitPluginView;
+  label: Localized;
+  /** Source kinds it is offered for; none: all */
+  sources?: string[];
+  /** Field types the source must have (at least one of each list) */
+  needs?: { groupBy?: CockpitFieldType[]; valueField?: CockpitFieldType[] };
+  options?: CockpitParamDef[];
+  tv?: boolean;
+}
+export const COCKPIT_VIEWS: CockpitBuiltInView[] = ['list', 'table', 'count', 'board', 'heatmap', 'timeline', 'pie', 'relations', 'releases', 'trend', 'aging', 'bars', 'progress', 'matrix', 'line', 'cards', 'segments', 'calendar', 'chain'];
 /** Views that count by a date field (`groupBy`) in buckets (`bucket`, `buckets`) */
-export const BUCKET_VIEWS: readonly CockpitView[] = ['timeline', 'trend', 'calendar'];
+export const BUCKET_VIEWS: readonly CockpitBuiltInView[] = ['timeline', 'trend', 'calendar'];
 /** Timeline: the length of one bar */
 export type CockpitBucket = 'day' | 'week';
 export const COCKPIT_BUCKETS: CockpitBucket[] = ['day', 'week'];
@@ -217,10 +233,16 @@ export const COCKPIT_TIMELINE_BUCKETS = { default: 14, min: 3, max: 90 };
  * Views a source offers: `relations` only for sources whose rows carry linked items, `releases` (tickets by Jira
  * release and branch) only for Jira tickets
  */
-export const viewsOf = (kind: CockpitSourceKind): CockpitView[] =>
-  COCKPIT_VIEWS.filter((v) =>
+export function viewsOf(kind: CockpitSourceKind, opts: { views?: readonly CockpitPluginViewDef[]; sources?: readonly CockpitSourceDef[] } = {}): CockpitView[] {
+  const builtIn: CockpitView[] = COCKPIT_VIEWS.filter((v) =>
     v === 'relations' ? kind === 'jira.git' : v === 'releases' ? kind === 'jira.git' || kind === 'jira.issues' : v === 'chain' ? kind === 'gitlab.compare' : true
   );
+  if (!opts.views?.length) return builtIn;
+  const def = sourceDef(kind, opts.sources);
+  const has = (types: readonly CockpitFieldType[] | undefined) => !types?.length || (!!def && def.fields.some((f) => types.includes(f.type)));
+  const offered = opts.views.filter((v) => PLUGIN_VIEW_RE.test(v.view) && (!v.sources?.length || v.sources.includes(kind)) && has(v.needs?.groupBy) && has(v.needs?.valueField));
+  return [...builtIn, ...offered.map((v) => v.view)];
+}
 
 export type CockpitActionPosition = 'footer' | 'header';
 export const COCKPIT_ACTION_POSITIONS: CockpitActionPosition[] = ['footer', 'header'];
@@ -308,6 +330,8 @@ export interface CockpitWidget {
   sort?: { field: string; dir: 'asc' | 'desc' };
   limit: number;
   view: CockpitView;
+  /** Plugin views: their options, checked against the view's definition by the client */
+  viewOptions?: Record<string, CockpitParamValue>;
   fields: string[];
   /**
    * Board / heatmap / pie / bars / progress / cards: the field whose values become the lanes, rows, slices, bars or
@@ -1062,6 +1086,24 @@ export function newWidgetId(): string {
 /** A source's parameters checked against its definition (after placeholders were filled in, too) */
 export const normalizeSourceParams = (kind: CockpitSourceKind, raw: unknown, extra?: readonly CockpitSourceDef[]): Record<string, CockpitParamValue> => normalizeParams(kind, raw, extra);
 
+/** Options of a plugin view as stored: plain values only (the client checks them against the view's definition) */
+function normalizeViewOptions(raw: unknown): Record<string, CockpitParamValue> | undefined {
+  const out: Record<string, CockpitParamValue> = {};
+  for (const [k, v] of Object.entries(obj(raw) ?? {}).slice(0, 20)) {
+    if (!/^[A-Za-z][A-Za-z0-9_-]{0,39}$/.test(k)) continue;
+    if (typeof v === 'boolean') out[k] = v;
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (Array.isArray(v)) {
+      const list = v.map((x) => clean(x, 200)).filter(Boolean).slice(0, 30);
+      if (list.length) out[k] = list;
+    } else if (typeof v === 'string') {
+      const t = clean(v, 500);
+      if (t) out[k] = t;
+    }
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 function normalizeParams(kind: CockpitSourceKind, raw: unknown, extra?: readonly CockpitSourceDef[]): Record<string, CockpitParamValue> {
   const input = obj(raw) ?? {};
   const defList = sourceDef(kind, extra)?.params;
@@ -1081,6 +1123,12 @@ function normalizeParams(kind: CockpitSourceKind, raw: unknown, extra?: readonly
     }
     return out;
   }
+  return normalizeParamValues(defList, input);
+}
+
+/** Values checked against parameter definitions (a source's parameters, a plugin view's options) */
+export function normalizeParamValues(defList: readonly CockpitParamDef[], raw: unknown): Record<string, CockpitParamValue> {
+  const input = obj(raw) ?? {};
   const out: Record<string, CockpitParamValue> = {};
   for (const def of defList) {
     const v = input[def.key];
@@ -1323,7 +1371,10 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     typeof k === 'string' && (def ? !!fieldDef(kind, k, extra) : /^[A-Za-z0-9_.-]{1,60}$/.test(k));
   const fields = Array.isArray(w.fields) ? [...new Set(w.fields.filter(known))].slice(0, 12) : [];
   const sort = obj(w.sort);
-  const view = viewsOf(kind).includes(w.view as CockpitView) ? (w.view as CockpitView) : 'list';
+  // A plugin view is kept as written, plugin or not: servers and devices without the plugin must not rewrite it
+  const pluginView = isPluginView(w.view);
+  const view: CockpitView = pluginView ? (w.view as CockpitPluginView) : viewsOf(kind).includes(w.view as CockpitView) ? (w.view as CockpitView) : 'list';
+  const viewOptions = pluginView ? normalizeViewOptions(w.viewOptions) : undefined;
   const limit = Math.round(Number(w.limit));
   const rawHeatmapRuns = Math.round(Number(w.heatmapRuns));
   const heatmapRuns =
@@ -1370,14 +1421,15 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     ...(sort && known(sort.field) ? { sort: { field: sort.field as string, dir: sort.dir === 'asc' ? ('asc' as const) : ('desc' as const) } } : {}),
     limit: Number.isFinite(limit) && limit > 0 ? Math.min(COCKPIT_LIMIT.max, limit) : COCKPIT_LIMIT.default,
     view,
+    ...(viewOptions ? { viewOptions } : {}),
     fields: fields.length ? fields : [...(def?.defaultFields ?? [])],
     ...(known(w.groupBy) ? { groupBy: w.groupBy as string } : {}),
-    ...(known(w.splitBy) && (view === 'bars' || view === 'progress' || view === 'matrix') ? { splitBy: w.splitBy as string } : {}),
-    ...(known(w.valueField) && (view === 'line' || view === 'segments') ? { valueField: w.valueField as string } : {}),
+    ...(known(w.splitBy) && (pluginView || view === 'bars' || view === 'progress' || view === 'matrix') ? { splitBy: w.splitBy as string } : {}),
+    ...(known(w.valueField) && (pluginView || view === 'line' || view === 'segments') ? { valueField: w.valueField as string } : {}),
     ...(known(w.mainField) && view === 'segments' ? { mainField: w.mainField as string } : {}),
     ...(heatmapRuns !== undefined ? { heatmapRuns } : {}),
-    ...(BUCKET_VIEWS.includes(view) && bucket ? { bucket } : {}),
-    ...(BUCKET_VIEWS.includes(view) && buckets !== undefined ? { buckets } : {}),
+    ...(BUCKET_VIEWS.includes(view as CockpitBuiltInView) && bucket ? { bucket } : {}),
+    ...(BUCKET_VIEWS.includes(view as CockpitBuiltInView) && buckets !== undefined ? { buckets } : {}),
     highlight,
     states,
     notify: w.notify === true,
@@ -1549,7 +1601,7 @@ export function readShared(text: string, extra?: readonly CockpitSourceDef[]): S
 
 // ------------------------------------------------------------------ blocks in notes
 
-const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'bucket', 'buckets', 'splitBy', 'valueField', 'mainField', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'builtInActionsPosition', 'v']);
+const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'bucket', 'buckets', 'splitBy', 'valueField', 'mainField', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'builtInActionsPosition', 'viewOptions', 'v']);
 
 const yamlText = (v: YamlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
 
@@ -1591,6 +1643,7 @@ export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef
     title: yamlText(y.title),
     source: { kind, params },
     view: yamlText(y.view),
+    ...(y.viewOptions && typeof y.viewOptions === 'object' && !Array.isArray(y.viewOptions) ? { viewOptions: y.viewOptions } : {}),
     fields: list(y.fields),
     limit: yamlText(y.limit),
     groupBy: yamlText(y.groupBy),

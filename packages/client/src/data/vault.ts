@@ -117,6 +117,7 @@ import { api, ApiError, restoreTrash, restoreTrashBatch } from '../lib/api';
 import { changeTask } from '../lib/taskChange';
 import { compareText, getLang, locale, t } from '../lib/i18n';
 import { isReadOnly } from '../lib/readOnly';
+import { HOME_LAYOUT_SETTING, normalizeHomeLayout, type HomeLayout } from '../lib/homeLayout';
 import { clientId, presence } from '../lib/presence';
 import { LocalDb, LocalNote, openLocalDb } from './db';
 import { welcomeNotes } from './welcome';
@@ -1320,6 +1321,17 @@ class Vault {
 
   async removeTemplate(id: string): Promise<void> {
     await this.setSetting(TEMPLATES_SETTING, this.templates().filter((t) => t.id !== id));
+  }
+
+  // ------------------------------------------------------------------ home screen layout (synced setting)
+
+  homeLayout(): HomeLayout {
+    return normalizeHomeLayout(this.setting<unknown>(HOME_LAYOUT_SETTING));
+  }
+
+  async setHomeLayout(next: HomeLayout): Promise<void> {
+    if (isReadOnly()) throw new Error(t('vault.readOnlyError'));
+    await this.setSetting(HOME_LAYOUT_SETTING, normalizeHomeLayout(next));
   }
 
   // ------------------------------------------------------------------ saved searches (#78, synced setting)

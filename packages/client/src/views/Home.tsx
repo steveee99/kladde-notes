@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import {
   Activity,
   AlignJustify,
@@ -34,9 +34,11 @@ import { useInboxZero } from '../lib/prefs';
 import { openCapture } from '../lib/capture';
 import { WeekStrip } from './WeekStrip';
 import { HomeMergeRequests } from './HomeMergeRequests';
+import { PluginHomeContent, visiblePluginHomeWidgets } from '../plugins/registry';
+import { arrangeHome, balanceColumns } from '../lib/homeLayout';
 
 /** Cockpit-styled box for a home page widget */
-function HomeBox({
+export function HomeBox({
   icon: Icon,
   label,
   subtitle,
@@ -44,6 +46,7 @@ function HomeBox({
   children,
   className = '',
   labelId,
+  href,
 }: {
   icon: typeof ListChecks;
   label: ReactNode;
@@ -52,6 +55,8 @@ function HomeBox({
   children: ReactNode;
   className?: string;
   labelId?: string;
+  /** The heading links here (an app path) */
+  href?: string;
 }) {
   return (
     <section aria-labelledby={labelId} className={`card flex min-w-0 flex-col ${className}`}>
@@ -61,7 +66,17 @@ function HomeBox({
         </span>
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
           <h2 id={labelId} className="min-w-0 truncate text-title-s text-text">
-            {label}
+            {href ? (
+              <a href={href} className="outline-none hover:underline focus-visible:underline" onClick={(e) => {
+                if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+                e.preventDefault();
+                navigate(href);
+              }}>
+                {label}
+              </a>
+            ) : (
+              label
+            )}
           </h2>
           {subtitle}
         </div>
@@ -78,29 +93,19 @@ interface HomeWidgetEntry {
   node: ReactNode;
 }
 
-/** Distributes visible widgets evenly across left and right columns by approximate visual weight */
-function balanceColumns(primary: HomeWidgetEntry, secondary: HomeWidgetEntry[]): { left: ReactNode[]; right: ReactNode[] } {
-  const left: ReactNode[] = [primary.node];
-  const right: ReactNode[] = [];
-  let leftWeight = primary.weight;
-  let rightWeight = 0;
-
-  for (const item of secondary) {
-    if (rightWeight <= leftWeight) {
-      right.push(item.node);
-      rightWeight += item.weight;
-    } else {
-      left.push(item.node);
-      leftWeight += item.weight;
-    }
-  }
-  return { left, right };
-}
+/** Phones: the content of plugin boxes gets less room */
+const phoneQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(max-width: 639px)') : null;
+const subscribePhone = (l: () => void) => {
+  phoneQuery?.addEventListener('change', l);
+  return () => phoneQuery?.removeEventListener('change', l);
+};
+const usePhone = () => useSyncExternalStore(subscribePhone, () => !!phoneQuery?.matches);
 
 export function HomeView() {
   const version = useVault();
   const lang = useLang();
   const inboxZero = useInboxZero();
+  const phone = usePhone();
   const locked = useReadOnly();
   const habitsList = vault.features().habits.enabled ? loadHabits() : [];
   const [best, setBest] = useState(minigameBest);
@@ -466,7 +471,21 @@ export function HomeView() {
     },
   ];
 
-  const { left, right } = balanceColumns(tasksEntry, secondary);
+  // Boxes of the plugins that are on come after Kladde's own; the account's layout setting hides and orders all
+  const pluginEntries: HomeWidgetEntry[] = visiblePluginHomeWidgets(lang).map((item) => {
+    const labelId = `home-${item.key.replace(/:/g, '-')}-heading`;
+    return {
+      key: item.key,
+      weight: item.weight,
+      node: (
+        <HomeBox key={item.key} icon={item.Icon} labelId={labelId} label={item.label} href={item.href}>
+          <PluginHomeContent item={item} compact={phone} />
+        </HomeBox>
+      ),
+    };
+  });
+  const arranged = arrangeHome([tasksEntry, ...secondary, ...pluginEntries], vault.homeLayout());
+  const { left, right } = balanceColumns(arranged);
 
   return (
     <div>
@@ -522,8 +541,19 @@ export function HomeView() {
         </div>
       </PageHeader>
       <PageBody className="grid grid-cols-1 items-start gap-6 pb-24 lg:grid-cols-2">
-        <div className="flex min-w-0 flex-col gap-6">{left}</div>
-        <div className="flex min-w-0 flex-col gap-6">{right}</div>
+        {arranged.length === 0 ? (
+          <p className="text-body-m text-muted lg:col-span-2">
+            {t('home.allHidden')}{' '}
+            <a href="/settings/home" className="underline" onClick={(e) => { e.preventDefault(); navigate('/settings/home'); }}>
+              {t('home.allHiddenLink')}
+            </a>
+          </p>
+        ) : (
+          <>
+            <div className="flex min-w-0 flex-col gap-6">{left}</div>
+            <div className="flex min-w-0 flex-col gap-6">{right}</div>
+          </>
+        )}
       </PageBody>
     </div>
   );

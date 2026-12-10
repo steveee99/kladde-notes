@@ -2048,6 +2048,25 @@ span.cm-checkbox {
   background: rgb(var(--violet-bg));
   color: rgb(var(--violet));
 }
+/* Tinted rows of plugin tables (`rowTone`, plugin API 1.6) */
+.wz-table tbody tr.wz-row-tone-neutral td {
+  background: rgb(var(--raised));
+}
+.wz-table tbody tr.wz-row-tone-accent td {
+  background: rgb(var(--acc-bg));
+}
+.wz-table tbody tr.wz-row-tone-green td {
+  background: rgb(var(--green-bg));
+}
+.wz-table tbody tr.wz-row-tone-amber td {
+  background: rgb(var(--amber-bg));
+}
+.wz-table tbody tr.wz-row-tone-red td {
+  background: rgb(var(--red-bg));
+}
+.wz-table tbody tr.wz-row-tone-violet td {
+  background: rgb(var(--violet-bg));
+}
 .wz-table td.wz-cell-mono {
   font-family: var(--font-mono);
   font-size: 0.92em;

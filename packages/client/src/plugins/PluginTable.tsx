@@ -1,8 +1,8 @@
-import { useEffect, useReducer, useRef } from 'react';
+import { useEffect, useMemo, useReducer, useRef } from 'react';
 import { localize, type PluginTableBadge, type PluginTableColumn, type PluginTableProps, type PluginTone } from '@kladde/plugin-api/client';
 import { dataTable, disposeTable, openTableCell, stripInline, type CellRef, type DataRow, type TableEditing, type TableView } from '../editor/datatable';
 import { editorHost } from '../editor/host';
-import { getLang, locale } from '../lib/i18n';
+import { getLang, locale, tl } from '../lib/i18n';
 import { showToast } from '../lib/toast';
 
 interface Cell {
@@ -73,6 +73,33 @@ export function tableCell<Row>(column: PluginTableColumn<Row>, row: Row, loc: st
  * DOM and rebuilt when rows or columns change; sorting, the filter and an open cell editor survive the rebuild.
  */
 export function PluginTable<Row extends object>(props: PluginTableProps<Row>) {
+  const { groupBy, rows } = props;
+  const groups = useMemo(() => {
+    if (!groupBy) return null;
+    const map = new Map<string, Row[]>();
+    for (const row of rows) {
+      const v = (row as Record<string, unknown>)[groupBy];
+      const key = v === null || v === undefined ? '' : String(v);
+      const list = map.get(key);
+      if (list) list.push(row);
+      else map.set(key, [row]);
+    }
+    return [...map];
+  }, [groupBy, rows]);
+  if (!groups || !groups.length) return <PlainTable {...props} />;
+  return (
+    <div data-plugin-table-groups="">
+      {groups.map(([key, list]) => (
+        <section key={key} aria-label={key || tl(getLang(), 'cockpit.noValue')}>
+          <h3 className="px-1 pb-1 pt-3 text-title-s text-text">{key || tl(getLang(), 'cockpit.noValue')}</h3>
+          <PlainTable {...props} rows={list} />
+        </section>
+      ))}
+    </div>
+  );
+}
+
+function PlainTable<Row extends object>(props: PluginTableProps<Row>) {
   const box = useRef<HTMLDivElement>(null);
   const latest = useRef(props);
   latest.current = props;
@@ -83,15 +110,25 @@ export function PluginTable<Row extends object>(props: PluginTableProps<Row>) {
   /** Row ids of the table on screen, to find an open cell editor's row again */
   const builtIds = useRef<string[]>([]);
   const lang = getLang();
-  const { columns, rows, rowKey, editable, caption, filter, footer, empty, onCellChange, onAddRow, onRemoveRow, onRowClick, selected, stickyFirstColumn } = props;
+  const { columns, rows, rowKey, editable, caption, filter, footer, empty, onCellChange, onAddRow, onRemoveRow, onRowClick, selected, stickyFirstColumn, rowTone } = props;
 
   // What the table shows, as one string: plugins often compute new arrays on every render (notes, sync), and
   // rebuilding then would close an open cell editor
   const loc = locale(lang);
   const ids = rows.map((row) => String(typeof rowKey === 'function' ? rowKey(row) : (row as Record<string, unknown>)[rowKey]));
   const cells = rows.map((row) => columns.map((c) => tableCell(c, row, loc)));
+  const tones = rows.map((row) => {
+    let tone: unknown;
+    try {
+      tone = rowTone?.(row);
+    } catch {
+      tone = null;
+    }
+    return TONES.includes(tone as PluginTone) ? `wz-row-tone-${tone as PluginTone}` : null;
+  });
   const shown = JSON.stringify([
     ids,
+    tones,
     cells,
     columns.map((c) => [c.key, localize(c.label, lang), c.align, c.type, c.editable, !!c.mono]),
     caption === undefined ? null : localize(caption, lang),
@@ -181,6 +218,7 @@ export function PluginTable<Row extends object>(props: PluginTableProps<Row>) {
         onRowClick: onRowClick ? (index) => call().onRowClick?.(ids[index], rows[index]) : undefined,
         selected: selected == null ? undefined : ids.indexOf(String(selected)),
         stickyFirst: !!stickyFirstColumn,
+        rowClass: tones,
       }
     );
     el.replaceChildren(table);
