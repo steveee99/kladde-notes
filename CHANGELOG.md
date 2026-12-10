@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+## [2.41.0] – 2026-12-10
+
 - New: Cockpit view "Segments": the rows grouped by a field split the widget's full width in proportion to the sum of a number field (or their count); each segment shows the chosen fields stacked, its main field large and bold, and takes the color of its highlight rule or of its value. Clicking a segment lists its rows.
 - Fixed: Ticking a repeating task again after reopening it no longer adds another occurrence.
 
