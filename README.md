@@ -210,6 +210,8 @@ Existing accounts link GitLab under *Settings → Sign in with GitLab*; after th
 
 **AI memory:** with Settings → Features → AI memory turned on, assistants learn about the folder (default `AI-Memory`) when they connect and save knowledge there with `memory_save`; notes of type `Rule` in it are sent along with the MCP instructions (and as the resource `kladde://memory/rules` and the prompt `memory_rules`). The connection's name (OAuth client or token name) becomes `generated.by`, so give personal tokens a recognizable name.
 
+**Cockpit dashboards (MCP):** with the feature Cockpit on, assistants get `cockpit_guide`, `cockpit_sources`, `cockpit_connections` and `cockpit_templates` to discover what exists, `dashboard_list`/`dashboard_read`/`dashboard_create`/`dashboard_update`/`dashboard_delete` and `dashboard_add_widget`/`dashboard_update_widget`/`dashboard_remove_widget` to build and change dashboards tile by tile, `cockpit_preview` to try a widget with your own connections, and `cockpit_block` for a widget inside a note. Every change needs the dashboard's current `version`, reports what Kladde dropped or adjusted as `warnings`, and in groups only owners and editors can write. `notify` stays off unless you ask for it.
+
 ```bash
 claude mcp add --transport http kladde https://notes.example.org/mcp
 ```

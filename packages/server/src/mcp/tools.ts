@@ -85,6 +85,8 @@ import {
   jiraProjectJql,
   type CockpitWidget,
   type CockpitResult,
+  type CockpitSourceDef,
+  type CockpitConnections,
 } from '@kladde/shared';
 import { MAX_NOTE_BYTES, NoteStore } from '../NoteStore.js';
 import type { FileStore } from '../FileStore.js';
@@ -92,6 +94,7 @@ import type { AttachmentTextStore } from '../attachments/AttachmentTextStore.js'
 import { attachmentPages, searchAttachments } from '../attachments/search.js';
 import type { PluginToolDef } from '../plugins/PluginHost.js';
 import { PROCESS_TOOLS } from './processTools.js';
+import { COCKPIT_TOOLS } from './cockpitTools.js';
 
 /** Who calls a tool: tools see the notes this user owns and those of their groups (#58), never other shares */
 export interface ToolContext {
@@ -109,8 +112,12 @@ export interface ToolContext {
   pluginTools?: () => PluginToolDef[];
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
   defaultFeatures?: FeatureDefaults;
-  /** The development cockpit: widgets read with the user's own connections (`ticket_git`) */
-  cockpit?: { run(userId: string, w: CockpitWidget): Promise<CockpitResult> };
+  /** The development cockpit: widgets read with the user's own connections (`ticket_git`, `cockpit_*`/`dashboard_*` tools) */
+  cockpit?: {
+    run(userId: string, w: CockpitWidget, vars?: Record<string, string>): Promise<CockpitResult>;
+    sourceDefsFor(userId: string): CockpitSourceDef[];
+    connections(userId: string): CockpitConnections;
+  };
 }
 
 /** Search deps for attachments, when both the files and their texts are available */
@@ -159,7 +166,7 @@ export function space(ctx: ToolContext): SpaceNote[] {
 const listed = (ctx: ToolContext): SpaceNote[] => space(ctx).filter((n) => !isHiddenPath(n.path));
 
 /** Write tools refuse notes the user may only read (groups in which they are a reader) */
-function writable(note: SpaceNote): SpaceNote {
+export function writable(note: SpaceNote): SpaceNote {
   if (note.access === 'read') throw new ToolError(`In der Gruppe „${note.groupName ?? note.owner ?? ''}“ darfst du nur lesen.`);
   return note;
 }
@@ -199,7 +206,7 @@ export const str = (args: Record<string, unknown>, key: string, required = false
   return v;
 };
 
-const int = (args: Record<string, unknown>, key: string, fallback: number, max: number): number => {
+export const int = (args: Record<string, unknown>, key: string, fallback: number, max: number): number => {
   const v = args[key];
   if (v === undefined || v === null) return fallback;
   const n = Number(v);
@@ -1501,6 +1508,8 @@ export const TOOLS: ToolDef[] = [
   },
   // Guided processes (part of the cockpit): models and runs
   ...PROCESS_TOOLS,
+  // Development cockpit: dashboards and widgets
+  ...COCKPIT_TOOLS,
 ];
 
 export const toolsFor = (canWrite: boolean) => TOOLS.filter((t) => canWrite || !t.write);

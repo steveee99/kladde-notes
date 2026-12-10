@@ -34,7 +34,7 @@ export interface McpOptions {
   pluginTools?: (userId: string) => PluginToolDef[];
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
   defaultFeatures?: FeatureDefaults;
-  /** The development cockpit, for `ticket_git` */
+  /** The development cockpit, for `ticket_git` and the dashboard tools */
   cockpit?: ToolContext['cockpit'];
 }
 

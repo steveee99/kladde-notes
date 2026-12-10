@@ -30,13 +30,17 @@ const INSTRUCTIONS = [
 const PROCESS_INSTRUCTIONS =
   'Development processes: process_list shows models and runs, process_read reads one, process_guide explains the model format before process_save creates or extends a model (read it first, then save the whole model). process_run_start starts a run with target branch and repositories; process_run_update links pages, ticks steps, picks decisions and moves it on.';
 
+/** With the cockpit on: dashboards and widgets */
+const COCKPIT_INSTRUCTIONS =
+  'Cockpit dashboards: first cockpit_sources and cockpit_connections (ask the user to connect missing providers in Kladde, never guess credentials); cockpit_guide explains the format. Build with dashboard_create and dashboard_add_widget, check widgets with cockpit_preview, change them with dashboard_update_widget (always pass the dashboard version). Set notify only when the user asks for notifications.';
+
 const RULES_URI = 'kladde://memory/rules';
 const RULE_URI = 'kladde://memory/rule/';
 
 /** The fixed instructions plus, with the AI memory on (#94), what it is and the user's rules for assistants */
 function instructionsFor(ctx: ToolContext): string {
   const memory = memoryRulesOf(ctx);
-  const base = featuresOf(ctx.notes, ctx.userId, ctx.defaultFeatures).cockpit.enabled ? `${INSTRUCTIONS} ${PROCESS_INSTRUCTIONS}` : INSTRUCTIONS;
+  const base = featuresOf(ctx.notes, ctx.userId, ctx.defaultFeatures).cockpit.enabled ? `${INSTRUCTIONS} ${PROCESS_INSTRUCTIONS} ${COCKPIT_INSTRUCTIONS}` : INSTRUCTIONS;
   return memory ? `${base}\n\n${memoryInstructions(memory.folder, memory.rules)}` : base;
 }
 
@@ -82,7 +86,7 @@ export async function handleMessage(msg: unknown, ctx: ToolContext): Promise<Rpc
           title: t.title,
           description: t.description,
           inputSchema: t.inputSchema,
-          annotations: { title: t.title, readOnlyHint: !t.write, destructiveHint: t.name === 'update_note' || t.name === 'delete_note' || t.name === 'rename_tag', idempotentHint: !t.write, openWorldHint: false },
+          annotations: { title: t.title, readOnlyHint: !t.write, destructiveHint: t.name === 'update_note' || t.name === 'delete_note' || t.name === 'rename_tag' || t.name === 'dashboard_delete' || t.name === 'dashboard_remove_widget', idempotentHint: !t.write, openWorldHint: false },
         })),
       });
     case 'tools/call': {
