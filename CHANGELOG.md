@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+## [2.42.0] – 2026-12-10
+
 - New: Plugins can add boxes to the home screen and their own views to cockpit widgets (dashboards, TV mode and ```cockpit blocks). A widget whose plugin is missing or switched off is shown as a table with a note and keeps its view for when the plugin is back.
 - New: Settings → Home screen: hide and reorder the boxes of the home screen (Kladde's own and those of plugins); the choice is synced with the account.
 
