@@ -1,7 +1,7 @@
 import { Component, Suspense, type ComponentType, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { extractMeta, parseFrontmatter, type FeatureSettings, type Me } from '@kladde/shared';
-import { KladdeHostContext, localize, PluginRequestError, type KladdeHost, type PluginBlock, type PluginClientNote, type PluginIconProps, type PluginInspectorPanel } from '@kladde/plugin-api/client';
+import { extractMeta, parseFrontmatter, type CockpitPluginViewDef, type FeatureSettings, type Me } from '@kladde/shared';
+import { KladdeHostContext, localize, PluginRequestError, type KladdeHost, type PluginBlock, type PluginClientNote, type PluginCockpitView, type PluginHomeWidget, type PluginIconProps, type PluginInspectorPanel } from '@kladde/plugin-api/client';
 import { api, ApiError } from '../lib/api';
 import { getLang, tl, type Lang } from '../lib/i18n';
 import type { Icon, IconProps } from '../lib/icons';
@@ -14,6 +14,8 @@ import { DEMO } from '../demo/demoApi';
 import { PageBody, PageHeader, Panel } from '../views/PageHeader';
 import { Switch } from '../views/Switch';
 import { installedPlugins } from './installed';
+import { Badge, Bars, Count, Empty, Line, Loading, Pie, Segments, Trend } from './PluginCharts';
+import { useCockpitSource, viewDefOf } from './PluginCockpit';
 import { PluginTable } from './PluginTable';
 import type { InstalledClientPlugin } from './types';
 
@@ -248,6 +250,96 @@ export function PluginInspectorContent({ tab, canEdit }: { tab: PluginInspectorT
   );
 }
 
+// ------------------------------------------------------------------ home screen boxes
+
+/** A plugin's box on the home screen, ready for `Home` */
+export interface PluginHomeEntry {
+  /** `plugin:<plugin id>:<box id>`, also the key in the home layout setting */
+  key: `plugin:${string}:${string}`;
+  entry: InstalledClientPlugin;
+  widget: PluginHomeWidget;
+  label: string;
+  Icon: Icon;
+  weight: number;
+  href?: string;
+}
+
+/** The home boxes of the plugins that are on and want to show now */
+export function pluginHomeWidgets(lang: Lang = getLang(), features?: FeatureSettings): PluginHomeEntry[] {
+  const seen = new Set<string>();
+  return enabledPlugins(features).flatMap((entry) =>
+    (entry.plugin.home ?? []).flatMap((widget): PluginHomeEntry[] => {
+      const key = `plugin:${entry.plugin.id}:${widget.id}` as const;
+      if (!panelId.test(widget.id) || seen.has(key) || typeof widget.component !== 'function' && typeof widget.component !== 'object') return [];
+      seen.add(key);
+      return [{ key, entry, widget, label: localize(widget.label, lang), Icon: appIcon(widget.icon ?? entry.plugin.icon), weight: 1, href: undefined }];
+    })
+  );
+}
+
+/** Home boxes that show now: `when` passed, weight and link checked */
+export function visiblePluginHomeWidgets(lang: Lang = getLang(), features?: FeatureSettings): PluginHomeEntry[] {
+  return pluginHomeWidgets(lang, features)
+    .filter((item) => !item.widget.when || guarded(item.entry, `home ${item.widget.id}`, () => item.widget.when!(hostFor(item.entry)) === true, false))
+    .map((item) => {
+      const w = item.widget;
+      const weight = typeof w.weight === 'number' && Number.isFinite(w.weight) ? Math.min(4, Math.max(0.3, w.weight)) : 1;
+      const own = pluginHref(item.entry.plugin.id);
+      const href = typeof w.href === 'string' && (w.href === own || w.href.startsWith(`${own}/`) || /^\/n\/[A-Za-z0-9_-]+$/.test(w.href)) ? w.href : undefined;
+      return { ...item, weight, ...(href ? { href } : {}) };
+    });
+}
+
+/** The content of a plugin's home box with its host and an error state inside the box */
+export function PluginHomeContent({ item, compact }: { item: PluginHomeEntry; compact: boolean }) {
+  const Content = item.widget.component;
+  return (
+    <WithPluginHost entry={item.entry} inline>
+      <Suspense fallback={<Loading />}>
+        <Content compact={compact} />
+      </Suspense>
+    </WithPluginHost>
+  );
+}
+
+// ------------------------------------------------------------------ cockpit views
+
+const viewName = /^[a-z][a-z0-9_-]{0,39}$/;
+
+export interface PluginViewEntry {
+  def: CockpitPluginViewDef;
+  entry: InstalledClientPlugin;
+  view: PluginCockpitView;
+}
+
+/** The cockpit views of the plugins that are on */
+export function pluginCockpitViews(features?: FeatureSettings): PluginViewEntry[] {
+  const seen = new Set<string>();
+  return enabledPlugins(features).flatMap((entry) =>
+    (entry.plugin.cockpitViews ?? []).flatMap((view): PluginViewEntry[] => {
+      if (!viewName.test(view.name)) return [];
+      const def = viewDefOf(entry, view);
+      if (seen.has(def.view)) return [];
+      seen.add(def.view);
+      return [{ def, entry, view }];
+    })
+  );
+}
+
+export const pluginViewDefs = (features?: FeatureSettings): CockpitPluginViewDef[] => pluginCockpitViews(features).map((x) => x.def);
+
+/** The plugin view a widget's `plugin:<id>:<name>` names, only while its plugin is on and allowed */
+export function pluginViewFor(view: string, features?: FeatureSettings): PluginViewEntry | null {
+  return pluginCockpitViews(features).find((x) => x.def.view === view) ?? null;
+}
+
+/** Name of the plugin behind a view (also when it is off or not allowed); the id when it is not in this build */
+export function pluginNameOf(view: string): string {
+  const id = view.split(':')[1] ?? '';
+  const entry = buildPluginById(id);
+  return entry ? localize(entry.plugin.name, getLang()) : id;
+}
+
 // ------------------------------------------------------------------ host
 
 let me: Me | null = null;
@@ -276,7 +368,8 @@ const toNote = (n: LocalNote): PluginClientNote => {
   };
 };
 
-const ui: KladdeHost['ui'] = { PageHeader, PageBody, Panel, Switch, Table: PluginTable };
+// Built when first needed: the chart components load the cockpit views, which load this module
+const buildUi = (): KladdeHost['ui'] => ({ PageHeader, PageBody, Panel, Switch, Table: PluginTable, Pie, Bars, Line, Trend, Count, Segments, Badge, Empty, Loading });
 
 /** What a plugin's components get from `useKladde()`; one per plugin and language */
 export function hostFor(entry: InstalledClientPlugin): KladdeHost {
@@ -333,14 +426,15 @@ export function hostFor(entry: InstalledClientPlugin): KladdeHost {
       remove: (noteId) => vault.remove(noteId),
     },
     useNotesVersion: useVault,
-    ui,
+    ui: buildUi(),
+    useCockpitSource,
   };
   hosts.set(key, host);
   return host;
 }
 
 /** Keeps a plugin's error inside its own area */
-class PluginBoundary extends Component<{ name: string; children: ReactNode }, { error: boolean }> {
+class PluginBoundary extends Component<{ name: string; inline?: boolean; children: ReactNode }, { error: boolean }> {
   state = { error: false };
 
   static getDerivedStateFromError() {
@@ -354,6 +448,16 @@ class PluginBoundary extends Component<{ name: string; children: ReactNode }, { 
   render() {
     if (!this.state.error) return this.props.children;
     const lang = getLang();
+    if (this.props.inline) {
+      return (
+        <div role="alert" className="flex items-center gap-2 px-3.5 py-3 text-body-s text-amber">
+          <span className="min-w-0 flex-1">{tl(lang, 'plugins.failed', { name: this.props.name })}</span>
+          <button type="button" className="btn-text" onClick={() => this.setState({ error: false })}>
+            {tl(lang, 'plugins.reload')}
+          </button>
+        </div>
+      );
+    }
     return (
       <div className="card m-4 p-4 text-body-m" role="alert">
         <p>{tl(lang, 'plugins.failed', { name: this.props.name })}</p>
@@ -366,10 +470,10 @@ class PluginBoundary extends Component<{ name: string; children: ReactNode }, { 
 }
 
 /** Renders plugin components with their host and an error boundary */
-export function WithPluginHost({ entry, children }: { entry: InstalledClientPlugin; children: ReactNode }) {
+export function WithPluginHost({ entry, inline, children }: { entry: InstalledClientPlugin; inline?: boolean; children: ReactNode }) {
   return (
     <KladdeHostContext.Provider value={hostFor(entry)}>
-      <PluginBoundary name={localize(entry.plugin.name, getLang())}>{children}</PluginBoundary>
+      <PluginBoundary name={localize(entry.plugin.name, getLang())} inline={inline}>{children}</PluginBoundary>
     </KladdeHostContext.Provider>
   );
 }

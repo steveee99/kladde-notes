@@ -46,6 +46,8 @@ jobs:
           node-version: 24
           cache: npm
       - run: npm ci
+      # The example plugin is built in, so the browser tests cover plugin home boxes and cockpit views
+      - run: npm run plugins -- --file examples/kladde.plugins.json --skip-install
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       - run: npm run test:e2e

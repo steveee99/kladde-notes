@@ -1,7 +1,18 @@
 import { createContext, useContext, type ComponentType, type ReactElement, type ReactNode } from 'react';
 import { localize, type Localized, type PluginLang } from './index.js';
 
+import type { PluginCockpitFieldType, PluginCockpitParam, PluginCockpitParamValue, PluginCockpitRow, PluginCockpitField } from './cockpit.js';
+
 export { localize, type Localized, type PluginLang } from './index.js';
+export type {
+  PluginCockpitField,
+  PluginCockpitFieldType,
+  PluginCockpitParam,
+  PluginCockpitParamType,
+  PluginCockpitParamValue,
+  PluginCockpitRow,
+  PluginCockpitValue,
+} from './cockpit.js';
 
 export interface PluginIconProps {
   size?: number | string;
@@ -107,6 +118,79 @@ export interface PluginInspectorPanel {
   component: ComponentType<PluginInspectorProps>;
 }
 
+/** What a home screen box gets */
+export interface PluginHomeWidgetProps {
+  /** Narrow screen (phones): show less */
+  compact: boolean;
+}
+
+/**
+ * A box on the home screen. The host draws the frame (card, icon, heading, link); the plugin draws the content.
+ * Users can hide and order every box under Settings → Home screen. A box shows only while the plugin is allowed
+ * and switched on; a crashing component shows a small error state in its box. Since plugin API 1.6.
+ */
+export interface PluginHomeWidget {
+  /** Unique within the plugin, `a–z`, `0–9`, `-` (1–32); the box's key is `plugin:<plugin id>:<id>` */
+  id: string;
+  label: Localized;
+  /** Default: the plugin's icon */
+  icon?: PluginIcon;
+  /** Relative height for the column balancing (default 1, clamped to 0.3–4) */
+  weight?: number;
+  /** The box shows only while this returns true (e.g. a connection exists) */
+  when?(host: KladdeHost): boolean;
+  /** The heading links here: a plugin page (`/p/<id>/…`) or a note (`/n/<id>`); other paths are ignored */
+  href?: string;
+  component: ComponentType<PluginHomeWidgetProps>;
+}
+
+/** What a plugin's cockpit view gets: the rows of the widget after its filters, sort and limit */
+export interface PluginCockpitViewProps {
+  /** Read only, plain values */
+  rows: readonly PluginCockpitRow[];
+  /** Number of rows the source has (may exceed `rows.length`) */
+  total: number;
+  /** The source's fields (key, label, type) */
+  fields: PluginCockpitField[];
+  /** The fields the widget chose to show, in order */
+  shown: string[];
+  groupBy?: string;
+  splitBy?: string;
+  valueField?: string;
+  /** The widget's `viewOptions`, checked against `options` of the view (defaults filled in) */
+  options: Record<string, PluginCockpitParamValue>;
+  /** Highlight tone of a row from the widget's highlight rules */
+  toneOf(row: PluginCockpitRow): PluginTone | null;
+  /** Opens the URL of a row or of one of its fields (`row.links`); goes through the host's URL check */
+  open(row: PluginCockpitRow, field?: string): void;
+  lang: PluginLang;
+  /** TV mode: compact, no scrolling */
+  tv: boolean;
+  /** Width of the tile in grid columns */
+  width: number;
+}
+
+/**
+ * Another way to draw the rows of a cockpit widget, next to Kladde's lists, tables, pies … A widget stores it as
+ * `view: "plugin:<plugin id>:<name>"`. If the plugin is missing, off or not allowed the widget is drawn as a table
+ * (the stored widget is not changed). Not run on public links and folder websites. Since plugin API 1.6.
+ */
+export interface PluginCockpitView {
+  /** Lower case, `a–z`, `0–9`, `_`, `-`, starting with a letter (1–40) */
+  name: string;
+  label: Localized;
+  icon?: PluginIcon;
+  /** Source kinds it is offered for (built-in kinds or `plugin:<id>:<name>`); default all */
+  sources?: string[];
+  /** Field types the source needs to have (at least one of each list) */
+  needs?: { groupBy?: PluginCockpitFieldType[]; valueField?: PluginCockpitFieldType[] };
+  /** Extra settings in the widget editor, passed on as `options` */
+  options?: PluginCockpitParam[];
+  /** Also offered in the TV mode (`?tv=1`) */
+  tv?: boolean;
+  component: ComponentType<PluginCockpitViewProps>;
+}
+
 export interface ClientPlugin {
   /** The same id as `kladde.id` in package.json */
   id: string;
@@ -125,6 +209,10 @@ export interface ClientPlugin {
   blocks?: PluginBlock[];
   /** Tabs in the inspector next to a note (since plugin API 1.3) */
   inspector?: PluginInspectorPanel[];
+  /** Boxes on the home screen (since plugin API 1.6) */
+  home?: PluginHomeWidget[];
+  /** Own views for cockpit widgets (since plugin API 1.6) */
+  cockpitViews?: PluginCockpitView[];
   /** Contents of the settings tab of its card while it is on */
   settings?: ComponentType;
 }
@@ -247,6 +335,82 @@ export interface PluginTableProps<Row> {
   selected?: string | null;
   /** Keeps the first column in view while the table scrolls sideways (wide tables). Since plugin API 1.3 */
   stickyFirstColumn?: boolean;
+  /** Tints a row (e.g. from `toneOf` of a cockpit view); null/undefined: not tinted. Since plugin API 1.6 */
+  rowTone?(row: Row): PluginTone | null | undefined;
+  /** A row property: one table per value, each under a heading (in order of first appearance). Since plugin API 1.6 */
+  groupBy?: string;
+}
+
+/** One value of a chart (since plugin API 1.6) */
+export interface PluginChartDatum {
+  label: string;
+  value: number;
+  /** Default: Kladde picks a color per label */
+  tone?: PluginTone;
+}
+
+/** A donut with a legend */
+export interface PluginPieProps {
+  data: PluginChartDatum[];
+  /** Accessible name of the chart */
+  label: string;
+  /** Show the sum in the middle (default true) */
+  total?: boolean;
+}
+
+/** Horizontal bars; with `split` each bar is stacked */
+export interface PluginBarsProps {
+  data: { label: string; value: number; tone?: PluginTone; split?: PluginChartDatum[] }[];
+  label: string;
+  /** Value of a full bar (default: the largest) */
+  max?: number;
+  /** Makes the bars buttons */
+  onSelect?(label: string): void;
+}
+
+/** A line over time; `at` is a time in milliseconds */
+export interface PluginLineProps {
+  points: { at: number; value: number; tone?: PluginTone }[];
+  label: string;
+  /** `duration`: values are seconds (default `number`) */
+  format?: 'number' | 'duration';
+}
+
+/** A small curve with the current value and its change against `previous` */
+export interface PluginTrendProps {
+  points: { at: number; value: number }[];
+  label: string;
+  current: number;
+  previous?: number;
+}
+
+/** A big number in a colored tile */
+export interface PluginCountProps {
+  value: number;
+  label?: string;
+  tone?: PluginTone;
+  icon?: 'check' | 'warning' | 'error' | 'clock' | 'info';
+}
+
+/** One strip split in proportion to the values */
+export interface PluginSegmentsProps {
+  data: PluginChartDatum[];
+  label: string;
+}
+
+export interface PluginBadgeProps {
+  text: string;
+  tone?: PluginTone;
+  title?: string;
+}
+
+export interface PluginEmptyProps {
+  /** Default: "No entries" */
+  text?: Localized;
+}
+
+export interface PluginLoadingProps {
+  label?: Localized;
 }
 
 /** Components of the Werkbank design for plugin pages (classes like `.btn-primary`, `.card`, `.input` work too) */
@@ -257,6 +421,39 @@ export interface PluginUi {
   Switch: ComponentType<{ id?: string; checked: boolean; disabled?: boolean; label: string; onChange: (next: boolean) => void }>;
   /** The table of notes (since plugin API 1.2) */
   Table<Row extends object>(props: PluginTableProps<Row>): ReactElement | null;
+  /** Chart building blocks that follow the account's colors and theme (since plugin API 1.6) */
+  Pie: ComponentType<PluginPieProps>;
+  Bars: ComponentType<PluginBarsProps>;
+  Line: ComponentType<PluginLineProps>;
+  Trend: ComponentType<PluginTrendProps>;
+  Count: ComponentType<PluginCountProps>;
+  Segments: ComponentType<PluginSegmentsProps>;
+  Badge: ComponentType<PluginBadgeProps>;
+  Empty: ComponentType<PluginEmptyProps>;
+  Loading: ComponentType<PluginLoadingProps>;
+}
+
+/** What `useCockpitSource` returns */
+export interface PluginCockpitSourceState {
+  rows: readonly PluginCockpitRow[];
+  total: number;
+  loading: boolean;
+  /** Why there are no rows: `not_connected`, `no_access`, `offline`, … (null: none) */
+  problem: string | null;
+  /** Asks the source again, skipping the cache */
+  refresh(): void;
+}
+
+export interface PluginCockpitSourceOptions {
+  /** Fields to return (default: the source's default fields) */
+  fields?: string[];
+  /** Maximum rows (default 50) */
+  limit?: number;
+  sort?: { field: string; dir: 'asc' | 'desc' };
+  /** Values for `{{var:name}}` placeholders in the parameters */
+  vars?: Record<string, string>;
+  /** Asks again every n minutes while the page is visible (default: never) */
+  refreshMinutes?: number;
 }
 
 /** What the host gives the plugin's components (`useKladde()`) */
@@ -277,6 +474,12 @@ export interface KladdeHost {
   /** Re-renders the component on every change of the notes; returns a counter */
   useNotesVersion(): number;
   readonly ui: PluginUi;
+  /**
+   * Runs a cockpit source (Kladde's or a plugin's) with the user's own connections, through the same route, cache
+   * and limits as cockpit widgets, and returns its rows. A hook: call it while a component renders. Since plugin
+   * API 1.6.
+   */
+  useCockpitSource(kind: string, params?: Record<string, PluginCockpitParamValue>, opts?: PluginCockpitSourceOptions): PluginCockpitSourceState;
 }
 
 /** Provided by the host around every plugin component */

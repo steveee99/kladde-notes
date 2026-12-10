@@ -32,6 +32,8 @@ Object.assign(process.env, {
   REMOTE_GITLAB_TOKEN: remoteToken,
   NODE_ENV: 'test',
   DEV_LOGIN: '1',
+  // The example plugin (when the build contains it) is open to the test accounts
+  PLUGIN_ACCESS_DEFAULT: 'everyone',
   DB_PATH: dbPath,
   DATA_KEY: crypto.randomBytes(32).toString('base64'),
   PORT: process.env.E2E_PORT ?? '3102',

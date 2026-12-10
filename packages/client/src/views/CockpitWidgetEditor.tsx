@@ -24,6 +24,8 @@ import {
   COCKPIT_STATE_TONES,
   COCKPIT_TONES,
   viewsOf,
+  isPluginView,
+  normalizeParamValues,
   isCockpitColor,
   isFilterWidget,
   isLayoutWidget,
@@ -51,6 +53,7 @@ import {
   type CockpitStateOp,
   type CockpitStateTone,
   type CockpitTone,
+  type CockpitBuiltInView,
   type CockpitWidget,
   type CockpitWidgetAction,
   type JenkinsCredentialInfo,
@@ -63,6 +66,8 @@ import { FilterBar } from './CockpitFilterBar';
 import { FilterFieldsEditor } from './CockpitVarEditors';
 import { useDashboardFilters } from '../data/cockpitFilters';
 import { tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
+import { localize } from '@kladde/plugin-api/client';
+import { pluginCockpitViews, pluginNameOf } from '../plugins/registry';
 import { useModal } from '../lib/modal';
 import { showToast } from '../lib/toast';
 import { cockpitPlaceholders } from '../lib/placeholderComplete';
@@ -84,7 +89,7 @@ const OP_KEYS: Record<CockpitFilterOp, I18nKey> = {
   empty: 'cockpit.op.empty',
   not_empty: 'cockpit.op.notEmpty',
 };
-const VIEW_KEYS: Record<CockpitWidget['view'], I18nKey> = {
+const VIEW_KEYS: Record<CockpitBuiltInView, I18nKey> = {
   list: 'cockpit.view.list',
   table: 'cockpit.view.table',
   count: 'cockpit.view.count',
@@ -490,8 +495,24 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
     if (value.startsWith('layout.')) changeLayout(value.slice('layout.'.length) as CockpitLayoutKind);
     else changeKind(value as CockpitSourceKind);
   };
+  const pluginViews = pluginCockpitViews();
+  const pluginViewDefs = pluginViews.map((x) => x.def);
   const setView = (v: CockpitWidget['view']) => {
     if (!w || !def) return;
+    if (isPluginView(v)) {
+      const vd = pluginViewDefs.find((x) => x.view === v);
+      const firstOf = (types?: readonly string[]) => (types?.length ? def.fields.find((f) => types.includes(f.type))?.key : undefined);
+      const fits = (key: string | undefined, types?: readonly string[]) => !types?.length || (!!key && def.fields.some((f) => f.key === key && types.includes(f.type)));
+      const group = vd?.needs?.groupBy;
+      const value = vd?.needs?.valueField;
+      patch({
+        view: v,
+        viewOptions: normalizeParamValues(vd?.options ?? [], w.viewOptions),
+        ...(group?.length && !fits(w.groupBy, group) ? { groupBy: firstOf(group) } : {}),
+        ...(value?.length && !fits(w.valueField, value) ? { valueField: firstOf(value) } : {}),
+      });
+      return;
+    }
     if (v === 'board') {
       patch({ view: v, ...(!w.groupBy ? { groupBy: def.fields.find((f) => f.type === 'state')?.key } : {}) });
     } else if (v === 'heatmap') {
@@ -551,6 +572,21 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   const numberOptions = useMemo(() => (def ? def.fields.filter((f) => f.type === 'number' || f.type === 'duration').map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
   const dateOptions = useMemo(() => (def ? def.fields.filter((f) => f.type === 'date').map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
   const fieldOptions = useMemo(() => (def ? def.fields.map((f) => ({ value: f.key, label: f.label[lang] })) : []), [def, lang]);
+
+  const viewOptions = useMemo(() => {
+    const offered = viewsOf(w?.source.kind ?? 'gitlab.mrs', { views: pluginViewDefs, sources: pluginSources });
+    const label = (v: CockpitWidget['view']) => {
+      if (!isPluginView(v)) return tl(lang, VIEW_KEYS[v]);
+      const x = pluginViews.find((y) => y.def.view === v);
+      return x ? `${x.def.label[lang]} · ${localize(x.entry.plugin.name, lang)}` : tl(lang, 'cockpit.pluginViewMissing', { name: pluginNameOf(v) });
+    };
+    // A stored plugin view whose plugin is not here stays selectable, so the dropdown never changes the value itself
+    const list = w && isPluginView(w.view) && !offered.includes(w.view) ? [...offered, w.view] : offered;
+    return list.map((v) => ({ value: v, label: label(v) }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [w?.source.kind, w?.view, pluginSources, lang]);
+  const plugin = w && isPluginView(w.view) ? pluginViewDefs.find((x) => x.view === w.view) : undefined;
+  const typedOptions = (types?: readonly string[]) => (def ? def.fields.filter((f) => !types?.length || types.includes(f.type)).map((f) => ({ value: f.key, label: f.label[lang] })) : []);
 
   const firstField = def?.fields[0]?.key ?? 'title';
   const canSave = layout ? item.kind !== 'heading' || !!item.title.trim() : !!item.title.trim();
@@ -814,7 +850,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                   <div className="grid grid-cols-2 gap-2.5">
                     <label className="block min-w-0">
                       <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.view')}</span>
-                      <Dropdown aria-label={tl(lang, 'cockpit.view')} value={w.view} options={viewsOf(w.source.kind).map((v) => ({ value: v, label: tl(lang, VIEW_KEYS[v]) }))} onChange={(v) => setView(v as CockpitWidget['view'])} />
+                      <Dropdown aria-label={tl(lang, 'cockpit.view')} value={w.view} options={viewOptions} onChange={(v) => setView(v as CockpitWidget['view'])} />
                     </label>
                     {w.view !== 'count' && (
                       <label className="block min-w-0" data-cockpit-fields>
@@ -899,6 +935,39 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                           />
                         </label>
                       )}
+                    </div>
+                  )}
+                  {plugin && (
+                    <div className="grid gap-2.5 sm:grid-cols-2" data-cockpit-plugin-options>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.groupBy')}</span>
+                        <Dropdown aria-label={tl(lang, 'cockpit.groupBy')} value={w.groupBy ?? ''} options={[{ value: '', label: tl(lang, 'cockpit.noGrouping') }, ...typedOptions(plugin.needs?.groupBy)]} onChange={(groupBy) => patch({ groupBy: groupBy || undefined })} />
+                      </label>
+                      {plugin.needs?.valueField?.length ? (
+                        <label className="block min-w-0">
+                          <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.segments.sumOf')}</span>
+                          <Dropdown aria-label={tl(lang, 'cockpit.segments.sumOf')} value={w.valueField ?? ''} options={typedOptions(plugin.needs.valueField)} onChange={(valueField) => patch({ valueField: valueField || undefined })} />
+                        </label>
+                      ) : null}
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.splitBy')}</span>
+                        <Dropdown aria-label={tl(lang, 'cockpit.splitBy')} value={w.splitBy ?? ''} options={[{ value: '', label: tl(lang, 'cockpit.noSplit') }, ...fieldOptions]} onChange={(splitBy) => patch({ splitBy: splitBy || undefined })} />
+                      </label>
+                      {(plugin.options ?? []).map((o) => (
+                        <div key={o.key} className={`min-w-0 ${o.type === 'bool' ? 'sm:col-span-2' : ''}`}>
+                          <ParamField
+                            def={o}
+                            value={(w.viewOptions ?? {})[o.key]}
+                            lang={lang}
+                            onChange={(v) => {
+                              const next = { ...(w.viewOptions ?? {}) };
+                              if (v === undefined) delete next[o.key];
+                              else next[o.key] = v;
+                              patch({ viewOptions: Object.keys(next).length ? next : undefined });
+                            }}
+                          />
+                        </div>
+                      ))}
                     </div>
                   )}
                   {w.view === 'segments' && (

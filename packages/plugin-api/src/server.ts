@@ -2,6 +2,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { NextFunction, Request, RequestHandler, Response, Router } from 'express';
 import type { Localized } from './index.js';
 import type { GitEventOf, GitEventType } from './events.js';
+import type { PluginCockpitField, PluginCockpitParam, PluginCockpitParamValue, PluginCockpitRow } from './cockpit.js';
 
 export { PluginError, localize, pluginTablePrefix, type Localized, type PluginLang } from './index.js';
 export * from './events.js';
@@ -187,36 +188,15 @@ export interface PluginMcpTool {
   run(args: Record<string, unknown>, call: PluginToolCall, ctx: PluginServerContext): unknown;
 }
 
-export type PluginCockpitFieldType = 'text' | 'key' | 'number' | 'date' | 'duration' | 'person' | 'state' | 'labels' | 'bool';
-export type PluginCockpitParamType = 'text' | 'enum' | 'bool' | 'number' | 'list';
-export type PluginCockpitValue = string | number | boolean | null | string[];
-export type PluginCockpitParamValue = string | number | boolean | string[];
-
-export interface PluginCockpitField {
-  key: string;
-  label: Localized;
-  type: PluginCockpitFieldType;
-}
-
-export interface PluginCockpitParam {
-  key: string;
-  label: Localized;
-  type: PluginCockpitParamType;
-  options?: { value: string; label: Localized }[];
-  default?: PluginCockpitParamValue;
-  placeholder?: string;
-  hint?: Localized;
-  min?: number;
-  max?: number;
-}
-
-export interface PluginCockpitRow {
-  id: string;
-  url?: string;
-  /** Optional per-field URLs rendered as links in cockpit tables and lists */
-  links?: Record<string, string>;
-  values: Record<string, PluginCockpitValue>;
-}
+export type {
+  PluginCockpitField,
+  PluginCockpitFieldType,
+  PluginCockpitParam,
+  PluginCockpitParamType,
+  PluginCockpitParamValue,
+  PluginCockpitRow,
+  PluginCockpitValue,
+} from './cockpit.js';
 
 export interface PluginCockpitCall {
   user: PluginUser;
