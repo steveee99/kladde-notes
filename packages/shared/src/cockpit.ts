@@ -202,9 +202,10 @@ export type CockpitView =
   | 'matrix'
   | 'line'
   | 'cards'
+  | 'segments'
   | 'calendar'
   | 'chain';
-export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'timeline', 'pie', 'relations', 'releases', 'trend', 'aging', 'bars', 'progress', 'matrix', 'line', 'cards', 'calendar', 'chain'];
+export const COCKPIT_VIEWS: CockpitView[] = ['list', 'table', 'count', 'board', 'heatmap', 'timeline', 'pie', 'relations', 'releases', 'trend', 'aging', 'bars', 'progress', 'matrix', 'line', 'cards', 'segments', 'calendar', 'chain'];
 /** Views that count by a date field (`groupBy`) in buckets (`bucket`, `buckets`) */
 export const BUCKET_VIEWS: readonly CockpitView[] = ['timeline', 'trend', 'calendar'];
 /** Timeline: the length of one bar */
@@ -310,13 +311,15 @@ export interface CockpitWidget {
   fields: string[];
   /**
    * Board / heatmap / pie / bars / progress / cards: the field whose values become the lanes, rows, slices, bars or
-   * cards; matrix: the rows; timeline / trend / aging / calendar / line: the date field
+   * cards / segments; matrix: the rows; timeline / trend / aging / calendar / line: the date field
    */
   groupBy?: string;
   /** Bars / progress: the field that splits each bar; matrix: the columns */
   splitBy?: string;
-  /** Line: the number or duration field drawn */
+  /** Line: the number or duration field drawn; segments: the number or duration field summed per segment (none: rows are counted) */
   valueField?: string;
+  /** Segments: the field shown large and bold in each segment (default: `groupBy`) */
+  mainField?: string;
   /** Timeline / trend: one bar per day or per week */
   bucket?: CockpitBucket;
   /** Timeline / trend: how many bars, ending today; calendar: how many days from today */
@@ -452,9 +455,9 @@ export function mrTodo(values: Record<string, CockpitValue>, role: 'reviewer' | 
 }
 
 /** Whether a widget uses a field anywhere (shown, filtered, sorted, grouped, highlighted) */
-export function widgetUsesField(w: Pick<CockpitWidget, 'fields' | 'filters' | 'sort' | 'groupBy' | 'highlight'>, keys: readonly string[]): boolean {
+export function widgetUsesField(w: Pick<CockpitWidget, 'fields' | 'filters' | 'sort' | 'groupBy' | 'splitBy' | 'valueField' | 'mainField' | 'highlight'>, keys: readonly string[]): boolean {
   const has = (k: string | undefined) => !!k && keys.includes(k);
-  return w.fields.some(has) || w.filters.some((f) => has(f.field)) || has(w.sort?.field) || has(w.groupBy) || w.highlight.some((h) => has(h.when.field));
+  return w.fields.some(has) || w.filters.some((f) => has(f.field)) || has(w.sort?.field) || has(w.groupBy) || has(w.splitBy) || has(w.valueField) || has(w.mainField) || w.highlight.some((h) => has(h.when.field));
 }
 
 const TAG_FIELDS: CockpitFieldDef[] = [
@@ -1370,7 +1373,8 @@ export function normalizeWidget(raw: unknown, extra?: readonly CockpitSourceDef[
     fields: fields.length ? fields : [...(def?.defaultFields ?? [])],
     ...(known(w.groupBy) ? { groupBy: w.groupBy as string } : {}),
     ...(known(w.splitBy) && (view === 'bars' || view === 'progress' || view === 'matrix') ? { splitBy: w.splitBy as string } : {}),
-    ...(known(w.valueField) && view === 'line' ? { valueField: w.valueField as string } : {}),
+    ...(known(w.valueField) && (view === 'line' || view === 'segments') ? { valueField: w.valueField as string } : {}),
+    ...(known(w.mainField) && view === 'segments' ? { mainField: w.mainField as string } : {}),
     ...(heatmapRuns !== undefined ? { heatmapRuns } : {}),
     ...(BUCKET_VIEWS.includes(view) && bucket ? { bucket } : {}),
     ...(BUCKET_VIEWS.includes(view) && buckets !== undefined ? { buckets } : {}),
@@ -1545,7 +1549,7 @@ export function readShared(text: string, extra?: readonly CockpitSourceDef[]): S
 
 // ------------------------------------------------------------------ blocks in notes
 
-const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'bucket', 'buckets', 'splitBy', 'valueField', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'builtInActionsPosition', 'v']);
+const WIDGET_KEYS = new Set(['title', 'source', 'kind', 'view', 'fields', 'limit', 'sort', 'groupBy', 'heatmapRuns', 'bucket', 'buckets', 'splitBy', 'valueField', 'mainField', 'filters', 'highlight', 'states', 'width', 'notify', 'params', 'actions', 'hideBuiltInActions', 'builtInActionsPosition', 'v']);
 
 const yamlText = (v: YamlValue | undefined): string | undefined => (typeof v === 'string' ? v : undefined);
 
@@ -1592,6 +1596,7 @@ export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef
     groupBy: yamlText(y.groupBy),
     splitBy: yamlText(y.splitBy),
     valueField: yamlText(y.valueField),
+    mainField: yamlText(y.mainField),
     heatmapRuns: yamlText(y.heatmapRuns),
     bucket: yamlText(y.bucket),
     buckets: yamlText(y.buckets),

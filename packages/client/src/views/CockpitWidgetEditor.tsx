@@ -101,6 +101,7 @@ const VIEW_KEYS: Record<CockpitWidget['view'], I18nKey> = {
   matrix: 'cockpit.view.matrix',
   line: 'cockpit.view.line',
   cards: 'cockpit.view.cards',
+  segments: 'cockpit.view.segments',
   calendar: 'cockpit.view.calendar',
   chain: 'cockpit.view.chain',
 };
@@ -539,6 +540,10 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
       const value = def.fields.find((f) => f.key === 'duration')?.key ?? def.fields.find((f) => f.type === 'duration' || f.type === 'number')?.key;
       const dates = def.fields.filter((f) => f.type === 'date');
       patch({ view: v, valueField: w.valueField ?? value, groupBy: dates.find((f) => f.key === w.groupBy || f.key === 'finished')?.key ?? dates[0]?.key, limit: Math.max(w.limit, 100) });
+    } else if (v === 'segments') {
+      const group = w.groupBy || def.fields.find((f) => f.type === 'state')?.key || def.titleField;
+      const value = w.valueField ?? def.fields.find((f) => f.type === 'number' || f.type === 'duration')?.key;
+      patch({ view: v, groupBy: group, ...(value ? { valueField: value } : {}), mainField: w.mainField ?? group, limit: COCKPIT_LIMIT.max });
     } else {
       patch({ view: v });
     }
@@ -894,6 +899,27 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                           />
                         </label>
                       )}
+                    </div>
+                  )}
+                  {w.view === 'segments' && (
+                    <div className="grid gap-2.5 sm:grid-cols-3" data-cockpit-segment-options>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.groupBy')}</span>
+                        <Dropdown aria-label={tl(lang, 'cockpit.groupBy')} value={w.groupBy ?? ''} options={fieldOptions} onChange={(groupBy) => patch({ groupBy })} />
+                      </label>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.segments.sumOf')}</span>
+                        <Dropdown
+                          aria-label={tl(lang, 'cockpit.segments.sumOf')}
+                          value={w.valueField ?? ''}
+                          options={[{ value: '', label: tl(lang, 'cockpit.countRows') }, ...numberOptions]}
+                          onChange={(valueField) => patch({ valueField: valueField || undefined })}
+                        />
+                      </label>
+                      <label className="block min-w-0">
+                        <span className="mb-1 block text-label-m text-muted">{tl(lang, 'cockpit.segments.mainField')}</span>
+                        <Dropdown aria-label={tl(lang, 'cockpit.segments.mainField')} value={w.mainField ?? w.groupBy ?? ''} options={fieldOptions} onChange={(mainField) => patch({ mainField })} />
+                      </label>
                     </div>
                   )}
                   {(w.view === 'timeline' || w.view === 'trend') && (

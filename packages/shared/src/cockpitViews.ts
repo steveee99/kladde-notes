@@ -4,7 +4,7 @@ import { timelineBuckets } from './cockpit.js';
 /*
  * What the cockpit's chart views compute from a widget's rows (after its filters, sort and limit). Pure, so the
  * client only draws: a number with its trend, age classes, bars split by a second field, a matrix of the newest row
- * per cell, a line over a number field, the newest row per group as cards, a calendar of the days ahead and the
+ * per cell, a line over a number field, the newest row per group as cards, the rows split into segments by a field and the sum of another, a calendar of the days ahead and the
  * pairs of a branch chain.
  */
 
@@ -247,4 +247,49 @@ export function chainPairs(refs: readonly string[], rows: readonly CockpitRow[])
     if (p) p.rows.push(r);
   }
   return pairs;
+}
+
+// ---- segments
+
+export const SEGMENTS_MAX = 12;
+/** The key of the segment that joins everything beyond the maximum */
+export const SEGMENT_OTHER = '\u0000other';
+
+export interface Segment {
+  value: string;
+  sum: number;
+  rows: CockpitRow[];
+}
+
+/**
+ * Rows split by one field (lists by their first entry, so every row counts once) with the sum of a number field
+ * (negative, missing or non-numeric values add 0; without a field every row adds 1). Largest sum first (ties by
+ * value), segments with sum 0 left out, beyond `max` the rest joined into one `SEGMENT_OTHER` segment.
+ */
+export function segmentsOf(rows: readonly CockpitRow[], groupBy: string, valueField?: string, max = SEGMENTS_MAX): { total: number; segments: Segment[] } {
+  const groups = new Map<string, Segment>();
+  for (const r of rows) {
+    const key = keysOf(r.values[groupBy])[0];
+    let g = groups.get(key);
+    if (!g) groups.set(key, (g = { value: key, sum: 0, rows: [] }));
+    const v = valueField ? r.values[valueField] : 1;
+    g.sum += typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0;
+    g.rows.push(r);
+  }
+  let segments = [...groups.values()].filter((g) => g.sum > 0).sort((a, b) => b.sum - a.sum || (a.value < b.value ? -1 : a.value > b.value ? 1 : 0));
+  if (segments.length > max) {
+    const rest = segments.slice(max - 1);
+    segments = [...segments.slice(0, max - 1), { value: SEGMENT_OTHER, sum: rest.reduce((n, g) => n + g.sum, 0), rows: rest.flatMap((g) => g.rows) }];
+  }
+  return { total: segments.reduce((n, g) => n + g.sum, 0), segments };
+}
+
+/** The sum of a number field over rows (non-numbers add 0) */
+export function sumOf(rows: readonly CockpitRow[], field: string): number {
+  let n = 0;
+  for (const r of rows) {
+    const v = r.values[field];
+    if (typeof v === 'number' && Number.isFinite(v)) n += v;
+  }
+  return n;
 }

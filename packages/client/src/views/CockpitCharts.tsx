@@ -1,7 +1,7 @@
 /**
  * The cockpit's chart views beyond lists and tables: a number with its trend, age classes, bars and progress split by
  * a second field, a matrix of the newest row per cell, a line over a number field, the newest row per group as cards,
- * the days ahead as a calendar and the missing commits along a branch chain. What they count comes from
+ * the rows split into segments by a field and the sum of another, the days ahead as a calendar and the missing commits along a branch chain. What they count comes from
  * `shared/cockpitViews.ts`; clicking a bar, class, day or pair lists its rows below the chart.
  */
 import { useMemo, useState, type ReactNode } from 'react';
@@ -13,12 +13,16 @@ import {
   chainPairs,
   chainRefs,
   dateFieldsOf,
+  highlightRuleOf,
   linePoints,
   matrixKey,
   matrixOf,
   median,
   newestPerGroup,
   resolveParams,
+  SEGMENT_OTHER,
+  segmentsOf,
+  sumOf,
   trendOf,
   type CockpitFieldDef,
   type CockpitFieldType,
@@ -418,6 +422,88 @@ export function CardsView({ w, rows, lang, def, tv }: ViewProps) {
         </RowLink>
       ))}
     </div>
+  );
+}
+
+// ------------------------------------------------------------------ segments
+
+/** The rows split by a field into segments of one strip; each is as wide as its share of the sum of a number field (or of the rows) */
+export function SegmentsView(p: ViewProps) {
+  const { w, rows, lang, def, tv } = p;
+  const groupBy = w.groupBy ?? stateFieldOf(w, def) ?? def?.titleField ?? 'title';
+  const valueField = w.valueField;
+  const main = w.mainField ?? groupBy;
+  const rest = w.fields.filter((f) => f !== main);
+  const gd = fieldOf(def, groupBy);
+  const vd = fieldOf(def, valueField);
+  const { total, segments } = useMemo(() => segmentsOf(rows, groupBy, valueField), [rows, groupBy, valueField]);
+  const colors = useMemo(() => valueColors(segments.map((s) => s.value), gd?.type), [segments, gd?.type]);
+  const [drill, toggle, close] = useDrill();
+  if (!total) return <p className={`${tv ? 'px-2.5 py-2' : 'px-3.5 py-4'} text-body-s text-muted`}>{tl(lang, 'cockpit.empty')}</p>;
+  const fmtSum = (n: number) => (vd?.type === 'duration' ? duration(n) : String(Math.round(n * 10) / 10));
+  const sumLabel = (n: number) => (valueField ? fmtSum(n) : String(n));
+  const segLabel = (s: { value: string }) => (s.value === SEGMENT_OTHER ? tl(lang, 'cockpit.segments.other') : valueLabel(s.value, gd?.type, lang, groupBy));
+  const isSum = (f: string) => {
+    const t = fieldOf(def, f)?.type;
+    return t === 'number' || t === 'duration';
+  };
+  const mainText = (s: (typeof segments)[number]): string => {
+    if (main === groupBy) return segLabel(s);
+    if (isSum(main)) return fmtSum(sumOf(s.rows, main));
+    const v = s.rows[0]?.values[main];
+    return Array.isArray(v) ? v.join(', ') : String(v ?? '–');
+  };
+  const fieldNode = (s: (typeof segments)[number], f: string): ReactNode => {
+    const fd = fieldOf(def, f);
+    if (!fd) return null;
+    if (f === groupBy) return segLabel(s);
+    if (isSum(f)) return <FieldValue type={fd.type} value={sumOf(s.rows, f)} lang={lang} />;
+    return <FieldValue type={fd.type} value={s.rows[0]?.values[f]} lang={lang} />;
+  };
+  return (
+    <>
+      <div className={`flex flex-col gap-1.5 ${pad(tv)}`} data-cockpit-rows data-cockpit-segments={segments.length}>
+        <p className="text-caption text-muted">{tl(lang, 'cockpit.segments.total', { field: vd?.label[lang] ?? tl(lang, 'cockpit.countRows'), total: sumLabel(total) })}</p>
+        <div className={`flex w-full overflow-hidden rounded-md ${tv ? 'min-h-0 flex-1' : 'min-h-[5.5rem]'}`}>
+          {segments.map((s) => {
+            const share = s.sum / total;
+            const label = segLabel(s);
+            const pct = Math.round(share * 1000) / 10;
+            const text = `${label}: ${sumLabel(s.sum)} (${pct} %)`;
+            const hl = s.rows.map((r) => highlightRuleOf(r, w)).find(Boolean);
+            const color = hl ? (hl.color ?? `rgb(var(${TONE_VAR[hl.tone]}))`) : colors.get(s.value)!;
+            return (
+              <button
+                type="button"
+                key={s.value}
+                className={`block min-w-0 overflow-hidden p-0 text-left hover:brightness-110 focus-visible:outline focus-visible:outline-2 focus-visible:outline-acc`}
+                style={{ width: `${share * 100}%`, backgroundColor: `color-mix(in srgb, ${color} 22%, rgb(var(--panel)))`, boxShadow: `inset 0 3px 0 ${color}, inset -2px 0 0 rgb(var(--panel))` }}
+                title={text}
+                aria-label={share >= 0.06 ? undefined : text}
+                aria-pressed={drill?.key === s.value}
+                data-segment={s.value}
+                data-sum={s.sum}
+                data-share={(share * 100).toFixed(1)}
+                onClick={() => toggle({ key: s.value, label, ids: s.rows.map((r) => r.id) })}
+              >
+                {share >= 0.06 && (
+                  <span className="flex min-w-0 flex-col items-start gap-0.5 py-1.5" style={{ paddingInline: 'min(0.5rem, 12%)' }}>
+                    <span className="w-full truncate font-display text-[18px] font-semibold leading-6 text-strong">{mainText(s)}</span>
+                    {rest.map((f) => (
+                      <span key={f} className="w-full truncate text-caption text-soft">
+                        {fieldNode(s, f)}
+                      </span>
+                    ))}
+                    <span className="sr-only">{text}</span>
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+      <Drill p={p} drill={drill} onClose={close} />
+    </>
   );
 }
 
