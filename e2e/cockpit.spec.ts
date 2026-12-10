@@ -564,3 +564,76 @@ test('a quick filter sets variables while the dashboard is open and only the wid
   expect(await axe(page)).toEqual([]);
   if (process.env.COCKPIT_SHOTS) await page.screenshot({ path: `${process.env.COCKPIT_SHOTS}/filter-${test.info().project.name}.png`, fullPage: true });
 });
+
+test('the segments view splits the width by the sum of a field', async ({ page }) => {
+  await enableFeature(page, 'cockpit');
+  const now = Date.now();
+  await page.route('**/api/cockpit/connections', (route) =>
+    route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        gitlab: { instanceId: 'env-gitlab', url: 'https://git.example.com', username: 'anna', name: 'Anna', updatedAt: now },
+        jira: null,
+        instances: [{ id: 'env-gitlab', url: 'https://git.example.com' }],
+      }),
+    })
+  );
+  await page.route('**/api/cockpit/query', (route) => {
+    const sizes: [string, string, number][] = [
+      ['api', 'latest', 120],
+      ['api', '2.40.0', 80],
+      ['web', 'latest', 60],
+      ['web', '2.40.0', 40],
+      ['worker', 'latest', 50],
+      ['docs', 'latest', 30],
+    ];
+    const rows = sizes.map(([image, tag, size], i) => ({ id: `image:${i}`, values: { image, tag, size, created: now - i * 3_600_000 } }));
+    return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ rows, total: rows.length, fetchedAt: now }) });
+  });
+
+  await page.goto('/cockpit');
+  const shared = JSON.stringify({
+    kladde: 'cockpit-widget',
+    v: 1,
+    title: 'Registry size',
+    source: { kind: 'gitlab.registry', params: { project: 'team/api' } },
+    view: 'segments',
+    groupBy: 'image',
+    valueField: 'size',
+    mainField: 'image',
+    fields: ['image', 'size', 'tag'],
+    highlight: [{ when: { field: 'image', op: 'eq', value: 'docs' }, tone: 'red' }],
+  });
+  await page.getByRole('button', { name: 'Dashboard actions' }).click();
+  await page.getByRole('menuitem', { name: 'Paste from JSON' }).click();
+  await page.locator('[data-cockpit-paste]').fill(shared);
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+
+  const widget = page.locator('[data-cockpit-grid]').getByRole('region', { name: 'Registry size' });
+  await expect(widget.locator('[data-segment]')).toHaveCount(4);
+  const api = widget.locator('[data-segment="api"]');
+  await expect(api).toHaveAttribute('data-share', '52.6');
+  await expect(api).toContainText('api');
+  const strip = await widget.locator('[data-segment]').first().locator('xpath=..').boundingBox();
+  const box = await api.boundingBox();
+  expect(Math.abs(box!.width / strip!.width - 200 / 380)).toBeLessThan(0.01);
+
+  await page.locator('[data-cockpit-grid]').getByRole('button', { name: 'Actions for "Registry size"' }).click();
+  await page.getByRole('menuitem', { name: 'Edit widget' }).click();
+  const editor = page.locator('[data-cockpit-editor]');
+  const options = editor.locator('[data-cockpit-segment-options]');
+  await expect(options.getByRole('combobox')).toHaveCount(3);
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeHidden();
+
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await page.waitForTimeout(400);
+  expect(await axe(page)).toEqual([]);
+  if (process.env.COCKPIT_SHOTS) {
+    await page.setViewportSize({ width: 1440, height: 1200 });
+    await page.waitForTimeout(300);
+    await widget.screenshot({ path: `${process.env.COCKPIT_SHOTS}/segments-widget-${test.info().project.name}.png` });
+    await page.screenshot({ path: `${process.env.COCKPIT_SHOTS}/segments-${test.info().project.name}.png` });
+  }
+});

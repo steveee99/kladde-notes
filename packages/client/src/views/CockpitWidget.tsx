@@ -68,7 +68,7 @@ import {
 } from '../lib/icons';
 import { compareText, locale, tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 import { openTicketNote } from '../data/jiraNotes';
-import { AgingView, BarsView, CalendarView, CardsView, ChainView, LineView, MatrixView, TrendView } from './CockpitCharts';
+import { AgingView, BarsView, CalendarView, CardsView, ChainView, LineView, MatrixView, SegmentsView, TrendView } from './CockpitCharts';
 
 export const TONE: Record<CockpitTone, string> = {
   amber: 'bg-amber-bg text-amber',
@@ -1251,6 +1251,8 @@ export function WidgetCard({ widget: w, vars, refreshMinutes = 0, actions, onCon
         <LineView {...viewProps} />
       ) : w.view === 'cards' ? (
         <CardsView {...viewProps} />
+      ) : w.view === 'segments' ? (
+        <SegmentsView {...viewProps} />
       ) : w.view === 'calendar' ? (
         <CalendarView {...viewProps} />
       ) : w.view === 'chain' ? (

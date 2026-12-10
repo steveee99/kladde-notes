@@ -4,6 +4,7 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: Cockpit view "Segments": the rows grouped by a field split the widget's full width in proportion to the sum of a number field (or their count); each segment shows the chosen fields stacked, its main field large and bold, and takes the color of its highlight rule or of its value. Clicking a segment lists its rows.
 ## [2.40.0] – 2026-12-06
 
 - Fixed: Plugin pages (e.g. a plugin's navigation entry) now appear in the menu on phones as well, not only in the desktop rail and the tablet bottom bar.

@@ -12,6 +12,9 @@ import {
   matrixKey,
   matrixOf,
   median,
+  SEGMENT_OTHER,
+  segmentsOf,
+  sumOf,
   newestPerGroup,
   normalizeWidget,
   parseCockpitBlock,
@@ -19,6 +22,7 @@ import {
   serializeDashboard,
   templateProblems,
   trendOf,
+  widgetUsesField,
   type CockpitRow,
   type CockpitValue,
   type CockpitWidget,
@@ -91,6 +95,29 @@ describe('cockpit chart views', () => {
     expect(pairs.map((p) => `${p.from}>${p.to}:${p.rows.length}`)).toEqual(['10.99>10.100:0', '10.100>main:1']);
   });
 
+  it('splits rows into segments by the sum of a field', () => {
+    const rows = [
+      { team: 'a', points: 3 },
+      { team: 'a', points: 2 },
+      { team: 'b', points: 5 },
+      { team: 'c', points: 'x' },
+      { team: ['d', 'e'], points: 1 },
+    ].map((values, i) => ({ id: String(i), values })) as never[];
+    const r = segmentsOf(rows, 'team', 'points');
+    expect(r.total).toBe(11);
+    expect(r.segments.map((s) => [s.value, s.sum])).toEqual([['a', 5], ['b', 5], ['d', 1]]);
+    const counted = segmentsOf(rows, 'team');
+    expect(counted.total).toBe(5);
+    expect(counted.segments.map((s) => [s.value, s.sum])).toEqual([['a', 2], ['b', 1], ['c', 1], ['d', 1]]);
+    const many = Array.from({ length: 14 }, (_, i) => ({ id: String(i), values: { g: `g${String(i).padStart(2, '0')}`, n: 14 - i } })) as never[];
+    const m = segmentsOf(many, 'g', 'n');
+    expect(m.segments).toHaveLength(12);
+    expect(m.segments[11].value).toBe(SEGMENT_OTHER);
+    expect(m.segments[11].sum).toBe(3 + 2 + 1);
+    expect(m.total).toBe(Array.from({ length: 14 }, (_, i) => 14 - i).reduce((a, b) => a + b));
+    expect(sumOf(rows, 'points')).toBe(11);
+  });
+
   it('keeps the new view settings only where they apply', () => {
     const base = { title: 'T', source: { kind: 'gitlab.mrs', params: {} } };
     expect(normalizeWidget({ ...base, view: 'bars', groupBy: 'reviewers', splitBy: 'reviewState' })).toMatchObject({ view: 'bars', groupBy: 'reviewers', splitBy: 'reviewState' });
@@ -100,7 +127,21 @@ describe('cockpit chart views', () => {
     expect(normalizeWidget({ ...base, view: 'chain' })?.view).toBe('list');
     expect(normalizeWidget({ title: 'C', source: { kind: 'gitlab.compare', params: { project: 'a/b', chain: '10.1, main' } }, view: 'chain' })).toMatchObject({ view: 'chain', source: { params: { chain: ['10.1', 'main'] } } });
     expect(normalizeWidget({ title: 'J', source: { kind: 'gitlab.jobs', params: {} }, view: 'line', valueField: 'duration', groupBy: 'finished' })).toMatchObject({ valueField: 'duration' });
+    const seg = { title: 'R', source: { kind: 'gitlab.registry', params: {} }, groupBy: 'image', valueField: 'size', mainField: 'image', fields: ['image', 'size'] };
+    expect(normalizeWidget({ ...seg, view: 'segments' })).toMatchObject({ view: 'segments', valueField: 'size', mainField: 'image' });
+    const listed = normalizeWidget({ ...seg, view: 'list' })!;
+    expect(listed).not.toHaveProperty('mainField');
+    expect(listed).not.toHaveProperty('valueField');
+    expect(parseCockpitBlock('source: gitlab.registry\nview: segments\ngroupBy: image\nvalueField: size\nmainField: tag')).toMatchObject({ view: 'segments', mainField: 'tag', valueField: 'size' });
     expect(parseCockpitBlock('source: gitlab.jobs\nview: matrix\ngroupBy: name\nsplitBy: ref')).toMatchObject({ view: 'matrix', splitBy: 'ref' });
+  });
+});
+
+describe('widgetUsesField for segments', () => {
+  it('knows the segment fields', () => {
+    const w = { fields: [], filters: [], highlight: [], view: 'segments', valueField: 'x' } as never;
+    expect(widgetUsesField(w, ['x'])).toBe(true);
+    expect(widgetUsesField(w, ['y'])).toBe(false);
   });
 });
 
