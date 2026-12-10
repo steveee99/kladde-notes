@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- Fixed: Ticking a repeating task again after reopening it no longer adds another occurrence.
+
 ## [2.40.0] – 2026-12-06
 
 - Fixed: Plugin pages (e.g. a plugin's navigation entry) now appear in the menu on phones as well, not only in the desktop rail and the tablet bottom bar.
