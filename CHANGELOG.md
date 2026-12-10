@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: MCP tools for cockpit dashboards: assistants list the data sources, connections and templates, create dashboards, add, change, move and remove single widgets with version checks, preview a widget's rows before saving it and get a cockpit block for a note; every change reports what Kladde dropped or adjusted.
+
 ## [2.41.0] – 2026-12-10
 
 - New: Cockpit view "Segments": the rows grouped by a field split the widget's full width in proportion to the sum of a number field (or their count); each segment shows the chosen fields stacked, its main field large and bold, and takes the color of its highlight rule or of its value. Clicking a segment lists its rows.
