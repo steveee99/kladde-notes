@@ -132,8 +132,8 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
   const [buildingProgress, setBuildingProgress] = useState<number | null>(null);
   const remoteKey = `${terms.join(' ')}|${withMemory}`;
   useEffect(() => {
+    setBuildingProgress(null);
     if (!vault.online || commandMode || !terms.length) {
-      setBuildingProgress(null);
       return;
     }
     let live = true;

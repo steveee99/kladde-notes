@@ -2380,17 +2380,22 @@ span.cm-checkbox {
   color: rgb(var(--muted));
 }
 .wz-query-more-btn {
-  padding: 2px 8px;
+  padding: 4px 10px;
+  min-height: 28px;
   border-radius: 6px;
   border: 1px solid rgb(var(--line));
   background: rgb(var(--bg));
-  color: rgb(var(--fg));
+  color: rgb(var(--text));
   font-size: 0.9em;
   cursor: pointer;
 }
 .wz-query-more-btn:hover {
   border-color: rgb(var(--acc));
   color: rgb(var(--acc));
+}
+.wz-query-more-btn:focus-visible {
+  outline: 2px solid rgb(var(--acc));
+  outline-offset: 2px;
 }
 .wz-query-error {
   padding: 10px 12px;

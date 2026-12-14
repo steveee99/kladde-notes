@@ -1107,7 +1107,7 @@ function NoteInspectorPane({
 
             <section>
               <h3 className="mb-2 px-2 text-title-s text-on-surface-variant">{t('note.mentionsTitle', { n: mentions.length })}</h3>
-              {mentions.length === 0 ? (
+              {mentions.length === 0 && !buildingLinks?.building ? (
                 <p className="px-2 text-body-m text-on-surface-variant">{t('note.mentionsEmpty')}</p>
               ) : (
                 <ul className="space-y-1">

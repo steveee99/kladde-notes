@@ -219,7 +219,9 @@ export function TasksView() {
         <div className="card overflow-hidden pb-1">
           <TaskQuickAdd />
           {filtered.length === 0 ? (
-            <div className="empty-sheet"><p className="empty-title">{all.length ? t('tasks.emptyFiltered') : t('tasks.empty')}</p></div>
+            !(vault.online && onlineTasks.building) && (
+              <div className="empty-sheet"><p className="empty-title">{all.length ? t('tasks.emptyFiltered') : t('tasks.empty')}</p></div>
+            )
           ) : (
             <TaskBuckets tasks={open} done={done} compact={prefs.compact} />
           )}
