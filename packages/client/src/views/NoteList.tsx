@@ -544,6 +544,7 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
   const [creating, setCreating] = useState(false);
   const [movingToGroup, setMovingToGroup] = useState(false);
   const [makingProject, setMakingProject] = useState(false);
+  const [makingDb, setMakingDb] = useState(false);
   const rc = vault.roleConfig();
   let notes = vault.list();
   // Group notes (#58) live in their group, not among the notes shared with me
@@ -566,6 +567,8 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
   // Made with "Make project" (tickets in `Issues`): the folder is no project itself, but offers it no more
   const hasProjectBelow = mode === 'folder' && !!folder && !!projectAt({}, `${folder}/${ISSUES_FOLDER}`);
   const makeDatabase = async () => {
+    if (makingDb) return;
+    setMakingDb(true);
     try {
       if (vault.online && folder) {
         const missing = vault.list().filter((n) => n.partial && splitPath(n.path).folder === folder);
@@ -575,6 +578,8 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
       await vault.create(folder!, databaseFileName(newUuid()).replace(/\.md$/, ''), newDatabaseContent(keys));
     } catch (err) {
       alert((err as Error).message);
+    } finally {
+      setMakingDb(false);
     }
   };
   const subfolders = mode === 'folder' ? vault.folders().filter((f) => f.startsWith(`${folder}/`) && !f.slice(folder!.length + 1).includes('/')) : [];

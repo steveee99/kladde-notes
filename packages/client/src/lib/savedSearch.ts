@@ -62,11 +62,11 @@ export function savedSearchCount(saved: SavedSearch): number | null {
     api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(terms.join(' '))}`)
       .then((res) => {
         onlineCountCache.set(saved.q, { syncKey, ids: res.hits.map((h) => h.id) });
+        vault.refreshViews();
       })
       .catch(() => {})
       .finally(() => {
         if (onlineCountInflight.get(saved.q) === syncKey) onlineCountInflight.delete(saved.q);
-        vault.refreshViews();
       });
   }
   return null;

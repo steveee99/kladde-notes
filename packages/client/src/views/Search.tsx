@@ -15,19 +15,32 @@ export function SearchView() {
   const lang = useLang();
   const [q, setQ] = useState('');
   const [serverHits, setServerHits] = useState<{ q: string; ids: string[] } | null>(null);
+  const [serverLoading, setServerLoading] = useState(false);
+  const [serverError, setServerError] = useState<string | null>(null);
   const attachmentHits = useAttachmentSearch(q);
   const rc = vault.roleConfig();
   const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
   const queryKey = terms.join(' ');
   useEffect(() => {
-    if (!vault.online || !terms.length) return;
+    if (!vault.online || !terms.length) {
+      setServerLoading(false);
+      setServerError(null);
+      return;
+    }
     let cancelled = false;
+    setServerLoading(true);
+    setServerError(null);
     const timer = setTimeout(() => {
       api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(queryKey)}`)
         .then((res) => {
           if (!cancelled) setServerHits({ q: queryKey, ids: res.hits.map((h) => h.id) });
         })
-        .catch(() => {});
+        .catch((err) => {
+          if (!cancelled) setServerError(err instanceof Error ? err.message : String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setServerLoading(false);
+        });
     }, 120);
     return () => {
       cancelled = true;
@@ -76,9 +89,20 @@ export function SearchView() {
         />
       </div>
       <div className="mb-3 flex items-center justify-between gap-2">
-        <p className="text-body-m text-muted">{terms.length > 0 ? tl(lang, 'search.resultsCount', { n: results.length }) : ''}</p>
+        <p className="text-body-m text-muted">
+          {terms.length > 0
+            ? serverLoading && results.length === 0
+              ? '…'
+              : `${tl(lang, 'search.resultsCount', { n: results.length })}${serverLoading ? ' …' : ''}`
+            : ''}
+        </p>
         <ViewSwitch />
       </div>
+      {serverError && (
+        <p className="mb-3 text-body-s text-error" role="alert">
+          {serverError}
+        </p>
+      )}
       <NoteCollection notes={results} cols="sm:grid-cols-2" />
       <AttachmentHitList hits={attachmentHits} onOpen={(id) => navigate(`/n/${id}`)} />
     </PageBody>

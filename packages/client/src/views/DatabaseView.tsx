@@ -321,8 +321,9 @@ export function DatabaseView({ folder, dbNote }: { folder: string; dbNote: Local
   const [editing, setEditing] = useState(false);
   const readOnly = useReadOnly();
   const subfolders = db?.subfolders ?? false;
+  const hasDb = !!db;
   useEffect(() => {
-    if (!vault.online || !db) return;
+    if (!vault.online || !hasDb) return;
     const prefix = `${folder}/`;
     const missing = vault.list().filter((n) => {
       if (!n.partial) return false;
@@ -330,7 +331,7 @@ export function DatabaseView({ folder, dbNote }: { folder: string; dbNote: Local
       return f === folder || (subfolders && f.startsWith(prefix));
     });
     if (missing.length) void Promise.all(missing.map((n) => vault.ensureFull(n.id)));
-  }, [db, folder, subfolders, version]);
+  }, [hasDb, folder, subfolders, version]);
   if (!db) return null;
   const canEdit = dbNote.access !== 'read' && !readOnly;
   const view = db.views[Math.min(active, db.views.length - 1)];

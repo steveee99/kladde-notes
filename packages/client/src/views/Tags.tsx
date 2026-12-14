@@ -93,6 +93,7 @@ function RenameTagSheet({ tag, merge, allTags, onClose }: { tag: string; merge: 
   useLang();
   const [value, setValue] = useState(merge ? '' : tag);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const target = normalizeTag(value);
   const valid = isValidTag(target) && target !== tag;
   const exists = allTags.includes(target);
@@ -101,9 +102,16 @@ function RenameTagSheet({ tag, merge, allTags, onClose }: { tag: string; merge: 
   const submit = async () => {
     if (!valid || busy) return;
     setBusy(true);
-    await vault.renameTag(tag, target);
-    onClose();
-    navigate(`/tags/${encodeURIComponent(target)}`, true);
+    setError(null);
+    try {
+      await vault.renameTag(tag, target);
+      onClose();
+      navigate(`/tags/${encodeURIComponent(target)}`, true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <Sheet title={merge ? t('tags.mergeTitle', { tag }) : t('tags.renameTitle', { tag })} onClose={onClose}>
@@ -142,6 +150,11 @@ function RenameTagSheet({ tag, merge, allTags, onClose }: { tag: string; merge: 
               : t('tags.willRename', { n: affected })}
           {valid && nested ? ` ${t('tags.nestedHint')}` : ''}
         </p>
+        {error && (
+          <p className="text-body-m text-error" role="alert">
+            {error}
+          </p>
+        )}
         <div className="flex justify-end gap-2 pb-2">
           <button type="button" className="btn-text" onClick={onClose}>
             {t('common.cancel')}

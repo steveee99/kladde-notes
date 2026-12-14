@@ -29,19 +29,27 @@ export function NoteSearchField({ onPick, exclude, label, placeholder, className
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
   const [serverHits, setServerHits] = useState<{ q: string; ids: string[] } | null>(null);
+  const [loading, setLoading] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const terms = searchTerms(q);
   const queryKey = terms.join(' ');
 
   useEffect(() => {
-    if (!vault.online || !open || !terms.length) return;
+    if (!vault.online || !open || !terms.length) {
+      setLoading(false);
+      return;
+    }
     let cancelled = false;
+    setLoading(true);
     const timer = setTimeout(() => {
       api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(queryKey)}`)
         .then((res) => {
           if (!cancelled) setServerHits({ q: queryKey, ids: res.hits.map((h) => h.id) });
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
     }, 120);
     return () => {
       cancelled = true;
@@ -164,7 +172,11 @@ export function NoteSearchField({ onPick, exclude, label, placeholder, className
               </li>
             );
           })}
-          {!hits.length && <li className="px-2 py-1.5 text-body-s text-muted">{t('tickets.docSearchEmpty', { q: q.trim() })}</li>}
+          {!hits.length && (
+            <li className="px-2 py-1.5 text-body-s text-muted">
+              {loading ? '…' : t('tickets.docSearchEmpty', { q: q.trim() })}
+            </li>
+          )}
         </ul>
       )}
     </div>
