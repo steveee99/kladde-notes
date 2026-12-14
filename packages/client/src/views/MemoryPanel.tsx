@@ -158,7 +158,8 @@ export function MemoryPanel({ note, readOnly }: { note: LocalNote; readOnly: boo
 /** Counts and the notes with problems, shown above the memory's root index */
 function MemoryOverview({ folder }: { folder: string }) {
   const index = vault.links();
-  const o = memoryOverview(vault.list(), folder, { resolveLink: (target) => !!index.resolve(target) });
+  const fullNotes = vault.list().map((n) => vault.full(n.id)).filter((n): n is NonNullable<ReturnType<typeof vault.full>> => !!n);
+  const o = memoryOverview(fullNotes, folder, { resolveLink: (target) => !!index.resolve(target) });
   const bad = o.notes.filter((n) => n.problems.length || n.stale);
   return (
     <section className="no-print mb-3 rounded-2xl bg-surface-container-low p-3 anim-fade-in" data-memory-overview>

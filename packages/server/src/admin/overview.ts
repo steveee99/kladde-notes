@@ -21,6 +21,7 @@ export interface OverviewSources {
   /** Database notes; expensive, kept for a minute */
   databases: () => number;
   lastBackupAt: () => number | null;
+  onlineIndex?: () => NonNullable<AdminOverview['onlineIndex']> | null;
 }
 
 /** How long the counts that read every note are kept */
@@ -139,6 +140,7 @@ export function overviewBuilder(src: OverviewSources): () => AdminOverview {
         outgoing: Object.values(running).reduce((a, b) => a + b, 0),
       },
       services: ADMIN_SERVICES.map((service) => ({ service, running: running[service], last10m: src.services.totals(service, 10 * 60_000, now) })),
+      onlineIndex: src.onlineIndex ? src.onlineIndex() : null,
     };
   };
 }

@@ -1,7 +1,7 @@
 import { useId, useMemo, useRef, useState } from 'react';
-import { isHiddenPath, isTicketContent, splitPath } from '@kladde/shared';
+import { isHiddenPath, splitPath } from '@kladde/shared';
 import { vault } from '../data/vault';
-import type { LocalNote } from '../data/db';
+import type { CatalogNote, LocalNote } from '../data/db';
 import { folderDisplayName, t, useLang } from '../lib/i18n';
 import { AddLink, FileText } from '../lib/icons';
 import { searchNotes, searchTerms } from './SearchDialog';
@@ -9,7 +9,7 @@ import { searchNotes, searchTerms } from './SearchDialog';
 const MAX = 8;
 
 /** The [[link]] target of a note: its title, or its path when another note has the same title */
-function linkTargetOf(n: LocalNote): string {
+function linkTargetOf(n: CatalogNote): string {
   const links = vault.links();
   const title = links.notes.get(n.id)?.title ?? splitPath(n.path).name;
   return links.resolve(title) === n.id ? title : n.path.replace(/\.md$/, '');
@@ -30,7 +30,11 @@ export function NoteSearchField({ onPick, exclude, label, placeholder, className
   const terms = searchTerms(q);
   const hits = useMemo(() => {
     if (!terms.length) return [];
-    const pool = vault.list().filter((n) => !isHiddenPath(n.path) && !n.path.startsWith('.') && !exclude?.has(n.id) && !isTicketContent(n.content));
+    const pool = vault
+      .list()
+      .filter((n) => !isHiddenPath(n.path) && !n.path.startsWith('.') && !exclude?.has(n.id) && n.meta.type?.toLowerCase() !== 'ticket')
+      .map((n) => vault.full(n.id))
+      .filter((n): n is LocalNote => !!n);
     return searchNotes(pool, terms, (n) => vault.links().notes.get(n.id)?.title ?? splitPath(n.path).name).slice(0, MAX);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [q, exclude]);

@@ -52,6 +52,19 @@ export function routeGroup(path: string): string {
   return 'static';
 }
 
+export function onlineRouteGroup(method: string, path: string, light: boolean): string | null {
+  if (path === '/api/sync' && method === 'GET' && light) return 'sync_light';
+  if (path === '/api/sync/notes' && method === 'POST') return 'sync_notes';
+  if (path === '/api/sync/relink' && method === 'POST') return 'sync_relink';
+  if (path === '/api/online/search') return 'online_search';
+  if (path === '/api/online/semantic') return 'online_semantic';
+  if (path.startsWith('/api/online/backlinks/')) return 'online_backlinks';
+  if (path === '/api/online/tasks') return 'online_tasks';
+  if (path === '/api/online/graph') return 'online_graph';
+  if (path === '/api/online/query') return 'online_query';
+  return null;
+}
+
 const statusClass = (status: number) => `${Math.floor(status / 100)}xx`;
 
 class Histogram {
@@ -65,12 +78,19 @@ class Histogram {
     h.sum += seconds;
     h.count++;
   }
+  summary(label: string): { count: number; avgMs: number | null } {
+    const h = this.counts.get(label);
+    if (!h || h.count === 0) return { count: 0, avgMs: null };
+    return { count: h.count, avgMs: Math.round((h.sum / h.count) * 1000) };
+  }
 }
 
 /** Counters filled by the app while it runs; one per process */
 export class Metrics {
   readonly requests = new Map<string, number>();
   readonly durations = new Histogram();
+  readonly onlineSpaceBuild = new Histogram();
+  readonly onlineRequests = new Histogram();
   syncPushes = 0;
   syncPulls = 0;
   syncChanges = 0;
@@ -102,7 +122,10 @@ export class Metrics {
         }
         // Server-sent events stay open for hours: their duration says nothing
         if (group === 'api_events') return void this.countRequest(req.method, group, res.statusCode, 0);
-        this.countRequest(req.method, group, res.statusCode, Number(process.hrtime.bigint() - start) / 1e9);
+        const seconds = Number(process.hrtime.bigint() - start) / 1e9;
+        this.countRequest(req.method, group, res.statusCode, seconds);
+        const onlineRoute = onlineRouteGroup(req.method, path, req.query?.light === '1');
+        if (onlineRoute) this.onlineRequests.observe(onlineRoute, seconds);
       });
       next();
     };
@@ -120,6 +143,7 @@ export interface MetricsSources {
   ocr: boolean;
   transcription: boolean;
   lastBackupAt: () => number | null;
+  online?: () => { spacesLoaded: number; spaceBytes: number };
 }
 
 function fileSize(file: string): number {
@@ -131,6 +155,24 @@ function fileSize(file: string): number {
 }
 
 const esc = (v: string) => v.replace(/\\/g, '\\\\').replace(/\n/g, '\\n').replace(/"/g, '\\"');
+
+function renderHistogram(
+  out: string[],
+  name: string,
+  help: string,
+  entries: Iterable<[string, { buckets: number[]; sum: number; count: number }]>,
+  labelKey?: string
+): void {
+  out.push(`# HELP ${name} ${help}`, `# TYPE ${name} histogram`);
+  for (const [label, h] of entries) {
+    const prefix = labelKey ? `${labelKey}="${esc(label)}",` : '';
+    const exact = labelKey ? `{${labelKey}="${esc(label)}"}` : '';
+    DURATION_BUCKETS.forEach((b, i) => out.push(`${name}_bucket{${prefix}le="${b}"} ${h.buckets[i]}`));
+    out.push(`${name}_bucket{${prefix}le="+Inf"} ${h.count}`);
+    out.push(`${name}_sum${exact} ${h.sum}`);
+    out.push(`${name}_count${exact} ${h.count}`);
+  }
+}
 
 /** The metrics in the Prometheus text format (version 0.0.4) */
 export function renderMetrics(src: MetricsSources, now = Date.now()): string {
@@ -160,13 +202,7 @@ export function renderMetrics(src: MetricsSources, now = Date.now()): string {
       return [{ method, route, status }, n];
     })
   );
-  out.push('# HELP kladde_http_request_duration_seconds Duration of HTTP requests by route group.', '# TYPE kladde_http_request_duration_seconds histogram');
-  for (const [route, h] of m.durations.counts) {
-    DURATION_BUCKETS.forEach((b, i) => out.push(`kladde_http_request_duration_seconds_bucket{route="${esc(route)}",le="${b}"} ${h.buckets[i]}`));
-    out.push(`kladde_http_request_duration_seconds_bucket{route="${esc(route)}",le="+Inf"} ${h.count}`);
-    out.push(`kladde_http_request_duration_seconds_sum{route="${esc(route)}"} ${h.sum}`);
-    out.push(`kladde_http_request_duration_seconds_count{route="${esc(route)}"} ${h.count}`);
-  }
+  renderHistogram(out, 'kladde_http_request_duration_seconds', 'Duration of HTTP requests by route group.', m.durations.counts, 'route');
 
   metric('kladde_sync_pushes_total', 'counter', 'Sync pushes (uploads of changed notes) from the apps.', [[{}, m.syncPushes]]);
   metric('kladde_sync_pulls_total', 'counter', 'Sync pulls (downloads of changes) from the apps.', [[{}, m.syncPulls]]);
@@ -197,6 +233,13 @@ export function renderMetrics(src: MetricsSources, now = Date.now()): string {
   }
   const lastBackup = src.lastBackupAt();
   if (lastBackup !== null) metric('kladde_last_backup_timestamp_seconds', 'gauge', 'Time of the newest backup (Unix seconds).', [[{}, Math.floor(lastBackup / 1000)]]);
+  if (src.online) {
+    const o = src.online();
+    metric('kladde_online_spaces_loaded', 'gauge', 'Loaded space indexes in online mode.', [[{}, o.spacesLoaded]]);
+    metric('kladde_online_space_bytes', 'gauge', 'Estimated memory used by loaded online space indexes in bytes.', [[{}, o.spaceBytes]]);
+    renderHistogram(out, 'kladde_online_space_build_seconds', 'Duration of online space index builds and refreshes in seconds.', m.onlineSpaceBuild.counts);
+    renderHistogram(out, 'kladde_online_request_seconds', 'Duration of online-mode HTTP requests by route.', m.onlineRequests.counts, 'route');
+  }
   return `${out.join('\n')}\n`;
 }
 

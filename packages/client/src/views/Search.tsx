@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Search as SearchIcon } from '../lib/icons';
-import { isHiddenPath, projectTitleOf } from '@kladde/shared';
+import { isHiddenPath, projectTitleOfMeta } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { tl, useLang } from '../lib/i18n';
 import { navigate } from '../lib/router';
@@ -20,7 +20,8 @@ export function SearchView() {
         .list()
         .filter((n) => {
           if (isHiddenPath(n.path)) return false;
-          const hay = `${projectTitleOf(n.path, n.content, rc)}\n${n.path}\n${n.content}`.toLowerCase();
+          const content = vault.full(n.id)?.content ?? '';
+          const hay = `${projectTitleOfMeta(n.path, n.meta, rc)}\n${n.path}\n${content}`.toLowerCase();
           return terms.every((t) => hay.includes(t));
         })
         .sort((a, b) => b.updatedAt - a.updatedAt)

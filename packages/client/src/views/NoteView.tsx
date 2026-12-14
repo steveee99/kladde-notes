@@ -89,6 +89,7 @@ import {
   propertiesAt,
   remoteNoteOf,
   projectTitleOf,
+  projectTitleOfMeta,
   setExcalidrawScene,
   safeExportFilename,
   splitPath,
@@ -104,7 +105,7 @@ import {
 } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { useOnlineBacklinks } from '../data/online';
-import type { LocalNote } from '../data/db';
+import type { CatalogNote, LocalNote } from '../data/db';
 import { copyText } from '../lib/clipboard';
 import { navigate } from '../lib/router';
 import { useReadOnly } from '../lib/readOnly';
@@ -164,14 +165,15 @@ const IS_APPLE = /Mac|iPhone|iPad/.test(navigator.platform);
 function linkNamesOf(noteId: string): string[] {
   const note = vault.get(noteId);
   if (!note) return [];
-  const meta = extractMeta(note.path, note.content);
   const name = splitPath(note.path).name.replace(/\.md$/i, '');
-  return [meta.title, name, meta.frontmatter.id ?? ''].filter(Boolean);
+  return [note.meta.title, name, note.meta.id ?? ''].filter(Boolean);
 }
 
 /** What a backlink list shows below a note's title: the sentence with the link, else the start of the note */
-function backlinkPreview(b: LocalNote, names: string[], length: number): string {
-  return resolveVariables(linkContext(b.content, names, length) ?? excerpt(b.content, length), variablesOfNote(b));
+function backlinkPreview(b: CatalogNote, names: string[], length: number): string {
+  const full = vault.full(b.id);
+  const raw = full ? (linkContext(full.content, names, length) ?? excerpt(full.content, length)) : (b.meta.excerpt ?? '');
+  return resolveVariables(raw, variablesOfNote(b));
 }
 
 function Toolbar({ view, lang }: { view: EditorView | null; lang: Lang }) {
@@ -953,8 +955,8 @@ function RelatedNotes({ noteId, item }: { noteId: string; item: string }) {
           {related.map((r) => (
             <li key={r.id}>
               <button className={item} onClick={() => navigate(`/n/${r.id}`)}>
-                <div className="truncate text-body-l text-on-surface">{projectTitleOf(r.path, r.content, rc)}</div>
-                {excerpt(r.content, 85) && <div className="mt-0.5 line-clamp-2 text-body-m text-on-surface-variant">{resolveVariables(excerpt(r.content, 85), variablesOfNote(r))}</div>}
+                <div className="truncate text-body-l text-on-surface">{projectTitleOfMeta(r.path, r.meta, rc)}</div>
+                {r.meta.excerpt && <div className="mt-0.5 line-clamp-2 text-body-m text-on-surface-variant">{resolveVariables(r.meta.excerpt.slice(0, 85), variablesOfNote(r))}</div>}
               </button>
             </li>
           ))}
@@ -993,8 +995,8 @@ function NoteInspectorPane({
   tasks: Task[];
   view: EditorView | null;
   canEdit: boolean;
-  backlinks: LocalNote[];
-  mentions: LocalNote[];
+  backlinks: CatalogNote[];
+  mentions: CatalogNote[];
   local: { nodes: GraphNode[]; edges: GraphEdge[] };
   tab: NoteSplitTab;
   setTab: (tab: NoteSplitTab) => void;
@@ -1085,7 +1087,7 @@ function NoteInspectorPane({
                     return (
                       <li key={b.id}>
                         <button className={item} onClick={() => navigate(`/n/${b.id}`)}>
-                          <div className="truncate text-body-m text-acc">{projectTitleOf(b.path, b.content, rc)}</div>
+                          <div className="truncate text-body-m text-acc">{projectTitleOfMeta(b.path, b.meta, rc)}</div>
                           {preview && <div className="mt-0.5 line-clamp-2 text-body-s text-muted">{preview}</div>}
                         </button>
                       </li>
@@ -1106,7 +1108,7 @@ function NoteInspectorPane({
                   {mentions.map((m) => (
                     <li key={m.id} className="flex min-h-14 items-center gap-2 rounded-lg bg-surface-container py-1 pl-4 pr-2">
                       <button className="min-w-0 flex-1 truncate py-2 text-left text-body-l text-on-surface hover:underline" onClick={() => navigate(`/n/${m.id}`)}>
-                        {projectTitleOf(m.path, m.content, rc)}
+                        {projectTitleOfMeta(m.path, m.meta, rc)}
                       </button>
                       <button className="edit-only chip shrink-0" onClick={() => void vault.linkMention(m.id, noteId)}>
                         <Link2 size={18} /> {t('note.linkMentionTitle')}
@@ -1216,7 +1218,8 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
   const panel = usePanePanel(pane);
   const search = pane === 'main' ? location.search : '';
   const lang = useLang();
-  const note = vault.get(id);
+  const entry = vault.get(id);
+  const note = vault.full(id);
   const rc = vault.roleConfig();
   const [view, setView] = useState<EditorView | null>(null);
   const locked = useReadOnly();
@@ -1240,9 +1243,9 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
     };
   }, [id]);
   // Asked once the text is here: the text matters first, the server may still be building its index
-  const onlineLinks = useOnlineBacklinks(id, vault.online && !!note && !note.partial && note.version > 0);
+  const onlineLinks = useOnlineBacklinks(id, vault.online && !!note && note.version > 0);
   // Online mode: the device has only the catalog entry; the text loads when the note opens
-  const partial = !!note?.partial;
+  const partial = !!entry?.partial;
   const [fetchFailed, setFetchFailed] = useState(false);
   const [fetchTry, setFetchTry] = useState(0);
   useEffect(() => {
@@ -1376,11 +1379,11 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
   // AI memory (#94): when the user leaves a memory note they edited, `generated` names them and index/log follow
   const memoryEdit = useRef<{ before: string; edited: boolean }>({ before: '', edited: false });
   useEffect(() => {
-    memoryEdit.current = { before: vault.get(id)?.content ?? '', edited: false };
+    memoryEdit.current = { before: vault.full(id)?.content ?? '', edited: false };
     return () => {
       if (memoryEdit.current.edited) void vault.finishMemoryEdit(id, memoryEdit.current.before);
     };
-  }, [id]);
+  }, [id, hasNote]);
 
   useLayoutEffect(() => {
     const el = titleRef.current;
@@ -1819,7 +1822,7 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
                 readOnly={readOnly}
                 lang={lang}
                 onSave={(json) => {
-                  const current = vault.get(id);
+                  const current = vault.full(id);
                   if (current) void vault.update(id, { content: setExcalidrawScene(current.content, json) });
                 }}
                 onEditText={() => setDrawingAsText(true)}
@@ -1858,11 +1861,11 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
               dim={focus && features.focus.dim}
               releases={note.versioning ? (note.releases ?? []) : null}
               variables={variables}
-              onChange={(content) => {
-                // Echoes of synced or programmatic changes equal the stored text; only real typing counts
-                if (content !== vault.get(id)?.content) memoryEdit.current.edited = true;
-                void vault.update(id, { content });
-              }}
+                onChange={(content) => {
+                  // Echoes of synced or programmatic changes equal the stored text; only real typing counts
+                  if (content !== vault.full(id)?.content) memoryEdit.current.edited = true;
+                  void vault.update(id, { content });
+                }}
               onView={setView}
               onActivity={features.writingStats.enabled ? onEditorActivity : undefined}
               slideBreaks={features.presentation.enabled ? t('present.slideBreak') : ''}
@@ -1889,12 +1892,17 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
                     <Psychology size={16} /> {t('memory.backlinksTitle', { n: memoryBacklinks.length })}
                   </h2>
                   <div className="grid gap-2 sm:grid-cols-2">
-                    {memoryBacklinks.map((b) => (
-                      <button key={b.id} className="w-full min-w-0 rounded-xl border border-dashed border-outline-variant p-3 text-left text-sm transition hover:border-primary/40" onClick={() => navigate(`/n/${b.id}`)}>
-                        <div className="truncate font-medium">{memoryMeta(b.content, b.path).title}</div>
-                        <div className="line-clamp-1 break-words text-on-surface-variant">{memoryMeta(b.content, b.path).description || resolveVariables(excerpt(b.content, 90), variablesOfNote(b))}</div>
-                      </button>
-                    ))}
+                    {memoryBacklinks.map((b) => {
+                      const full = vault.full(b.id);
+                      const mMeta = full ? memoryMeta(full.content, b.path) : null;
+                      const desc = mMeta?.description || (full ? resolveVariables(excerpt(full.content, 90), variablesOfNote(b)) : (b.meta.excerpt ?? ''));
+                      return (
+                        <button key={b.id} className="w-full min-w-0 rounded-xl border border-dashed border-outline-variant p-3 text-left text-sm transition hover:border-primary/40" onClick={() => navigate(`/n/${b.id}`)}>
+                          <div className="truncate font-medium">{mMeta?.title ?? b.meta.title}</div>
+                          <div className="line-clamp-1 break-words text-on-surface-variant">{desc}</div>
+                        </button>
+                      );
+                    })}
                   </div>
                 </section>
               )}
@@ -1904,7 +1912,7 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
                   <div className="grid gap-2 sm:grid-cols-2">
                     {backlinks.map((b) => (
                       <button key={b.id} className="w-full min-w-0 rounded-xl border border-outline-variant p-3 text-left text-sm transition hover:border-primary/40" onClick={() => navigate(`/n/${b.id}`)}>
-                        <div className="truncate font-medium">{projectTitleOf(b.path, b.content, rc)}</div>
+                        <div className="truncate font-medium">{projectTitleOfMeta(b.path, b.meta, rc)}</div>
                         <div className="line-clamp-1 break-words text-on-surface-variant">{backlinkPreview(b, linkNamesOf(id), 90)}</div>
                       </button>
                     ))}
@@ -1918,7 +1926,7 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
                     {mentions.map((m) => (
                       <li key={m.id} className="flex items-center gap-2 rounded-xl border border-dashed border-outline-variant px-3 py-2 text-sm">
                         <button className="min-w-0 flex-1 truncate text-left hover:text-primary" onClick={() => navigate(`/n/${m.id}`)}>
-                          {projectTitleOf(m.path, m.content, rc)}
+                          {projectTitleOfMeta(m.path, m.meta, rc)}
                         </button>
                         <button className="edit-only chip shrink-0" onClick={() => void vault.linkMention(m.id, id)}>
                           <Link2 size={12} /> {t('note.linkMentionTitle')}

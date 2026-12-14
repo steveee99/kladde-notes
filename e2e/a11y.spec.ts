@@ -22,7 +22,7 @@ async function settle(page: Page) {
   await page.waitForTimeout(400);
 }
 
-const isDesktop = (name: string) => name === 'desktop';
+const isDesktop = (name: string) => name === 'desktop' || name === 'online';
 
 for (const scheme of SCHEMES) {
   test(`views and overlays have no axe violations in the ${scheme} scheme`, async ({ page }, testInfo) => {

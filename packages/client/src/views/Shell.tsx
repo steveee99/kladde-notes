@@ -58,7 +58,7 @@ import {
   Me,
   pdfNoteOf,
   remoteNoteOf,
-  projectTitleOf,
+  projectTitleOfMeta,
   roleOfFolder,
   splitPath,
   toDateString,
@@ -74,7 +74,7 @@ import { setTreePrefs, useTreePrefs, type TreePrefs } from '../lib/treePrefs';
 import { KindIcon } from './TicketKind';
 import { openThisPeriod } from './PeriodicNoteBar';
 import { NewMark } from './ActivityView';
-import type { LocalNote } from '../data/db';
+import type { CatalogNote } from '../data/db';
 import { currentPath, navigate, usePath } from '../lib/router';
 import { dragSource, useDropTarget } from '../lib/dnd';
 import { isReadOnly, setReadOnly, useReadOnly } from '../lib/readOnly';
@@ -433,7 +433,7 @@ function SidebarNoteRow({
   depth,
   onNavigate,
 }: {
-  note: LocalNote;
+  note: CatalogNote;
   /** Shown instead of the file name (favorites show the title) */
   label?: string;
   active: boolean;
@@ -445,7 +445,7 @@ function SidebarNoteRow({
   // Tickets and milestones show their type and status instead of the note icon
   const ticket = ticketOfNote(note.id);
   const milestone = ticket ? undefined : milestoneOfNote(note.id);
-  const Icon = remoteNoteOf(note.content) ? RemoteDoc : pdfNoteOf(note.content) ? FileType2 : isExcalidrawNote(note.content) ? Draw : FileText;
+  const Icon = note.meta.type === 'remote' ? RemoteDoc : note.meta.type === 'pdf' ? FileType2 : note.meta.type === 'excalidraw' ? Draw : FileText;
   const icon = vault.noteIcon(note);
   const openNote = () => {
     navigate(`/n/${note.id}`);
@@ -607,7 +607,7 @@ function FolderItem({
   activeNoteId: string | null;
   highlightedNoteId: string | null;
   revealRequest: RevealRequest | null;
-  notesByFolder: Map<string, LocalNote[]>;
+  notesByFolder: Map<string, CatalogNote[]>;
   depth: number;
   onNavigate?: () => void;
 }) {
@@ -829,7 +829,7 @@ function GroupTreeItem({ groupId, current, activeNoteId, onNavigate }: { groupId
   const expandable = notes.length > 0 || folders.length > 0;
   const activeNote = activeNoteId ? all.find((n) => n.id === activeNoteId) : undefined;
   const lang = useLang();
-  const byFolder = new Map<string, LocalNote[]>();
+  const byFolder = new Map<string, CatalogNote[]>();
   for (const n of notes) {
     if (isHiddenPath(n.path)) continue;
     const f = splitPath(n.path).folder;
@@ -910,9 +910,9 @@ function GroupFolderNode({
   groupId: string;
   node: TreeNode;
   depth: number;
-  byFolder: Map<string, LocalNote[]>;
+  byFolder: Map<string, CatalogNote[]>;
   current: string;
-  activeNote?: LocalNote;
+  activeNote?: CatalogNote;
   activeNoteId: string | null;
   favorites: boolean;
   onNavigate?: () => void;
@@ -1082,7 +1082,7 @@ let grouped: { stamp: number; lang: string; ids: Map<string, string[]> } | null 
 
 /** Own notes by folder (database notes left out), each list sorted by name */
 /** Tickets and milestones are in the tree only when switched on (finished ones only with "show finished") */
-function inTree(n: LocalNote, prefs: TreePrefs): boolean {
+function inTree(n: CatalogNote, prefs: TreePrefs): boolean {
   const tk = ticketOfNote(n.id);
   if (tk) return prefs.tickets && (prefs.done || tk.category !== 'done');
   const m = milestoneOfNote(n.id);
@@ -1090,9 +1090,9 @@ function inTree(n: LocalNote, prefs: TreePrefs): boolean {
   return true;
 }
 
-function filterTree(map: Map<string, LocalNote[]>, prefs: TreePrefs): Map<string, LocalNote[]> {
+function filterTree(map: Map<string, CatalogNote[]>, prefs: TreePrefs): Map<string, CatalogNote[]> {
   if (!ticketsAnywhere()) return map;
-  const out = new Map<string, LocalNote[]>();
+  const out = new Map<string, CatalogNote[]>();
   for (const [folder, list] of map) out.set(folder, list.filter((n) => inTree(n, prefs)));
   return out;
 }
@@ -1123,12 +1123,12 @@ function TreeOptionsMenu({ big = false }: { big?: boolean }) {
   );
 }
 
-function groupByFolder(notes: LocalNote[], lang: Lang): Map<string, LocalNote[]> {
+function groupByFolder(notes: CatalogNote[], lang: Lang): Map<string, CatalogNote[]> {
   const stamp = vault.getPathStamp();
   if (grouped && grouped.stamp === stamp && grouped.lang === lang) {
-    const out = new Map<string, LocalNote[]>();
+    const out = new Map<string, CatalogNote[]>();
     for (const [folder, ids] of grouped.ids) {
-      const list: LocalNote[] = [];
+      const list: CatalogNote[] = [];
       for (const id of ids) {
         const n = vault.get(id);
         if (n) list.push(n);
@@ -1142,9 +1142,9 @@ function groupByFolder(notes: LocalNote[], lang: Lang): Map<string, LocalNote[]>
   return map;
 }
 
-function sortedByFolder(notes: LocalNote[], lang: Lang): Map<string, LocalNote[]> {
-  const map = new Map<string, LocalNote[]>();
-  const names = new Map<LocalNote, string>();
+function sortedByFolder(notes: CatalogNote[], lang: Lang): Map<string, CatalogNote[]> {
+  const map = new Map<string, CatalogNote[]>();
+  const names = new Map<CatalogNote, string>();
   for (const n of notes) {
     if (n.access !== 'owner' || isHiddenPath(n.path)) continue;
     const { folder, name } = splitPath(n.path);
@@ -1269,7 +1269,7 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
     ? vault
         .favoriteIds()
         .map((id) => vault.get(id))
-        .filter((n): n is LocalNote => !!n && !isHiddenPath(n.path) && inTree(n, treePrefs))
+        .filter((n): n is CatalogNote => !!n && !isHiddenPath(n.path) && inTree(n, treePrefs))
     : [];
   // Group folders (#58) as favorites: "Group/Folder"
   const favoriteGroupFolders = features.favorites.enabled ? vault.favoriteGroupFolders() : [];
@@ -1453,7 +1453,7 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
                     );
                   })}
                   {favoriteNotes.map((n) => (
-                    <SidebarNoteRow key={n.id} note={n} label={projectTitleOf(n.path, n.content, roleConfig)} active={activeNoteId === n.id} depth={0} onNavigate={onNavigate} />
+                    <SidebarNoteRow key={n.id} note={n} label={projectTitleOfMeta(n.path, n.meta, roleConfig)} active={activeNoteId === n.id} depth={0} onNavigate={onNavigate} />
                   ))}
                 </ul>
               )}
@@ -1697,7 +1697,7 @@ function openNoteId(): string | null {
 export async function toggleFavorite(id: string, showToast?: (text: string, tone?: 'ok' | 'warn' | 'danger') => void) {
   const note = vault.get(id);
   if (!note) return;
-  const title = projectTitleOf(note.path, note.content, vault.roleConfig());
+  const title = projectTitleOfMeta(note.path, note.meta, vault.roleConfig());
   try {
     const fav = await vault.toggleFavorite(id);
     showToast?.(t(fav ? 'favorites.addedToast' : 'favorites.removedToast', { title }), 'ok');

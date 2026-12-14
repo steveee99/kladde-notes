@@ -327,6 +327,8 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     connections: live.connections,
   });
 
+  const spaces = online ? new SpaceIndexes(notes, { onBuild: (s) => metrics.onlineSpaceBuild.observe('', s) }) : undefined;
+
   const metricsSources: MetricsSources = {
     metrics,
     db: opts.db,
@@ -337,6 +339,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     ocr: !!attachmentIndexer.ocr,
     transcription: !!transcriber,
     lastBackupAt: () => (backups ? (backups.list()[0]?.createdAt ?? null) : null),
+    online: spaces ? () => spaces.stats() : undefined,
   };
 
   // The admin dashboard: counts, the machine, who is online and the recent jobs
@@ -360,6 +363,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     services: serviceStats,
     databases: () => notes.countDatabases(),
     lastBackupAt: metricsSources.lastBackupAt,
+    onlineIndex: spaces ? () => ({ ...spaces.stats(), builds: metrics.onlineSpaceBuild.summary('') }) : undefined,
   });
 
   const app = express();
@@ -585,7 +589,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   }
   // Build-time plugins: `/api/plugins` and their routes under `/api/p/<id>`
   plugins.mount(app);
-  app.use('/api', apiRouter(users, notes, files, live, { standaloneUser, avatars, storage, meFor, trashDays: trashRetentionDays(env), transcriber, attachmentSearch, groups: opts.standalone ? undefined : groupStore, spaces: online ? new SpaceIndexes(notes) : undefined, activity, notifications, jobs, comments: opts.standalone ? undefined : new CommentStore(opts.db, cipher, users), sites: opts.standalone ? undefined : new SiteStore(opts.db, cipher, notes) }));
+  app.use('/api', apiRouter(users, notes, files, live, { standaloneUser, avatars, storage, meFor, trashDays: trashRetentionDays(env), transcriber, attachmentSearch, groups: opts.standalone ? undefined : groupStore, spaces, activity, notifications, jobs, comments: opts.standalone ? undefined : new CommentStore(opts.db, cipher, users), sites: opts.standalone ? undefined : new SiteStore(opts.db, cipher, notes) }));
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Nicht gefunden' }));
 
   // APP_TITLE: the served index.html and manifest carry the app's name (the client reads it from the page)

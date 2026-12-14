@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isHiddenPath, projectTitleOf } from '@kladde/shared';
+import { isHiddenPath, projectTitleOfMeta } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { FirstPage, Keep, KeepOff, Plus, TabClose, TabCloseRight, X } from '../lib/icons';
 import { t, useLang } from '../lib/i18n';
@@ -118,7 +118,7 @@ export function NoteTabs() {
     <nav aria-label={t('tabs.label')} className="no-print hidden h-[38px] shrink-0 items-stretch border-b border-line bg-panel nav:flex">
       <div ref={rowRef} className="flex min-w-0 flex-1 items-stretch overflow-x-auto scrollbar-thin">
         {tabs.map((n, i) => {
-          const title = projectTitleOf(n.path, n.content, roleConfig) || t('common.unnamed');
+          const title = projectTitleOfMeta(n.path, n.meta, roleConfig) || t('common.unnamed');
           const active = n.id === activeId;
           const isPinned = pinned.includes(n.id);
           return (

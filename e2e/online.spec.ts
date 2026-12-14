@@ -1,4 +1,4 @@
-import { test, expect, editor, expectDatabasesHidden, groupWithDatabases, expectOnServer, expectSynced, noteTitle, serverNotes, uid } from './helpers';
+import { test, expect, clearOnlineTextCache, editor, expectDatabasesHidden, groupWithDatabases, expectOnServer, expectSynced, noteTitle, serverNotes, uid } from './helpers';
 import { E2E_PASSWORD } from './accounts.mjs';
 
 // Online mode (KLADDE_MODE=online, its own test server): the device keeps a catalog of the notes and loads a note's
@@ -219,4 +219,41 @@ test('loads variable definitions so notes show their values', async ({ browser, 
   await push(`onlv${tag}1`, path, def('Beta'), 1);
   await expect(editor(page)).toContainText('Für Beta.', { timeout: 15_000 });
   await context.close();
+});
+
+test('resolves [[alias]], [[id]], and [[zettel]] links from catalog metadata after clearing local text cache', async ({ page }) => {
+  const tag = uid();
+  const now = Date.now();
+  const id = (n: number) => `onl5${tag.replace(/[^A-Za-z0-9]/g, '')}${n}`.slice(0, 40);
+  const targetId = id(1);
+  const zettelId = id(2);
+  const sourceId = id(3);
+
+  const notes = [
+    {
+      id: targetId,
+      path: `Notes/Target ${tag}.md`,
+      content: `---\ntitle: Display ${tag}\naliases:\n  - Alias-${tag}\nid: KLD-${tag}\n---\nTarget body ${tag}`,
+    },
+    {
+      id: zettelId,
+      path: `Zettelkasten/202612141111 Zettel ${tag}.md`,
+      content: `Zettel body ${tag}`,
+    },
+    {
+      id: sourceId,
+      path: `Notes/Source ${tag}.md`,
+      content: `Links: [[Alias-${tag}]] · [[KLD-${tag}]] · [[202612141111]]`,
+    },
+  ];
+  const res = await page.request.post('/api/sync', { data: { changes: notes.map((n) => ({ ...n, baseVersion: 0, deleted: false, createdAt: now, updatedAt: now })) } });
+  expect(res.ok()).toBe(true);
+
+  await clearOnlineTextCache(page);
+  await page.goto(`/n/${sourceId}`);
+  await expect(editor(page)).toContainText(`Links:`);
+
+  await page.locator('.cm-content').getByText(`Alias-${tag}`, { exact: false }).click();
+  await expect(page).toHaveURL(new RegExp(`/n/${targetId}$`));
+  await expect(editor(page)).toContainText(`Target body ${tag}`);
 });

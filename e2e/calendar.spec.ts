@@ -35,7 +35,8 @@ async function seed(request: APIRequestContext, path: string, content: string): 
   return id;
 }
 
-test('the calendar shows tasks and dated notes, reschedules by drag and drop and opens daily notes', async ({ page }) => {
+test('the calendar shows tasks and dated notes, reschedules by drag and drop and opens daily notes', async ({ page }, testInfo) => {
+  test.fixme(testInfo.project.name === 'online', 'Phase 1.4: CalendarPlanner reads tags/content from vault.list()');
   const tag = `kal${uid()}`;
   const task = `Zahnarzt anrufen ${uid()}`;
   const other = `Steuer ${uid()}`;

@@ -5,7 +5,7 @@ import { PageBody, PageHeader } from './PageHeader';
 import { INBOX_FOLDER, ISSUES_FOLDER, archiveTarget, excerpt, extractMeta, findDatabaseNote, databaseFileName, inferPropertyKeys, isHiddenPath, newDatabaseContent, projectTitleOf, resolveVariables, restoreTarget, splitPath } from '@kladde/shared';
 import type { SharedFolder } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
-import type { LocalNote } from '../data/db';
+import type { CatalogNote, LocalNote } from '../data/db';
 import { navigate } from '../lib/router';
 import { newUuid } from '../lib/uuid';
 import { openDialog } from '../lib/dialogs';
@@ -124,10 +124,11 @@ function SelectMark({ selected }: { selected: boolean }) {
   return selected ? <CheckSquare size={18} className="shrink-0 text-acc-hi" aria-hidden /> : <CheckBoxBlank size={18} className="shrink-0 text-muted" aria-hidden />;
 }
 
-function NoteRow({ note }: { note: LocalNote }) {
+function NoteRow({ note }: { note: CatalogNote }) {
   const lang = useLang();
-  const meta = extractMeta(note.path, note.content);
-  const title = projectTitleOf(note.path, note.content, vault.roleConfig());
+  const content = vault.full(note.id)?.content ?? '';
+  const meta = extractMeta(note.path, content);
+  const title = projectTitleOf(note.path, content, vault.roleConfig());
   const { sel, selected, onClick } = useOpenOrSelect(note.id);
   return (
     <li
@@ -155,7 +156,7 @@ function NoteRow({ note }: { note: LocalNote }) {
   );
 }
 
-function NoteTable({ notes }: { notes: LocalNote[] }) {
+function NoteTable({ notes }: { notes: CatalogNote[] }) {
   const lang = useLang();
   const sel = useContext(SelectionContext);
   const rc = vault.roleConfig();
@@ -173,8 +174,9 @@ function NoteTable({ notes }: { notes: LocalNote[] }) {
         </thead>
         <tbody>
           {notes.map((n) => {
-            const meta = extractMeta(n.path, n.content);
-            const title = projectTitleOf(n.path, n.content, rc);
+            const content = vault.full(n.id)?.content ?? '';
+            const meta = extractMeta(n.path, content);
+            const title = projectTitleOf(n.path, content, rc);
             return (
               <tr
                 key={n.id}
@@ -219,7 +221,7 @@ function NoteTable({ notes }: { notes: LocalNote[] }) {
 }
 
 /** Notes as cards, rows or a table, depending on the chosen view */
-export function NoteCollection({ notes, cols = 'sm:grid-cols-2 lg:grid-cols-3' }: { notes: LocalNote[]; cols?: string }) {
+export function NoteCollection({ notes, cols = 'sm:grid-cols-2 lg:grid-cols-3' }: { notes: CatalogNote[]; cols?: string }) {
   const [mode] = useNoteViewMode();
   if (mode === 'table') return <NoteTable notes={notes} />;
   if (mode === 'list') {
@@ -240,10 +242,11 @@ export function NoteCollection({ notes, cols = 'sm:grid-cols-2 lg:grid-cols-3' }
   );
 }
 
-export function NoteCard({ note }: { note: LocalNote }) {
+export function NoteCard({ note }: { note: CatalogNote }) {
   const lang = useLang();
-  const meta = extractMeta(note.path, note.content);
-  const title = projectTitleOf(note.path, note.content, vault.roleConfig());
+  const content = vault.full(note.id)?.content ?? '';
+  const meta = extractMeta(note.path, content);
+  const title = projectTitleOf(note.path, content, vault.roleConfig());
   const { sel, selected, onClick } = useOpenOrSelect(note.id);
   return (
     <div
@@ -267,7 +270,7 @@ export function NoteCard({ note }: { note: LocalNote }) {
         )}
         {note.dirty && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" title={t('list.unsynced')} />}
       </div>
-      <p className="mt-1 line-clamp-2 break-words text-sm text-on-surface-variant">{resolveVariables(excerpt(note.content), variablesOfNote(note)) || t('common.empty')}</p>
+      <p className="mt-1 line-clamp-2 break-words text-sm text-on-surface-variant">{resolveVariables(excerpt(content), variablesOfNote(note)) || t('common.empty')}</p>
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-on-surface-variant">
         <span>{fmtDate(note.updatedAt, lang)}</span>
         {meta.tags.slice(0, 4).map((tag) => (
@@ -469,7 +472,7 @@ function ParentRow({ folder }: { folder: string }) {
 }
 
 /** One folder another user shares with me: its notes, and a new note in it when that is allowed */
-function SharedFolderSection({ shared, notes }: { shared: SharedFolder; notes: LocalNote[] }) {
+function SharedFolderSection({ shared, notes }: { shared: SharedFolder; notes: CatalogNote[] }) {
   const folderLabel = shared.folder.split('/').pop() ?? shared.folder;
   return (
     <section className="anim-fade-up">
@@ -511,9 +514,9 @@ function SharedFolderSection({ shared, notes }: { shared: SharedFolder; notes: L
 }
 
 /** "Shared with me": grouped by the folders shared with me, then single shared notes */
-function SharedList({ notes }: { notes: LocalNote[] }) {
-  const byFolder = new Map<SharedFolder, LocalNote[]>(vault.sharedFolders.map((f) => [f, []]));
-  const single: LocalNote[] = [];
+function SharedList({ notes }: { notes: CatalogNote[] }) {
+  const byFolder = new Map<SharedFolder, CatalogNote[]>(vault.sharedFolders.map((f) => [f, []]));
+  const single: CatalogNote[] = [];
   for (const n of notes) {
     const f = vault.sharedFolderOf(n);
     if (f && byFolder.has(f)) byFolder.get(f)!.push(n);
@@ -554,17 +557,18 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
   notes.sort((a, b) =>
     sort === 'updated'
       ? b.updatedAt - a.updatedAt
-      : compareText(projectTitleOf(a.path, a.content, rc), projectTitleOf(b.path, b.content, rc), lang) ||
+      : compareText(projectTitleOf(a.path, vault.full(a.id)?.content ?? '', rc), projectTitleOf(b.path, vault.full(b.id)?.content ?? '', rc), lang) ||
         compareText(a.path, b.path, lang)
   );
   const selection = useNoteSelection(notes.map((n) => n.id));
-  const dbNote = mode === 'folder' && folder ? findDatabaseNote(folder, vault.list().filter((n) => n.access === 'owner' && !n.group)) : null;
+  const ownFull = vault.list().filter((n) => n.access === 'owner' && !n.group).map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n);
+  const dbNote = mode === 'folder' && folder ? findDatabaseNote(folder, ownFull) : null;
   // A database that is a project shows board, backlog and roadmap when tickets are on
   const project = dbNote && folder ? projectAt({}, folder) : undefined;
   // Made with "Make project" (tickets in `Issues`): the folder is no project itself, but offers it no more
   const hasProjectBelow = mode === 'folder' && !!folder && !!projectAt({}, `${folder}/${ISSUES_FOLDER}`);
   const makeDatabase = () => {
-    const keys = inferPropertyKeys(folder!, vault.list());
+    const keys = inferPropertyKeys(folder!, vault.list().map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n));
     void vault.create(folder!, databaseFileName(newUuid()).replace(/\.md$/, ''), newDatabaseContent(keys)).catch((err: Error) => alert(err.message));
   };
   const subfolders = mode === 'folder' ? vault.folders().filter((f) => f.startsWith(`${folder}/`) && !f.slice(folder!.length + 1).includes('/')) : [];

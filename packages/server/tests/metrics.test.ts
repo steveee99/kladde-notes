@@ -105,4 +105,55 @@ describe('Prometheus metrics (#92)', () => {
     expect(routeGroup('/mcp')).toBe('mcp');
     expect(routeGroup('/n/123')).toBe('static');
   });
+
+  it('exports online-mode metrics with fixed route labels and no user data', async () => {
+    const onlineDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kladde-online-metrics-'));
+    const onlineDbPath = path.join(onlineDir, 'kladde.sqlite');
+    const onlineCtx = createKladdeApp({
+      db: openDatabase(onlineDbPath),
+      dataDir: onlineDir,
+      env: { DATA_KEY: crypto.randomBytes(32).toString('base64'), METRICS_TOKEN: TOKEN, KLADDE_MODE: 'online' },
+      standalone: false,
+      isProduction: false,
+      publicUrl: null,
+      trustProxy: false,
+      dbPath: onlineDbPath,
+    });
+    const srv = onlineCtx.app.listen(0);
+    await new Promise((r) => srv.once('listening', r));
+    const url = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+    try {
+      const user = onlineCtx.users.createUser('anna-online');
+      const cookie = `kladde_session=${onlineCtx.users.createSession(user.id)}`;
+      const now = Date.now();
+      onlineCtx.notes.push(user.id, [
+        { id: 'secret-note-id-123', baseVersion: 0, path: 'Private/Secret Note.md', content: 'hello world', deleted: false, createdAt: now, updatedAt: now },
+      ]);
+
+      await fetch(`${url}/api/sync?since=0&light=1`, { headers: { Cookie: cookie } });
+      await fetch(`${url}/api/sync/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookie },
+        body: JSON.stringify({ ids: ['secret-note-id-123'] }),
+      });
+      await fetch(`${url}/api/online/search?q=hello`, { headers: { Cookie: cookie } });
+      await fetch(`${url}/api/online/backlinks/secret-note-id-123`, { headers: { Cookie: cookie } });
+
+      const res = await fetch(`${url}/metrics`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+      expect(res.status).toBe(200);
+      const text = await res.text();
+      expect(text).toContain('kladde_online_spaces_loaded 1');
+      expect(text).toMatch(/kladde_online_space_bytes \d+/);
+      expect(text).toContain('kladde_online_space_build_seconds_count 1');
+      expect(text).toContain('kladde_online_request_seconds_count{route="sync_light"} 1');
+      expect(text).toContain('kladde_online_request_seconds_count{route="sync_notes"} 1');
+      expect(text).toContain('kladde_online_request_seconds_count{route="online_search"} 1');
+      expect(text).toContain('kladde_online_request_seconds_count{route="online_backlinks"} 1');
+      expect(text).not.toContain('secret-note-id-123');
+      expect(text).not.toContain('Secret Note');
+    } finally {
+      srv.close();
+      fs.rmSync(onlineDir, { recursive: true, force: true });
+    }
+  });
 });

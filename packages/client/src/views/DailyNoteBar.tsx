@@ -397,7 +397,7 @@ export function DailyNoteEmptyView({ date }: { date?: string }) {
               <li key={n.id}>
                 <button className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-surface-container-high/60" onClick={() => navigate(`/n/${n.id}`)}>
                   <FileText size={15} className="shrink-0 text-primary" />
-                  <span className="min-w-0 flex-1 truncate font-medium">{projectTitleOf(n.path, n.content, rc)}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium">{projectTitleOf(n.path, vault.full(n.id)?.content ?? '', rc)}</span>
                   <span className="max-w-[45%] shrink-0 truncate text-xs text-on-surface-variant">
                     {splitPath(n.path).folder ? folderDisplayName(splitPath(n.path).folder, lang) : tl(lang, 'common.topLevelPlain')}
                   </span>
@@ -448,10 +448,12 @@ export function DailyCarryOver({ noteId, date }: { noteId: string; date: string 
       if (n.access !== 'owner' || n.id === noteId) continue;
       const d = extractDaily(n.path);
       if (!d || d >= date) continue;
-      const lines = n.content.split('\n');
+      const full = vault.full(n.id);
+      if (!full) continue;
+      const lines = full.content.split('\n');
       const depth = (l: string) => /^\s*/.exec(l)![0].length;
       let parent: { line: number; depth: number } | null = null;
-      for (const tk of parseTasks(n.content)) {
+      for (const tk of parseTasks(full.content)) {
         // Subtasks of an open task travel with it (takeTaskBlock takes the deeper lines along)
         if (parent && depth(lines[tk.line]) > parent.depth && lines.slice(parent.line + 1, tk.line).every((l) => l.trim() && depth(l) > parent!.depth)) continue;
         if (tk.done) continue;

@@ -25,7 +25,8 @@ describe('vault in online mode', () => {
     const entry = a.vault.get(note)!;
     expect(entry.path).toBe('Archiv/Bericht.md');
     expect(entry.partial).toBe(true);
-    expect(entry.content).toBe('');
+    expect('content' in entry).toBe(false);
+    expect(a.vault.full(note)).toBeUndefined();
     expect(a.vault.isPartial(note)).toBe(true);
     expect(s.requests).toContain('GET /api/sync');
 
@@ -110,7 +111,7 @@ describe('vault in online mode', () => {
 
     // The opened note gets the new text with the next sync, the other one stays a catalog entry
     await a.vault.sync();
-    expect(a.vault.get(opened)?.content).toBe('Siehe [[Neuer Name]]');
+    expect(a.vault.full(opened)?.content).toBe('Siehe [[Neuer Name]]');
     expect(a.vault.isPartial(unopened)).toBe(true);
   });
 
@@ -141,7 +142,7 @@ describe('vault in online mode', () => {
     await a.vault.sync();
     await a.vault.sync();
     expect(s.serverNote(note)?.content).toBe('EINS\nzwei\nDREI');
-    expect(a.vault.get(note)?.content).toBe('EINS\nzwei\nDREI');
+    expect(a.vault.full(note)?.content).toBe('EINS\nzwei\nDREI');
   });
 
   it('loads the notes of database folders in full', async () => {
@@ -156,7 +157,7 @@ describe('vault in online mode', () => {
     const a = await s.device();
 
     expect(a.vault.isPartial(database)).toBe(false);
-    expect(a.vault.get(row)?.content).toContain('Frank Herbert');
+    expect(a.vault.full(row)?.content).toContain('Frank Herbert');
     expect(a.vault.isPartial(outside)).toBe(true);
   });
 
@@ -173,8 +174,30 @@ describe('vault in online mode', () => {
 
     s.setOffline(true);
     const again = await s.device(a.idb);
-    expect(again.vault.get(opened)?.content).toBe('bleibt auf dem Gerät');
+    expect(again.vault.full(opened)?.content).toBe('bleibt auf dem Gerät');
     expect(again.vault.get(other)).toBeUndefined();
     await expect(again.vault.ensureFull(opened)).resolves.toMatchObject({ content: 'bleibt auf dem Gerät' });
+  });
+
+  it('resolves frontmatter title, aliases, id, and Zettel prefix for unloaded catalog entries', async () => {
+    const fmNote = id();
+    const zettelNote = id();
+    const ticketNote = id();
+    s.serverPush([
+      { id: fmNote, path: 'Notes/Target.md', content: '---\ntitle: Custom Title\naliases: [Short Alias]\n---\nBody' },
+      { id: zettelNote, path: 'Zettelkasten/202612140930 My Zettel.md', content: 'Zettel body' },
+      { id: ticketNote, path: 'Issues/Bug.md', content: '---\nid: KLD-77\n---\nTicket' },
+    ]);
+    const a = await s.device();
+
+    expect(a.vault.isPartial(fmNote)).toBe(true);
+    expect(a.vault.isPartial(zettelNote)).toBe(true);
+    expect(a.vault.isPartial(ticketNote)).toBe(true);
+
+    const links = a.vault.links();
+    expect(links.resolve('Custom Title')).toBe(fmNote);
+    expect(links.resolve('Short Alias')).toBe(fmNote);
+    expect(links.resolve('202612140930')).toBe(zettelNote);
+    expect(links.resolve('KLD-77')).toBe(ticketNote);
   });
 });

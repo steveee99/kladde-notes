@@ -1,5 +1,6 @@
 import { searchNotes, searchTerms, searchableText, isHiddenPath, projectTitleOf } from '@kladde/shared';
 import { vault, type SavedSearch } from '../data/vault';
+import type { LocalNote } from '../data/db';
 import { navigate } from './router';
 import { openSearch } from '../views/SearchDialog';
 
@@ -29,6 +30,10 @@ export function savedSearchCount(saved: SavedSearch): number | null {
   const terms = searchTerms(saved.q);
   if (!terms.length) return null;
   const rc = vault.roleConfig();
-  const list = vault.list().filter((n) => !isHiddenPath(n.path));
+  const list = vault
+    .list()
+    .filter((n) => !isHiddenPath(n.path))
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n);
   return searchNotes(list, terms, (n) => projectTitleOf(n.path, n.content, rc), undefined, searchableText).length;
 }

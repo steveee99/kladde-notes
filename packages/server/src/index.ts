@@ -243,6 +243,11 @@ async function main(): Promise<void> {
     }
   }, 20_000).unref();
 
+  // Catalog metadata (#180): populate encrypted `notes.meta` for existing notes in the background
+  setTimeout(() => {
+    void notes.backfillMeta().catch((err) => console.error('Catalog metadata backfill failed:', err));
+  }, 10_000).unref();
+
   // Confluence (#48): push what changed while the server was down
   setTimeout(() => confluence.catchUp(), 60_000).unref();
   // Two-way Confluence syncs read their pages back every few minutes, a few syncs per tick

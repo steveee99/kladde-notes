@@ -122,7 +122,12 @@ export function GroupView({ groupId, folder = '' }: { groupId: string; folder?: 
   const here = notes.filter((n) => splitPath(n.path).folder === folder && !isHiddenPath(n.path)).sort((a, b) => b.updatedAt - a.updatedAt);
   // A project folder of a group where the owners switched tickets on
   const project = folder ? projectAt({ group: groupId }, folder) : undefined;
-  const canMakeProject = writer && !!folder && !!group.features?.tickets && !findDatabaseNote(folder, notes) && !projectAt({ group: groupId }, `${folder}/${ISSUES_FOLDER}`);
+  const canMakeProject =
+    writer &&
+    !!folder &&
+    !!group.features?.tickets &&
+    !findDatabaseNote(folder, notes.filter((n) => !n.partial).map((n) => vault.full(n.id)!).filter(Boolean)) &&
+    !projectAt({ group: groupId }, `${folder}/${ISSUES_FOLDER}`);
   const subfolders = vault.groupFolders(groupId).filter((f) => (folder ? f.startsWith(`${folder}/`) && !f.slice(folder.length + 1).includes('/') : !f.includes('/')));
   const countIn = (f: string) => notes.filter((n) => !isHiddenPath(n.path) && (splitPath(n.path).folder === f || splitPath(n.path).folder.startsWith(`${f}/`))).length;
   const parent = folder ? (folder.includes('/') ? folder.slice(0, folder.lastIndexOf('/')) : '') : null;

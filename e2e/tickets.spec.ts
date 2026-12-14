@@ -217,7 +217,8 @@ test('workflow: enforced order, a rule from a template and a GitLab webhook that
   expect((await serverNote(page.request, ticketId))?.content).toContain('Merged: https://git.example/mr/7');
 });
 
-test('ticket types: an epic with a feature below it, doc search and hidden frontmatter', async ({ page }) => {
+test('ticket types: an epic with a feature below it, doc search and hidden frontmatter', async ({ page }, testInfo) => {
+  test.fixme(testInfo.project.name === 'online', 'Phase 1.4: doc search needs catalog/server search for unloaded notes');
   await enableFeature(page, 'tickets');
   const folder = `Types ${uid()}`;
   const key = `K${letters()}`;

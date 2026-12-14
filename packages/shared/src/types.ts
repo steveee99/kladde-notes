@@ -1,3 +1,4 @@
+import type { CatalogMeta } from './catalog.js';
 import type { RemoteSnapshot } from './remoteNote.js';
 
 /** What the signed-in user may do with a note */
@@ -35,6 +36,8 @@ export interface SyncedNote {
    * the note (`POST /api/sync/notes`)
    */
   partial?: boolean;
+  /** Compact metadata for catalog entries (populated in `light=1` pulls and locally via `noteMeta`) */
+  meta?: CatalogMeta;
   /** A remote note with `sync: true`: the copy of its document the server keeps (never in public links or catalogs) */
   remoteSnapshot?: RemoteSnapshot;
 }
@@ -462,6 +465,13 @@ export interface AdminOverview {
   connections: { http: number | null; streams: number; outgoing: number };
   /** Outgoing requests per connected service: running now and the last 10 minutes */
   services: { service: AdminService; running: number; last10m: AdminServiceTotals }[];
+  /** Online-mode space index stats; null in offline mode */
+  onlineIndex?: {
+    spacesLoaded: number;
+    spaceBytes: number;
+    notesIndexed: number;
+    builds: { count: number; avgMs: number | null };
+  } | null;
 }
 
 /** Services the server calls out to, counted for the admin dashboard */

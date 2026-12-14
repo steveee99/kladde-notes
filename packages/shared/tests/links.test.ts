@@ -336,3 +336,70 @@ describe('review', () => {
     expect(custom.oldFleeting).toEqual([]);
   });
 });
+
+describe('LinkIndex offline vs online catalog parity', () => {
+  it('resolves titles, aliases, frontmatter ids, Zettel prefixes, project homes, and paths identically', async () => {
+    const { LinkIndex, noteMeta, PARA } = await import('../src/index.js');
+    const corpus = [
+      { id: 'n1', path: 'Notes/Alpha.md', content: '---\ntitle: Alpha Display\naliases: [A-One, First]\n---\nBody', updatedAt: 10 },
+      { id: 'n2', path: 'Issues/Bug.md', content: '---\nid: KLD-118\n---\nTicket body', updatedAt: 20 },
+      { id: 'n3', path: 'Zettelkasten/202612141000 Atomic Idea.md', content: 'Zettel text', updatedAt: 30 },
+      { id: 'n4', path: '1 Projekte/Apollo/Home.md', content: '# Apollo', updatedAt: 40 },
+      { id: 'n5', path: '1 Projekte/Hermes/Home.md', content: '---\ntitle: Hermes Project\n---\nBody', updatedAt: 50 },
+      { id: 'n6', path: 'Folder/Sub/Deep Note.md', content: '---\naliases: Deep\n---\nDeep body', updatedAt: 60 },
+      { id: 'n7', path: 'Other/Deep.md', content: 'Primary name wins over alias', updatedAt: 70 },
+    ];
+
+    const offline = new LinkIndex(corpus, PARA);
+    const catalog = corpus.map((n) => ({
+      id: n.id,
+      path: n.path,
+      partial: true,
+      updatedAt: n.updatedAt,
+      meta: noteMeta(n.path, n.content, { updatedAt: n.updatedAt, config: PARA }),
+    }));
+    const online = new LinkIndex(catalog, PARA);
+
+    const targets = [
+      'Alpha',
+      'Alpha Display',
+      'A-One',
+      'first',
+      'KLD-118',
+      'kld-118',
+      '202612141000',
+      '202612141000 Atomic Idea',
+      'Apollo',
+      'Apollo/Home',
+      'Hermes',
+      'Hermes Project',
+      'Deep',
+      'Folder/Sub/Deep Note',
+      'Sub/Deep Note',
+      'Missing',
+    ];
+    for (const t of targets) {
+      expect(online.resolve(t), `target ${t}`).toBe(offline.resolve(t));
+    }
+    expect(online.resolve('Deep')).toBe('n7');
+    expect(online.resolve('KLD-118')).toBe('n2');
+    expect(online.resolve('A-One')).toBe('n1');
+    expect(online.resolve('202612141000')).toBe('n3');
+
+    for (const n of corpus) {
+      expect(online.notes.get(n.id)?.title).toBe(offline.notes.get(n.id)?.title);
+      expect(online.notes.get(n.id)?.zid).toBe(offline.notes.get(n.id)?.zid);
+      expect(online.mentionNames(n.id)).toEqual(offline.mentionNames(n.id));
+    }
+    expect(online.autoLinkTargets()).toEqual(offline.autoLinkTargets());
+
+    // Incremental rebuild when a partial note updates its meta or transitions to full
+    const updatedCatalog = catalog.map((c) =>
+      c.id === 'n1' ? { ...c, meta: noteMeta(c.path, '---\ntitle: Alpha Renamed\naliases: [A-Two]\n---\n', { updatedAt: 11, config: PARA }) } : c
+    );
+    const rebuilt = new LinkIndex(updatedCatalog, PARA, online);
+    expect(rebuilt.resolve('Alpha Renamed')).toBe('n1');
+    expect(rebuilt.resolve('A-Two')).toBe('n1');
+    expect(rebuilt.resolve('A-One')).toBeNull();
+  });
+});

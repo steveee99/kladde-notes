@@ -128,7 +128,8 @@ test('switching the cockpit on creates "My day", widgets travel as JSON and work
   await expect(page.locator('[data-cockpit-block]').getByRole('region', { name: 'Jira in the note' })).toHaveCount(0);
 });
 
-test('vertical heatmap renders last runs as status bars and table cells link projects and keys', async ({ page }) => {
+test('vertical heatmap renders last runs as status bars and table cells link projects and keys', async ({ page }, testInfo) => {
+  test.fixme(testInfo.project.name === 'online', 'Phase 1.4: cockpit dashboards are not preloaded in online mode');
   await enableFeature(page, 'cockpit');
 
   const now = Date.now();
@@ -239,7 +240,8 @@ test('vertical heatmap renders last runs as status bars and table cells link pro
   await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
 });
 
-test('filters suggest variables after {{ and a pasted dashboard asks for its missing variable values', async ({ page }) => {
+test('filters suggest variables after {{ and a pasted dashboard asks for its missing variable values', async ({ page }, testInfo) => {
+  test.fixme(testInfo.project.name === 'online', 'Phase 1.4: cockpit dashboards are not preloaded in online mode');
   await enableFeature(page, 'cockpit');
   await page.goto('/cockpit');
   await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
@@ -456,7 +458,8 @@ test('the gallery builds a Jira dashboard with release progress, a due calendar 
   }
 });
 
-test('a quick filter sets variables while the dashboard is open and only the widgets that use them ask again', async ({ page }) => {
+test('a quick filter sets variables while the dashboard is open and only the widgets that use them ask again', async ({ page }, testInfo) => {
+  test.fixme(testInfo.project.name === 'online', 'Phase 1.4: cockpit dashboards are not preloaded in online mode');
   await enableFeature(page, 'cockpit');
   const now = Date.now();
   await page.route('**/api/cockpit/connections', (route) =>

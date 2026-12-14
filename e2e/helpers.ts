@@ -5,7 +5,10 @@ import { fileURLToPath } from 'url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** Stored session of a test account (written by auth.setup.ts) */
-export const authFile = (user: string) => path.join(here, '.auth', `${user}.json`);
+export const authFile = (user: string, online = false) => path.join(here, '.auth', `${user}${online ? '.online' : ''}.json`);
+
+export const isOnlineProject = (testInfo: TestInfo): boolean =>
+  testInfo.project.name === 'online' || (testInfo.project.name === 'perf' && process.env.BENCH_ONLINE === '1');
 
 /** A suffix that keeps names unique across tests and projects running against the same server */
 export const uid = () => Math.random().toString(36).slice(2, 8);
@@ -16,7 +19,10 @@ interface Fixtures {
 }
 
 export const test = base.extend<Fixtures>({
-  storageState: authFile('anna'),
+  // eslint-disable-next-line no-empty-pattern
+  storageState: async ({}, use, testInfo) => {
+    await use(authFile('anna', isOnlineProject(testInfo)));
+  },
   openAs: async ({ browser }, use, testInfo) => {
     const contexts: BrowserContext[] = [];
     await use(async (user) => {
@@ -32,7 +38,58 @@ export { expect };
 
 export async function newContextAs(browser: Browser, testInfo: TestInfo, user: string): Promise<BrowserContext> {
   const { viewport, hasTouch, isMobile, locale, timezoneId, baseURL } = testInfo.project.use;
-  return browser.newContext({ viewport, hasTouch, isMobile, locale, timezoneId, baseURL, storageState: authFile(user) });
+  return browser.newContext({
+    viewport,
+    hasTouch,
+    isMobile,
+    locale,
+    timezoneId,
+    baseURL,
+    storageState: authFile(user, isOnlineProject(testInfo)),
+  });
+}
+
+/**
+ * Clears cached note bodies from `kladde-online-*` IndexedDB stores and reloads so online-mode tests
+ * observe unloaded catalog entries rather than recently written/opened notes.
+ */
+export async function clearOnlineTextCache(page: Page): Promise<void> {
+  if (page.url() === 'about:blank') await page.goto('/');
+  await page.evaluate(async () => {
+    const dbs = await indexedDB.databases();
+    for (const info of dbs) {
+      if (!info.name?.startsWith('kladde-online-')) continue;
+      await new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open(info.name!);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('notes')) {
+            db.close();
+            resolve();
+            return;
+          }
+          const tx = db.transaction('notes', 'readwrite');
+          tx.objectStore('notes').clear();
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onerror = () => {
+            db.close();
+            reject(tx.error);
+          };
+        };
+      });
+    }
+  });
+  const pathname = new URL(page.url()).pathname;
+  if (pathname.startsWith('/n/')) {
+    await page.goto('/');
+  } else {
+    await page.reload();
+  }
+  await expectSynced(page);
 }
 
 export async function expectSynced(page: Page): Promise<void> {

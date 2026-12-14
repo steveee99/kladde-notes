@@ -34,7 +34,7 @@ export function NoteTypePanel({ type, where, content, noteId, canEdit, fill }: {
                 canEdit={editable}
                 fill={fill}
                 onSave={(v) => {
-                  const note = noteId === null ? undefined : vault.get(noteId);
+                  const note = noteId === null ? undefined : vault.full(noteId);
                   if (note) void vault.update(note.id, { content: setCell(note.content, p, v) });
                 }}
               />

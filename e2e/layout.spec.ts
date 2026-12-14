@@ -9,7 +9,7 @@ test('shows the navigation that fits the device', async ({ page }, testInfo) => 
   const box = await nav.boundingBox();
   const viewport = page.viewportSize()!;
 
-  if (testInfo.project.name === 'desktop') {
+  if (testInfo.project.name === 'desktop' || testInfo.project.name === 'online') {
     // Rail on the left; the side panel has the new-note button
     expect(box!.x).toBeLessThan(10);
     expect(box!.height).toBeGreaterThan(viewport.height / 2);

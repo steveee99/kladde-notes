@@ -44,6 +44,7 @@ import type { NoteStore } from '../NoteStore.js';
  */
 
 interface IndexedNote extends LinkNote {
+  content: string;
   createdAt: number;
   updatedAt: number;
   seq: number;
@@ -56,6 +57,12 @@ interface IndexedNote extends LinkNote {
   hay?: string;
   /** Type and tags for the graph, made on the first question for it */
   graph?: { kind: 0 | 1 | 2; tags: string[] };
+  /** Estimated in-memory size in bytes for metrics/overview */
+  bytes?: number;
+}
+
+function estimateNoteBytes(n: IndexedNote): number {
+  return 2 * (n.path.length + n.content.length + (n.remoteText?.length ?? 0) + (n.hay?.length ?? 0)) + 256;
 }
 
 /** A space nobody asked about for this long is dropped (and built again on the next question) */
@@ -108,18 +115,42 @@ class Space {
 
   /** System notes of the space (settings, folders): counted, not indexed */
   private readonly system = new Set<string>();
+  private byteSize = 0;
 
-  refresh(): void {
+  private putNote(n: IndexedNote): void {
+    const prev = this.notes.get(n.id);
+    if (prev) this.byteSize -= prev.bytes ?? 0;
+    n.bytes = estimateNoteBytes(n);
+    this.byteSize += n.bytes;
+    this.notes.set(n.id, n);
+  }
+
+  private deleteNote(id: string): void {
+    const prev = this.notes.get(id);
+    if (prev) {
+      this.byteSize -= prev.bytes ?? 0;
+      this.notes.delete(id);
+    }
+  }
+
+  bytes(): number {
+    return this.byteSize;
+  }
+
+  refresh(): { changed: number; seconds: number } {
+    const start = process.hrtime.bigint();
     this.usedAt = Date.now();
+    let changed = 0;
     const state = this.store.spaceState(this.ownerId);
     if (state.maxSeq > this.seq) {
       for (const n of this.store.spaceChanges(this.ownerId, this.seq)) {
         this.seq = Math.max(this.seq, n.seq);
-        this.notes.delete(n.id);
+        this.deleteNote(n.id);
         this.system.delete(n.id);
+        changed++;
         if (n.deleted) continue;
         if (n.path.startsWith(SYSTEM_PREFIX)) this.system.add(n.id);
-        else this.notes.set(n.id, { id: n.id, path: n.path, content: n.content, ...(n.remoteText ? { remoteText: n.remoteText } : {}), createdAt: n.createdAt, updatedAt: n.updatedAt, seq: n.seq });
+        else this.putNote({ id: n.id, path: n.path, content: n.content, ...(n.remoteText ? { remoteText: n.remoteText } : {}), createdAt: n.createdAt, updatedAt: n.updatedAt, seq: n.seq });
       }
       this.stale = true;
     }
@@ -128,11 +159,13 @@ class Space {
       const live = new Set(this.store.spaceIds(this.ownerId));
       for (const id of [...this.notes.keys(), ...this.system]) {
         if (live.has(id)) continue;
-        this.notes.delete(id);
+        this.deleteNote(id);
         this.system.delete(id);
+        changed++;
         this.stale = true;
       }
     }
+    return { changed, seconds: Number(process.hrtime.bigint() - start) / 1e9 };
   }
 
   /** Highest seq the space has taken in */
@@ -158,17 +191,32 @@ export interface OnlineSearchHit {
 export class SpaceIndexes {
   private spaces = new Map<string, Space>();
 
-  constructor(private readonly store: NoteStore) {}
+  constructor(
+    private readonly store: NoteStore,
+    private readonly opts?: { onBuild?: (seconds: number) => void }
+  ) {}
 
   private space(ownerId: string): Space {
     let s = this.spaces.get(ownerId);
+    const cold = !s;
     if (!s) {
       s = new Space(this.store, ownerId);
       this.spaces.set(ownerId, s);
     }
-    s.refresh();
+    const { changed, seconds } = s.refresh();
+    if (cold || changed > 0) this.opts?.onBuild?.(seconds);
     this.dropIdle();
     return s;
+  }
+
+  stats(): { spacesLoaded: number; spaceBytes: number; notesIndexed: number } {
+    let spaceBytes = 0;
+    let notesIndexed = 0;
+    for (const s of this.spaces.values()) {
+      spaceBytes += s.bytes();
+      notesIndexed += s.notes.size;
+    }
+    return { spacesLoaded: this.spaces.size, spaceBytes, notesIndexed };
   }
 
   private dropIdle(): void {

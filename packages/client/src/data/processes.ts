@@ -51,7 +51,8 @@ const runMemo = new NoteMemo<ProcessRun | null>((n) => parseRunNote(n.content));
 /** Hidden process notes at the top of the own space and of the groups' */
 function processNotes(test: (path: string) => boolean): LocalNote[] {
   return [...vault.notes.values()]
-    .filter((n) => !n.deleted && test(n.path) && splitPath(n.path).folder === '' && (n.group ? true : n.access === 'owner'))
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n && test(n.path) && splitPath(n.path).folder === '' && (n.group ? true : n.access === 'owner'))
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
 }
 

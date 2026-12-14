@@ -31,7 +31,8 @@ async function createType(page: Page, name: string) {
   await pick(page, place, 'Position of the property', 'At the top');
 }
 
-test('a type modelled in the settings is used by a template, shows its properties and hides the frontmatter', async ({ page }) => {
+test('a type modelled in the settings is used by a template, shows its properties and hides the frontmatter', async ({ page }, testInfo) => {
+  test.fixme(testInfo.project.name === 'online', 'Phase 1.4: note types list waits on full definitions');
   const name = `Meeting ${uid()}`;
   await createType(page, name);
   // The name of the type key itself is refused

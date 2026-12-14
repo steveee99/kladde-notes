@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
 import { openDatabase } from '../src/db';
 import { DataCipher } from '../src/crypto';
@@ -11,10 +11,11 @@ import { SpaceIndexes } from '../src/online/SpaceIndex';
 
 function setup() {
   const db = openDatabase(':memory:');
+  const cipher = new DataCipher(crypto.randomBytes(32));
   const users = new UserStore(db);
-  const notes = new NoteStore(db, new DataCipher(crypto.randomBytes(32)), () => {});
+  const notes = new NoteStore(db, cipher, () => {});
   const groups = new GroupStore(db);
-  return { notes, groups, spaces: new SpaceIndexes(notes), anna: users.createUser('anna'), ben: users.createUser('ben'), cleo: users.createUser('cleo') };
+  return { db, cipher, notes, groups, spaces: new SpaceIndexes(notes), anna: users.createUser('anna'), ben: users.createUser('ben'), cleo: users.createUser('cleo') };
 }
 
 const note = (id: string, path: string, content: string, baseVersion = 0, extra: { group?: string; deleted?: boolean } = {}) => ({
@@ -174,5 +175,39 @@ describe('SpaceIndexes', () => {
     const tasks = spaces.query(anna.id, 'TASKS FROM "Journal"', { enabled: true, folder: 'Journal', format: 'YYYY-MM-DD' }).result as { rows: { values: { due: string } }[] };
     expect(tasks.rows[0].values.due).toBe('2026-11-20');
     expect(spaces.query(anna.id, 'LIMIT x', null).result).toHaveProperty('error');
+  });
+
+  it('stores encrypted notes.meta on push/restore, backfills legacy rows, and serves light pulls without decrypting payload', async () => {
+    const { db, cipher, notes, anna } = setup();
+    const noteId = 'note-meta-01';
+    notes.push(anna.id, [
+      note(noteId, 'Projekte/Alpha.md', '---\ntitle: Alpha Title\naliases: [A1]\nid: KLD-9\ntags: [one]\n---\nBody text\n- [ ] Open'),
+    ]);
+
+    const row = db.prepare('SELECT meta FROM notes WHERE id = ?').get(noteId) as { meta: Uint8Array | null };
+    expect(row.meta).toBeTruthy();
+
+    // First light pull (cold cache) decrypts only note-meta:<id>, never note:<id>
+    const decryptSpy = vi.spyOn(cipher, 'decryptJson');
+    const pulled = notes.pull(anna.id, 0, { light: true });
+    const entry = pulled.notes.find((n) => n.id === noteId)!;
+    expect(entry.partial).toBe(true);
+    expect(entry.content).toBe('');
+    expect(entry.meta).toMatchObject({ title: 'Alpha Title', titled: true, aliases: ['A1'], id: 'KLD-9', tags: ['one', 'inline/none'].slice(0, 1), tasks: { open: 1, total: 1 } });
+    expect(decryptSpy.mock.calls.some(([, aad]) => aad === `note:${noteId}`)).toBe(false);
+    expect(decryptSpy.mock.calls.some(([, aad]) => aad === `note-meta:${noteId}`)).toBe(true);
+    decryptSpy.mockRestore();
+
+    // Delete clears meta; restore repopulates it
+    notes.push(anna.id, [{ id: noteId, baseVersion: 1, path: 'Projekte/Alpha.md', content: '', deleted: true, createdAt: 1, updatedAt: 2 }]);
+    expect((db.prepare('SELECT meta FROM notes WHERE id = ?').get(noteId) as { meta: Uint8Array | null }).meta).toBeNull();
+    notes.restore(anna.id, [noteId]);
+    expect((db.prepare('SELECT meta FROM notes WHERE id = ?').get(noteId) as { meta: Uint8Array | null }).meta).toBeTruthy();
+
+    // Legacy rows with meta IS NULL are populated by backfillMeta()
+    db.prepare('UPDATE notes SET meta = NULL WHERE id = ?').run(noteId);
+    const updated = await notes.backfillMeta({ batchSize: 10 });
+    expect(updated).toBe(1);
+    expect((db.prepare('SELECT meta FROM notes WHERE id = ?').get(noteId) as { meta: Uint8Array | null }).meta).toBeTruthy();
   });
 });

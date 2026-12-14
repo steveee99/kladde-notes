@@ -1,17 +1,26 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
-import type { SyncedNote } from '@kladde/shared';
+import type { CatalogMeta, RemoteSnapshot, SyncedNote } from '@kladde/shared';
 
-/** A note on this device: the last synced state plus local edits not yet pushed */
-export interface LocalNote extends SyncedNote {
+/**
+ * A note as seen in the catalog (online mode or offline): holds path, version, access and compact `meta`,
+ * but never `content`. Code that needs the full text must call `vault.full(id)` / `vault.ensureFull(id)`.
+ */
+export interface CatalogNote extends Omit<SyncedNote, 'content' | 'remoteSnapshot' | 'meta'> {
   dirty: boolean;
-  /** Only while dirty: content and path of the synced `version` the local edits started from (three-way merge base) */
-  base?: string;
   basePath?: string;
-  /** Only while a deletion is pushed: the folder deletion this note was part of (restored as one unit from the trash) */
   trashBatch?: string;
   trashFolder?: string;
   /** Online mode: when the text of this note was loaded (the oldest ones are dropped again) */
   cachedAt?: number;
+  meta: CatalogMeta;
+}
+
+/** A note on this device with its full text: the last synced state plus local edits not yet pushed */
+export interface LocalNote extends CatalogNote {
+  content: string;
+  /** Only while dirty: content and path of the synced `version` the local edits started from (three-way merge base) */
+  base?: string;
+  remoteSnapshot?: RemoteSnapshot;
 }
 
 /** An attachment added while offline (#28): kept on this device until it is uploaded */

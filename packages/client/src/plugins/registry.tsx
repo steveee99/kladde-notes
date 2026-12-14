@@ -8,8 +8,8 @@ import type { Icon, IconProps } from '../lib/icons';
 import { openNoteLink } from '../lib/panes';
 import { match, navigate } from '../lib/router';
 import { showToast } from '../lib/toast';
-import { useVault, vault } from '../data/vault';
-import type { LocalNote } from '../data/db';
+import { isLocalNote, useVault, vault } from '../data/vault';
+import type { CatalogNote, LocalNote } from '../data/db';
 import { DEMO } from '../demo/demoApi';
 import { PageBody, PageHeader, Panel } from '../views/PageHeader';
 import { Switch } from '../views/Switch';
@@ -352,13 +352,14 @@ export function setPluginUser(next: Me): void {
   hosts.clear();
 }
 
-const toNote = (n: LocalNote): PluginClientNote => {
-  const type = n.partial ? undefined : parseFrontmatter(n.content).data.type;
+const toNote = (n: CatalogNote | LocalNote): PluginClientNote => {
+  const full = isLocalNote(n) ? n : vault.full(n.id);
+  const type = full ? parseFrontmatter(full.content).data.type : n.meta.type;
   return {
     id: n.id,
     path: n.path,
-    title: extractMeta(n.path, n.content).title,
-    content: n.content,
+    title: full ? extractMeta(full.path, full.content).title : n.meta.title,
+    content: full?.content ?? '',
     version: n.version,
     updatedAt: n.updatedAt,
     access: n.access === 'owner' && !n.group ? 'owner' : n.access === 'read' ? 'read' : 'write',

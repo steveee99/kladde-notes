@@ -4,13 +4,14 @@ import { AccountExportView } from './views/AccountExport';
 import { applyAccentOf } from './lib/accent';
 import { openNoteLink } from './lib/panes';
 import { SplitNoteView } from './views/SplitView';
-import { INBOX_FOLDER, isHiddenPath, Me, projectTitleOf, runQuery, splitPath } from '@kladde/shared';
+import { INBOX_FOLDER, isHiddenPath, Me, projectTitleOfMeta, runQuery, splitPath } from '@kladde/shared';
 import { api, ApiError, uploadFile } from './lib/api';
 import { match, navigate, usePath } from './lib/router';
 import { loadRemoteEmbed } from './data/remoteNotes';
 import { loadGitlabCard, onRemoteHosts, remoteHosts } from './data/gitlabCards';
 import { variablesOfNote } from './data/variables';
 import { vault } from './data/vault';
+import type { LocalNote } from './data/db';
 import { onlineQueries } from './data/onlineQueries';
 import { uploads } from './data/uploads';
 import { recordVoice } from './views/VoiceRecorder';
@@ -143,9 +144,10 @@ Object.assign(editorHost, {
     const id = links.resolve(target);
     const note = id ? vault.get(id) : undefined;
     if (!note || note.deleted) return null;
+    const full = vault.full(note.id);
     // Online mode: only the catalog entry until the text is loaded (read-only meanwhile)
-    if (note.partial) vault.prefetch(note.id);
-    return { id: note.id, title: links.notes.get(note.id)?.title ?? target, content: note.content, canWrite: note.access !== 'read' && !isReadOnly() && !note.partial, variables: variablesOfNote(note) };
+    if (!full) vault.prefetch(note.id);
+    return { id: note.id, title: links.notes.get(note.id)?.title ?? target, content: full?.content ?? '', canWrite: note.access !== 'read' && !isReadOnly() && !!full, variables: variablesOfNote(note) };
   },
   loadRemote: loadRemoteEmbed,
   remoteHosts,
@@ -161,7 +163,8 @@ Object.assign(editorHost, {
     // Online mode: over every note on the server (the device has the texts of only the notes it loaded)
     if (vault.online) return onlineQueries.get(src);
     try {
-      return runQuery(src, vault.list(), new Date(), { defaultDue: vault.taskDueResolver() });
+      const full = vault.list().map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n);
+      return runQuery(src, full, new Date(), { defaultDue: vault.taskDueResolver() });
     } catch (e) {
       return { error: (e as Error).message };
     }
@@ -174,7 +177,7 @@ Object.assign(editorHost, {
     return vault
       .list()
       .filter((n) => !isHiddenPath(n.path))
-      .map((n) => projectTitleOf(n.path, n.content, rc));
+      .map((n) => projectTitleOfMeta(n.path, n.meta, rc));
   },
   tags: () => vault.tagCounts(),
   people: (noteId: string) => (vault.features().mentions.enabled ? vault.peopleOf(noteId) : []),

@@ -49,7 +49,7 @@ function rowText(row: DbRow, text: string): string {
 /** One typed, editable cell; changes go straight into the note's frontmatter */
 function Cell({ row, prop, canEdit }: { row: DbRow; prop: DbProperty; canEdit: boolean }) {
   const save = (v: DbValue) => {
-    const note = vault.get(row.noteId);
+    const note = vault.full(row.noteId);
     if (note) void vault.update(note.id, { content: setCell(note.content, prop, v) });
   };
   return <PropertyField prop={prop} value={row.values[prop.name]} label={`${prop.name}: ${row.title}`} canEdit={canEdit} onSave={save} fill={(text) => rowText(row, text)} />;
@@ -124,7 +124,7 @@ function BoardView({ db, view, rows, canEdit }: { db: Database; view: DbView; ro
           onDragOver={(e) => canEdit && e.dataTransfer.types.includes('application/x-kladde-card') && e.preventDefault()}
           onDrop={(e) => {
             const id = e.dataTransfer.getData('application/x-kladde-card');
-            const note = id ? vault.get(id) : undefined;
+            const note = id ? vault.full(id) : undefined;
             if (!note || !canEdit) return;
             e.preventDefault();
             void vault.update(id, { content: setCell(note.content, group, lane.value || null) });
@@ -181,8 +181,9 @@ function SchemaSheet({ db, dbNote, folder, onClose }: { db: Database; dbNote: Lo
     const rename = (n: string) => renames.get(n) ?? n;
     // Values follow a renamed property in the notes of the folder
     if (renames.size) {
-      for (const n of vault.list()) {
-        if (n.access === 'read' || n.path.slice(0, n.path.lastIndexOf('/')) !== folder || n.id === dbNote.id) continue;
+      for (const entry of vault.list()) {
+        const n = vault.full(entry.id);
+        if (!n || n.access === 'read' || n.path.slice(0, n.path.lastIndexOf('/')) !== folder || n.id === dbNote.id) continue;
         const fm = readFrontmatterYaml(n.content);
         if (!fm) continue;
         const updates: Record<string, never | (typeof fm.data)[string] | undefined> = {};
@@ -320,7 +321,11 @@ export function DatabaseView({ folder, dbNote }: { folder: string; dbNote: Local
   if (!db) return null;
   const canEdit = dbNote.access !== 'read' && !readOnly;
   const view = db.views[Math.min(active, db.views.length - 1)];
-  const all = vault.list().filter((n) => n.access === 'owner' || n.id === dbNote.id || n.path.startsWith(`${folder}/`));
+  const all = vault
+    .list()
+    .filter((n) => n.access === 'owner' || n.id === dbNote.id || n.path.startsWith(`${folder}/`))
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n);
   const rows = applyView(db, view, databaseRows(db, folder, all));
   const hasLink = db.properties.some((p) => p.type === 'link');
 

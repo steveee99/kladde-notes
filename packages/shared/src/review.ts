@@ -5,6 +5,7 @@ import { PARA, RoleFolderMap, isProjectNote, projectTitleOf, roleOfFolder } from
 import { bucketOf, parseTasks } from './tasks.js';
 
 export interface ReviewNote extends LinkNote {
+  content: string;
   updatedAt: number;
   createdAt: number;
 }

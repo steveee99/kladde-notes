@@ -41,7 +41,7 @@ export function WebClipDialog({ initialUrl = '', title: givenTitle = '', selecti
   const [error, setError] = useState('');
   const bookmarklet = useRef<HTMLAnchorElement>(null);
   const link = url.trim();
-  const existing = link ? vault.list().find((n) => n.content.includes(`\nsource: ${link}\n`)) : undefined;
+  const existing = link ? vault.list().find((n) => vault.full(n.id)?.content.includes(`\nsource: ${link}\n`)) : undefined;
 
   // React warns about javascript: URLs in JSX, so the bookmarklet's address is set directly
   useEffect(() => {

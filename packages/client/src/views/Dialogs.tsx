@@ -295,7 +295,7 @@ function RecipeDialog({ initialUrl = '' }: { initialUrl?: string }) {
   const [error, setError] = useState('');
   const targetFolder = vault.features().recipe.folder;
   const link = url.trim();
-  const existing = link ? vault.list().find((n) => n.content.includes(`\nquelle: ${link}\n`)) : undefined;
+  const existing = link ? vault.list().find((n) => vault.full(n.id)?.content.includes(`\nquelle: ${link}\n`)) : undefined;
   const paste = async () => {
     try {
       const text = (await navigator.clipboard.readText()).trim();

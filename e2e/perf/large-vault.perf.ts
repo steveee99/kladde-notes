@@ -184,10 +184,28 @@ test('large vault', async ({ browser }, testInfo) => {
   const size = (await (await api.get(syncUrl)).body()).length;
   results[0].note = `${(size / 1e6).toFixed(1)} MB JSON`;
 
+  const SLO_TARGETS_MS: Record<string, number> = {
+    'first sync: stored and home shown': 5000,
+    'start from IndexedDB (reload until the folder tree is filled)': 800,
+    'open a note (until its text shows)': 500,
+    'search overlay: results for "garten budget"': 300,
+    'task page (load until first task)': 400,
+  };
+  const violations = results
+    .filter((r) => SLO_TARGETS_MS[r.name] !== undefined && r.ms > SLO_TARGETS_MS[r.name])
+    .map((r) => ({ name: r.name, ms: r.ms, targetMs: SLO_TARGETS_MS[r.name], overMs: r.ms - SLO_TARGETS_MS[r.name] }));
+
   const width = Math.max(...results.map((r) => r.name.length));
   const lines = results.map((r) => `${r.name.padEnd(width)}  ${String(r.ms).padStart(7)} ms  ${r.note ?? ''}`);
-  console.log(`\nLarge vault: ${NOTES} notes${ONLINE ? ' (online mode)' : ''} · ${testInfo.project.name}\n${lines.join('\n')}\n`);
-  fs.writeFileSync(out, JSON.stringify({ notes: NOTES, online: ONLINE, at: new Date().toISOString(), results }, null, 2));
-  await testInfo.attach('results', { body: JSON.stringify(results, null, 2), contentType: 'application/json' });
+  console.log(`\nLarge vault: ${NOTES} notes${ONLINE ? ' (online mode)' : ''} · ${testInfo.project.name}\n${lines.join('\n')}`);
+  if (violations.length) {
+    console.log(`\nSLO violations (${violations.length}):\n${violations.map((v) => `  - ${v.name}: ${v.ms} ms > ${v.targetMs} ms (+${v.overMs} ms)`).join('\n')}\n`);
+  } else {
+    console.log('\nSLO check: all targets met.\n');
+  }
+  const payload = { notes: NOTES, online: ONLINE, at: new Date().toISOString(), results, violations };
+  fs.writeFileSync(out, JSON.stringify(payload, null, 2));
+  await testInfo.attach('results', { body: JSON.stringify(payload, null, 2), contentType: 'application/json' });
   await context.close();
+  if (process.env.BENCH_SLO_FAIL === '1') expect(violations).toEqual([]);
 });

@@ -2,7 +2,7 @@ import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState 
 import { useModal } from '../lib/modal';
 import { CalendarCheck, CalendarDays, CalendarMonth, FileText, Flame, Home, Speed, Route, Inbox as InboxIcon, Kanban, ListChecks, Menu, Network, PanelLeftClose, PanelLeftOpen, Pencil, Search as SearchIcon, Share2, Tags, Users, X } from '../lib/icons';
 import { openSearch, SearchDialogHost } from './SearchDialog';
-import { isHiddenPath, APP_VERSION, INBOX_FOLDER, Me, projectTitleOf, splitPath } from '@kladde/shared';
+import { isHiddenPath, APP_VERSION, INBOX_FOLDER, Me, projectTitleOfMeta, splitPath } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { navigate, usePath, useSearch } from '../lib/router';
 import { toggleMaterialSidebarMode, useMaterialSidebarMode } from '../lib/sidebarMode';
@@ -136,7 +136,7 @@ function PresenceActivity({ me }: { me: Me }) {
   const first = presence.othersAt(me.id).find((o) => vault.get(o.noteId));
   if (!first) return null;
   const note = vault.get(first.noteId)!;
-  const title = projectTitleOf(note.path, note.content, vault.roleConfig());
+  const title = projectTitleOfMeta(note.path, note.meta, vault.roleConfig());
   const name = first.viewer.displayName || first.viewer.username;
   return (
     <button type="button" onClick={() => navigate(`/n/${note.id}`)} className="min-w-0 truncate rounded px-1 outline-none hover:bg-raised hover:text-text focus-visible:ring-2 focus-visible:ring-acc">

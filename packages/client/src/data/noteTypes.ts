@@ -47,12 +47,13 @@ export async function saveNoteType(space: string, note: LocalNote | null, type: 
     else await vault.create('', title, content);
     return;
   }
-  const current = vault.get(note.id);
+  const current = vault.full(note.id);
   if (!current) throw new Error(t('types.gone'));
   if (renames.size) {
     const names = new Set([type.name, ...type.aliases].map(noteTypeKey));
-    for (const n of vault.list()) {
-      if (n.partial || n.access === 'read' || spaceOf(n) !== space) continue;
+    for (const entry of vault.list()) {
+      const n = vault.full(entry.id);
+      if (!n || n.access === 'read' || spaceOf(n) !== space) continue;
       const name = customTypeOf(n.content);
       if (name === null || !names.has(noteTypeKey(name))) continue;
       const content = renameKeys(n.content, renames);

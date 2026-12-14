@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { forceCenter, forceCollide, forceLink, forceManyBody, forceSimulation, forceX, forceY, SimulationLinkDatum, SimulationNodeDatum } from 'd3-force';
 import type { GraphEdge, GraphFilter, GraphNode, GraphNoteKind, ParaRole } from '@kladde/shared';
-import { extractMeta, filterGraph, filterGraphData, isHiddenPath, projectTitleOf, roleOfFolder, splitPath } from '@kladde/shared';
+import { filterGraph, filterGraphData, isHiddenPath, projectTitleOfMeta, roleOfFolder, splitPath } from '@kladde/shared';
 import { Filter, LocateFixed, X } from '../lib/icons';
 import { Dropdown } from './Dropdown';
 import { useVault, vault } from '../data/vault';
@@ -543,7 +543,10 @@ export function GraphView() {
   };
   const filterKey = JSON.stringify(filter);
   const g = useMemo(() => {
-    if (!online) return filterGraph(vault.links(), notes, filter, roleConfig);
+    if (!online) {
+      const fullNotes = notes.map((n) => vault.full(n.id)).filter((n): n is NonNullable<typeof n> => !!n);
+      return filterGraph(vault.links(), fullNotes, filter, roleConfig);
+    }
     if (!remoteData) return { nodes: [], edges: [], orphans: 0 };
     return filterGraphData(
       remoteData,
@@ -575,7 +578,7 @@ export function GraphView() {
     () => {
       const all = new Set<string>();
       if (remoteData) for (const i of remoteData.info.values()) for (const x of i.tags) all.add(x);
-      else if (!online) for (const n of notes) for (const x of extractMeta(n.path, n.content).tags) all.add(x);
+      else if (!online) for (const n of notes) for (const x of n.meta.tags ?? []) all.add(x);
       return [...all].sort((a, b) => compareText(a, b, lang));
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -585,13 +588,13 @@ export function GraphView() {
     const remoteTitle = remoteTitles?.get(id);
     if (remoteTitle) return remoteTitle;
     const n = vault.get(id);
-    return n ? projectTitleOf(n.path, n.content, roleConfig) : '';
+    return n ? projectTitleOfMeta(n.path, n.meta, roleConfig) : '';
   };
   const noteOptions = useMemo(
     () =>
       (remoteData
         ? remoteData.nodes.map((n) => ({ value: n.id, label: n.title }))
-        : notes.filter((n) => !isHiddenPath(n.path)).map((n) => ({ value: n.id, label: projectTitleOf(n.path, n.content, roleConfig) || splitPath(n.path).name }))
+        : notes.filter((n) => !isHiddenPath(n.path)).map((n) => ({ value: n.id, label: projectTitleOfMeta(n.path, n.meta, roleConfig) || splitPath(n.path).name }))
       ).sort((a, b) => compareText(a.label, b.label, lang)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [version, lang, remoteData]

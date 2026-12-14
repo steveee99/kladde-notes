@@ -79,8 +79,8 @@ export function snapshotState(snap: RemoteSnapshot): RemoteState {
 
 /** The document as it is now (exports, embeds): the kept copy of a synced note, otherwise asked for live */
 export async function currentRemote(id: string): Promise<RemoteState> {
-  const note = vault.get(id);
-  const src = note && !note.partial ? remoteNoteOf(note.content) : null;
+  const note = vault.full(id);
+  const src = note ? remoteNoteOf(note.content) : null;
   if (!src?.sync) return fetchRemote(id);
   const snap = currentSnapshot(src, note!.remoteSnapshot);
   if (snap?.fetchedAt) return snapshotState(snap);

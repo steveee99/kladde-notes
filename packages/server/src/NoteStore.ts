@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { GroupInfo, GroupMoveRequest, GroupRole, canWriteInGroup, groupMovePath, NoteRelease, NoteReleaseInfo, ReleaseBump, NoteVersion, NoteVersionInfo, FolderPermissions, FolderShares, NoteAccess, NoteShare, NoteShares, PublicNote, type PublicSiteNote, isHiddenPath, PullResponse, PushChange, PushResult, SharedFolder, SYSTEM_PREFIX, SyncedNote, TrashEntry, MAX_NOTE_BYTES, MAX_EMBED_DEPTH, LinkIndex, PublicEmbed, cleanPath, cleanReleaseNote, assignTicketNumber, canTransition, isSchemaPath, isTicketContent, parseProject, runAutomations, setTicketFields, hasVariables, isVariablesPath, isNoteTypePath, noteTypesOf, findNoteType, customTypeOf, writeNoteType, propertyPosition, type NoteType, usedVariables, variableDefinitions, variableScope, type VariableDefinitions, type VariableScope, subtaskProgress, ticketEvents, ticketMeta, workflowStatus, type ProjectConfig, contentHash, embedsOf, extractMeta, numberedTicketId, parseGroupFeatures, fillReleasePlaceholders, formatSemVer, nextVersion, parseSemVer, publicRemoteContent, remoteNoteOf, type RemoteSource, type RemoteSnapshot, splitPath, renameWikiLinks } from '@kladde/shared';
+import { CatalogMeta, noteMeta, GroupInfo, GroupMoveRequest, GroupRole, canWriteInGroup, groupMovePath, NoteRelease, NoteReleaseInfo, ReleaseBump, NoteVersion, NoteVersionInfo, FolderPermissions, FolderShares, NoteAccess, NoteShare, NoteShares, PublicNote, type PublicSiteNote, isHiddenPath, PullResponse, PushChange, PushResult, SharedFolder, SYSTEM_PREFIX, SyncedNote, TrashEntry, MAX_NOTE_BYTES, MAX_EMBED_DEPTH, LinkIndex, PublicEmbed, cleanPath, cleanReleaseNote, assignTicketNumber, canTransition, isSchemaPath, isTicketContent, parseProject, runAutomations, setTicketFields, hasVariables, isVariablesPath, isNoteTypePath, noteTypesOf, findNoteType, customTypeOf, writeNoteType, propertyPosition, type NoteType, usedVariables, variableDefinitions, variableScope, type VariableDefinitions, type VariableScope, subtaskProgress, ticketEvents, ticketMeta, workflowStatus, type ProjectConfig, contentHash, embedsOf, extractMeta, numberedTicketId, parseGroupFeatures, fillReleasePlaceholders, formatSemVer, nextVersion, parseSemVer, publicRemoteContent, remoteNoteOf, type RemoteSource, type RemoteSnapshot, splitPath, renameWikiLinks } from '@kladde/shared';
 import { DataCipher, randomToken } from './crypto.js';
 import { transaction } from './db.js';
 
@@ -21,6 +21,7 @@ interface NoteRow {
   updated_at: number;
   deleted: number;
   payload: Uint8Array;
+  meta: Uint8Array | null;
 }
 
 interface VersionRow {
@@ -690,16 +691,28 @@ export class NoteStore {
     return source && { source, ownerId: row.owner_id, folder: splitPath(this.payload(row).path).folder };
   }
 
-  /** Paths of catalog entries by note id and seq: a light pull decrypts only notes that changed since the last one */
-  private catalogPaths = new Map<string, { seq: number; path: string }>();
+  private encryptMeta(id: string, path: string, content: string, updatedAt: number): Buffer {
+    return this.cipher.encryptJson({ path, meta: noteMeta(path, content, { updatedAt }) }, `note-meta:${id}`);
+  }
 
-  /** A note as a catalog entry (light pull): path, version and access from the cache when the note did not change */
+  /** Paths and metadata of catalog entries by note id and seq: a light pull decrypts only notes that changed since the last one */
+  private catalogCache = new Map<string, { seq: number; path: string; meta: CatalogMeta }>();
+
+  /** A note as a catalog entry (light pull): path, version, access and metadata without decrypting the note payload */
   private catalogEntry(row: NoteRow, access: NoteAccess, owner?: string, ownerAvatar?: string | null): SyncedNote {
-    const hit = this.catalogPaths.get(row.id);
-    if (!hit || hit.seq !== row.seq || row.deleted) {
+    if (row.deleted || !row.meta || this.versioningOn(row.id)) {
       const full = this.toSynced(row, access, owner, ownerAvatar);
-      if (!row.deleted && !full.versioning) this.catalogPaths.set(row.id, { seq: row.seq, path: full.path });
+      if (!row.deleted && !full.path.startsWith(SYSTEM_PREFIX)) {
+        full.meta = noteMeta(full.path, full.content, { updatedAt: full.updatedAt });
+      }
       return full;
+    }
+    let hit = this.catalogCache.get(row.id);
+    if (!hit || hit.seq !== row.seq) {
+      const stored = this.cipher.decryptJson<{ path: string; meta: CatalogMeta }>(row.meta, `note-meta:${row.id}`);
+      if (stored.path.startsWith(SYSTEM_PREFIX)) return this.toSynced(row, access, owner, ownerAvatar);
+      hit = { seq: row.seq, path: stored.path, meta: stored.meta };
+      this.catalogCache.set(row.id, hit);
     }
     return {
       id: row.id,
@@ -710,9 +723,43 @@ export class NoteStore {
       updatedAt: row.updated_at,
       deleted: false,
       access,
+      partial: true,
+      meta: hit.meta,
       ...(owner ? { owner } : {}),
       ...(ownerAvatar ? { ownerAvatar: `/api/avatars/${ownerAvatar}` } : {}),
     };
+  }
+
+  private backfillPromise: Promise<number> | null = null;
+
+  /**
+   * Populates encrypted `notes.meta` for existing non-deleted notes that predate migration v36.
+   * Runs in small batches with event-loop yields so normal requests stay responsive.
+   */
+  backfillMeta(opts: { batchSize?: number } = {}): Promise<number> {
+    if (this.backfillPromise) return this.backfillPromise;
+    const batchSize = Math.max(1, opts.batchSize ?? 100);
+    this.backfillPromise = (async () => {
+      let total = 0;
+      const select = this.db.prepare('SELECT id, updated_at, payload FROM notes WHERE deleted = 0 AND meta IS NULL LIMIT ?');
+      const update = this.db.prepare('UPDATE notes SET meta = ? WHERE id = ? AND meta IS NULL');
+      while (true) {
+        const rows = select.all(batchSize) as unknown as Pick<NoteRow, 'id' | 'updated_at' | 'payload'>[];
+        if (!rows.length) break;
+        transaction(this.db, () => {
+          for (const row of rows) {
+            const p = this.cipher.decryptJson<Payload>(row.payload, `note:${row.id}`);
+            update.run(this.encryptMeta(row.id, p.path, p.content, row.updated_at), row.id);
+            total++;
+          }
+        });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+      return total;
+    })().finally(() => {
+      this.backfillPromise = null;
+    });
+    return this.backfillPromise;
   }
 
   private pullAll(userId: string, since: number, light: boolean): PullResponse {
@@ -837,9 +884,10 @@ export class NoteStore {
           }
           const seq = this.nextSeq();
           const createdAt = Math.min(Number(change.createdAt) || now, now);
+          const meta = change.deleted ? null : this.encryptMeta(change.id, path, content, updatedAt);
           this.db
-            .prepare('INSERT INTO notes (id, owner_id, version, seq, created_at, updated_at, deleted, payload) VALUES (?, ?, 1, ?, ?, ?, ?, ?)')
-            .run(change.id, ownerId, seq, createdAt, updatedAt, change.deleted ? 1 : 0, this.cipher.encryptJson({ path, content }, `note:${change.id}`));
+            .prepare('INSERT INTO notes (id, owner_id, version, seq, created_at, updated_at, deleted, payload, meta) VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?)')
+            .run(change.id, ownerId, seq, createdAt, updatedAt, change.deleted ? 1 : 0, this.cipher.encryptJson({ path, content }, `note:${change.id}`), meta);
           if (!change.deleted) this.recordVersion(change.id, path, content, now);
           const shares = ownerId === userId ? folderShares() : this.folderSharesOf(ownerId);
           const added = change.deleted ? [] : this.applyFolderShares(ownerId, change.id, path, seq, shares);
@@ -873,9 +921,10 @@ export class NoteStore {
           flow = rest;
         }
         const seq = this.nextSeq();
+        const meta = deleted ? null : this.encryptMeta(row.id, path, content, updatedAt);
         this.db
-          .prepare('UPDATE notes SET version = version + 1, seq = ?, updated_at = ?, deleted = ?, payload = ? WHERE id = ?')
-          .run(seq, updatedAt, deleted ? 1 : 0, this.cipher.encryptJson({ path, content: deleted ? '' : content }, `note:${row.id}`), row.id);
+          .prepare('UPDATE notes SET version = version + 1, seq = ?, updated_at = ?, deleted = ?, payload = ?, meta = ? WHERE id = ?')
+          .run(seq, updatedAt, deleted ? 1 : 0, this.cipher.encryptJson({ path, content: deleted ? '' : content }, `note:${row.id}`), meta, row.id);
         // A deleted note goes to its owner's trash (history kept until it is purged); system notes are gone for good
         if (deleted && !old.path.startsWith(SYSTEM_PREFIX)) this.toTrash(row, userId, old.path, content || old.content, change, now);
         else if (deleted) this.db.prepare('DELETE FROM note_versions WHERE note_id = ?').run(row.id);
@@ -1030,9 +1079,10 @@ export class NoteStore {
         taken.add(path);
         const now = Date.now();
         const seq = this.nextSeq();
+        const meta = this.encryptMeta(noteId, path, p.content, now);
         this.db
-          .prepare('UPDATE notes SET version = version + 1, seq = ?, updated_at = ?, deleted = 0, payload = ? WHERE id = ?')
-          .run(seq, now, this.cipher.encryptJson({ path, content: p.content }, `note:${noteId}`), noteId);
+          .prepare('UPDATE notes SET version = version + 1, seq = ?, updated_at = ?, deleted = 0, payload = ?, meta = ? WHERE id = ?')
+          .run(seq, now, this.cipher.encryptJson({ path, content: p.content }, `note:${noteId}`), meta, noteId);
         this.db.prepare('DELETE FROM trash WHERE note_id = ?').run(noteId);
         this.recordVersion(noteId, path, p.content, now);
         const added = t.owner_id === userId ? this.applyFolderShares(userId, noteId, path, seq, (cached ??= this.folderSharesOf(userId))) : [];
@@ -1535,9 +1585,10 @@ export class NoteStore {
         const before = this.audience(row);
         // Single shares and folder shares lose their effect, public links end
         this.dropShares(id, seq);
+        const meta = this.encryptMeta(id, path, p.content, now);
         this.db
-          .prepare('UPDATE notes SET owner_id = ?, version = version + 1, seq = ?, updated_at = ?, payload = ? WHERE id = ?')
-          .run(groupId, seq, now, this.cipher.encryptJson({ path, content: p.content }, `note:${id}`), id);
+          .prepare('UPDATE notes SET owner_id = ?, version = version + 1, seq = ?, updated_at = ?, payload = ?, meta = ? WHERE id = ?')
+          .run(groupId, seq, now, this.cipher.encryptJson({ path, content: p.content }, `note:${id}`), meta, id);
         if (path !== p.path) this.recordVersion(id, path, p.content, now);
         const after = this.getRow(id)!;
         // Gone from the old owner's space (export mirror), new in the group's

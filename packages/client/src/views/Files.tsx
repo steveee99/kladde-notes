@@ -100,7 +100,9 @@ export function FilesView() {
   const localUsage = useMemo(() => {
     const map = new Map<string, AttachmentNoteRef[]>();
     const rc = vault.roleConfig();
-    for (const n of vault.list()) {
+    for (const entry of vault.list()) {
+      const n = vault.full(entry.id);
+      if (!n) continue;
       const ids = new Set<string>();
       for (const m of n.content.matchAll(FILE_ID_RE)) ids.add(m[1]);
       if (!ids.size) continue;

@@ -160,8 +160,9 @@ export function HomeView() {
   const features = vault.features();
   const dailyNote = features.daily.enabled ? vault.findDailyNote() : undefined;
   const showDailyBtn = features.daily.enabled && (!locked || !!dailyNote);
+  const ownFull = own.map((n) => vault.full(n.id)).filter((n): n is NonNullable<ReturnType<typeof vault.full>> => !!n);
   const projects = features.para.enabled
-    ? projectsOf(own, new Date(), roleConfig).sort((a, b) => (a.status === b.status ? b.updatedAt - a.updatedAt : a.status === 'aktiv' ? -1 : 1))
+    ? projectsOf(ownFull, new Date(), roleConfig).sort((a, b) => (a.status === b.status ? b.updatedAt - a.updatedAt : a.status === 'aktiv' ? -1 : 1))
     : [];
   const todayStr = toDateString(new Date());
   const inboxCount = own.filter((n) => splitPath(n.path).folder === INBOX_FOLDER).length;
@@ -285,7 +286,7 @@ export function HomeView() {
                   {inboxNotes.slice(0, 4).map((n) => (
                     <li key={n.id} className="flex items-center gap-3 border-b border-line px-3.5 py-2 last:border-b-0">
                       <button type="button" className="min-w-0 flex-1 text-left outline-none focus-visible:underline" onClick={() => navigate(`/n/${n.id}`)}>
-                        <span className="block truncate text-body-m text-text">{projectTitleOf(n.path, n.content, roleConfig)}</span>
+                        <span className="block truncate text-body-m text-text">{projectTitleOf(n.path, vault.full(n.id)?.content ?? '', roleConfig)}</span>
                         <span className="block font-mono text-[11px] text-muted">{when(n.updatedAt)}</span>
                       </button>
                       <button type="button" className="chip shrink-0" onClick={() => navigate('/inbox')}>
@@ -455,7 +456,7 @@ export function HomeView() {
                     <tr key={n.id} className="cursor-pointer border-b border-line last:border-b-0 hover:bg-raised/60" onClick={() => navigate(`/n/${n.id}`)}>
                       <td className="truncate px-3.5 py-2">
                         <a href={`/n/${n.id}`} onClick={(e) => e.preventDefault()} className="text-text no-underline outline-none focus-visible:underline">
-                          {projectTitleOf(n.path, n.content, roleConfig)}
+                          {projectTitleOf(n.path, vault.full(n.id)?.content ?? '', roleConfig)}
                         </a>
                       </td>
                       <td className="hidden truncate px-3 py-2 text-muted sm:table-cell">{n.group ? vault.groups.find((g) => g.id === n.group)?.name ?? '' : folder.replace(/\//g, ' / ')}</td>

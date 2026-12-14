@@ -40,7 +40,8 @@ const memo = new NoteMemo<CockpitDashboard | null>((n) => parseDashboardNote(n.c
 /** Dashboard notes on the device: the own space first, then the groups' (each at the top of its space) */
 function dashboardNotes(): LocalNote[] {
   return [...vault.notes.values()]
-    .filter((n) => !n.deleted && isDashboardPath(n.path) && splitPath(n.path).folder === '' && (n.group ? true : n.access === 'owner'))
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n && isDashboardPath(n.path) && splitPath(n.path).folder === '' && (n.group ? true : n.access === 'owner'))
     .sort((a, b) => (!!a.group === !!b.group ? a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1) : a.group ? 1 : -1));
 }
 

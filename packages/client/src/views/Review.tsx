@@ -39,7 +39,7 @@ function NoteLinks({ ids }: { ids: string[] }) {
         return n ? (
           <li key={id} className="max-w-full">
             <button className="chip max-w-full px-3 py-1" onClick={() => navigate(`/n/${id}`)}>
-              <span className="truncate">{projectTitleOf(n.path, n.content, rc)}</span>
+              <span className="truncate">{projectTitleOf(n.path, vault.full(n.id)?.content ?? '', rc)}</span>
             </button>
           </li>
         ) : null;
@@ -78,7 +78,12 @@ export function ReviewView() {
       </PageBody>
     );
   }
-  const r = buildReview(vault.list().filter((n) => n.access === 'owner' && !isHiddenPath(n.path)), Date.now(), 30, vault.roleConfig(), {
+  const ownFull = vault
+    .list()
+    .filter((n) => n.access === 'owner' && !isHiddenPath(n.path))
+    .map((n) => vault.full(n.id))
+    .filter((n): n is NonNullable<ReturnType<typeof vault.full>> => !!n);
+  const r = buildReview(ownFull, Date.now(), 30, vault.roleConfig(), {
     orphanExcludeFolders: features.daily.enabled ? [features.daily.folder] : [],
   });
   const ORPHANS_SHOWN = 24;

@@ -25,7 +25,7 @@ interface Deps {
 export function embeddingNotes(notes: LinkNote[]): Map<string, AttachmentNoteRef[]> {
   const map = new Map<string, AttachmentNoteRef[]>();
   for (const n of notes) {
-    if (n.path.startsWith(SYSTEM_PREFIX)) continue;
+    if (n.path.startsWith(SYSTEM_PREFIX) || !n.content) continue;
     const ids = new Set<string>();
     for (const m of n.content.matchAll(FILE_URL_RE)) ids.add(m[1]);
     if (!ids.size) continue;

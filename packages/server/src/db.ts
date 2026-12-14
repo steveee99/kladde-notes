@@ -689,6 +689,13 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 36,
+    description: 'Cached encrypted catalog metadata per note for light pulls in online mode',
+    up: (db) => {
+      db.exec('ALTER TABLE notes ADD COLUMN meta BLOB');
+    },
+  },
 ];
 
 /** The schema version this build migrates to */

@@ -218,7 +218,9 @@ interface IndexedDoc {
   grams: Map<string, number>;
 }
 
-function indexNote(note: LinkNote): IndexedDoc {
+type SemanticNote = LinkNote & { content: string };
+
+function indexNote(note: SemanticNote): IndexedDoc {
   const meta = extractMeta(note.path, note.content);
   const { body } = parseFrontmatter(note.content);
   const { headings, plain } = cleanMarkdownForSearch(body);
@@ -340,7 +342,7 @@ function bestSnippet(plainBody: string, title: string, queryStems: Map<string, n
 }
 
 /** Indexed notes of earlier searches (shared with the corpora, so no extra memory), and the last link index, so a search only indexes changed notes */
-const docMemo = new NoteMemo<IndexedDoc, LinkNote>(indexNote);
+const docMemo = new NoteMemo<IndexedDoc, SemanticNote>(indexNote);
 let lastIndex: LinkIndex | null = null;
 
 /** Document frequencies over a set of notes, updated note by note instead of recounted for every search */
@@ -407,7 +409,7 @@ function corpusFor(key: string, docs: IndexedDoc[]): Corpus {
  * Combines BM25 over stemmed fields, German compound/subword matching,
  * character n-gram TF-IDF similarity, bilingual concept clusters, and WikiLink context.
  */
-export function semanticSearch(query: string, notes: LinkNote[], options: SemanticSearchOptions = {}): SemanticSearchHit[] {
+export function semanticSearch(query: string, notes: SemanticNote[], options: SemanticSearchOptions = {}): SemanticSearchHit[] {
   const trimmed = query.trim();
   if (!trimmed || !notes.length) return [];
 
@@ -617,7 +619,7 @@ class IdfMap {
  * The query that finds notes related to `note` (#84: "Related notes"): its title, tags, link targets, headings and the opening of its text,
  * so the semantic search compares the note's topics with the others.
  */
-export function relatedQuery(note: LinkNote): string {
+export function relatedQuery(note: SemanticNote): string {
   const meta = extractMeta(note.path, note.content);
   const { body } = parseFrontmatter(note.content);
   const headings = [...body.matchAll(/^#{1,3}[ \t]+(\S.*)$/gm)].map((m) => m[1]).slice(0, 8);
@@ -627,7 +629,7 @@ export function relatedQuery(note: LinkNote): string {
 }
 
 /** Notes related to `note` among `notes` (the note itself left out), most similar first */
-export function relatedNotes(note: LinkNote, notes: LinkNote[], options: SemanticSearchOptions = {}): SemanticSearchHit[] {
+export function relatedNotes(note: SemanticNote, notes: SemanticNote[], options: SemanticSearchOptions = {}): SemanticSearchHit[] {
   const query = relatedQuery(note);
   const limit = options.limit ?? 6;
   const hits = semanticSearch(query, notes, { ...options, limit: limit + 1, minScore: options.minScore ?? 0.1 }).filter((h) => h.note.id !== note.id);

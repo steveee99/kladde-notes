@@ -1,8 +1,10 @@
 import { useSyncExternalStore } from 'react';
-import type { ActivityNews, NotePerson, NotificationItem, NotificationList } from '@kladde/shared';
+import type { ActivityNews, CatalogMeta, NotePerson, NotificationItem, NotificationList } from '@kladde/shared';
 import { variablesOfFolder } from './variables';
 import {
   HUMAN_ACTOR,
+  NoteMemo,
+  noteMeta,
   actorId,
   addVerification,
   adoptedContent,
@@ -76,7 +78,6 @@ import {
   FOLDER_ICONS_SETTING,
   ICON_KEY,
   normalizeFolderIcons,
-  noteIconOf,
   renameFolderIcons,
   dailyDueResolver,
   toDateString,
@@ -119,7 +120,7 @@ import { compareText, getLang, locale, t } from '../lib/i18n';
 import { isReadOnly } from '../lib/readOnly';
 import { HOME_LAYOUT_SETTING, normalizeHomeLayout, type HomeLayout } from '../lib/homeLayout';
 import { clientId, presence } from '../lib/presence';
-import { LocalDb, LocalNote, openLocalDb } from './db';
+import { LocalDb, LocalNote, CatalogNote, openLocalDb } from './db';
 import { welcomeNotes } from './welcome';
 
 /** Online mode: texts of opened notes kept on the device; older ones go back to catalog entries */
@@ -170,8 +171,33 @@ export interface DeletedNotes {
   batch: string;
 }
 
+const catalogMetaMemo = new NoteMemo<CatalogMeta, LocalNote>((n) => noteMeta(n.path, n.content, { updatedAt: n.updatedAt }));
+
+export function isLocalNote(n: CatalogNote | LocalNote): n is LocalNote {
+  return !n.partial && typeof (n as LocalNote).content === 'string';
+}
+
+function withMeta(n: LocalNote): LocalNote {
+  return { ...n, meta: catalogMetaMemo.get(n, String(n.updatedAt)) };
+}
+
+function fromSynced(s: SyncedNote, extra?: Partial<LocalNote>): LocalNote {
+  const base: LocalNote = { ...s, dirty: false, meta: s.meta ?? noteMeta(s.path, s.content, { updatedAt: s.updatedAt }), ...extra };
+  return withMeta(base);
+}
+
+function catalogFromSynced(s: SyncedNote): CatalogNote {
+  const { content: _c, remoteSnapshot: _r, ...rest } = s;
+  return {
+    ...rest,
+    partial: true,
+    dirty: false,
+    meta: s.meta ?? { title: splitPath(s.path).name, updatedAt: s.updatedAt },
+  };
+}
+
 class Vault {
-  notes = new Map<string, LocalNote>();
+  notes = new Map<string, CatalogNote | LocalNote>();
   state: SyncState = 'idle';
   message = '';
   lastSync: number | null = null;
@@ -221,7 +247,7 @@ class Vault {
   async replaceEverywhere(search: string, replacement: string): Promise<number> {
     let n = 0;
     for (const note of [...this.notes.values()]) {
-      if (note.deleted || !note.content.includes(search)) continue;
+      if (note.deleted || !isLocalNote(note) || !note.content.includes(search)) continue;
       n++;
       if (note.access === 'read') continue;
       await this.put({ ...note, content: note.content.split(search).join(replacement), updatedAt: Date.now(), dirty: true });
@@ -232,7 +258,7 @@ class Vault {
 
   /** True when some note (also one shared read-only) contains the text */
   mentions(search: string): boolean {
-    for (const note of this.notes.values()) if (!note.deleted && note.content.includes(search)) return true;
+    for (const note of this.notes.values()) if (!note.deleted && isLocalNote(note) && note.content.includes(search)) return true;
     return false;
   }
 
@@ -261,7 +287,9 @@ class Vault {
     const db = await openLocalDb(userId, this.online);
     if (this.userId !== userId) return;
     this.db = db;
-    for (const n of await this.db.getAll('notes')) this.notes.set(n.id, n);
+    for (const n of await this.db.getAll('notes')) {
+      this.notes.set(n.id, n.meta ? n : withMeta(n));
+    }
     this.sharedFolders = ((await this.db.get('meta', 'sharedFolders')) as SharedFolder[] | undefined) ?? [];
     this.groups = ((await this.db.get('meta', 'groups')) as GroupInfo[] | undefined) ?? [];
     // Together with the emit below: a render in between would keep an empty folder list for this stamp
@@ -392,18 +420,28 @@ class Vault {
   }
 
   /**
+   * The note with its text when already loaded in memory; `undefined` when missing, deleted or still a catalog entry.
+   * Code that needs `content` must use `full(id)` or `ensureFull(id)` rather than `get(id)`.
+   */
+  full(id: string): LocalNote | undefined {
+    const n = this.notes.get(id);
+    return n && !n.deleted && isLocalNote(n) ? n : undefined;
+  }
+
+  /**
    * The note with its text: fetched from the server when the device has only its catalog entry, then kept (up to
    * MAX_CACHED notes). Rejects when the server cannot be reached.
    */
   ensureFull(id: string): Promise<LocalNote | undefined> {
     const note = this.notes.get(id);
-    if (!note || !note.partial) return Promise.resolve(note);
+    if (!note) return Promise.resolve(undefined);
+    if (isLocalNote(note)) return Promise.resolve(note);
     const running = this.fetching.get(id);
     if (running) return running;
     const p = this.fetchFull([id])
       .then(async () => {
         await this.evictCached();
-        return this.notes.get(id);
+        return this.full(id);
       })
       .finally(() => this.fetching.delete(id));
     this.fetching.set(id, p);
@@ -416,8 +454,7 @@ class Vault {
    */
   private async withText(id: string): Promise<LocalNote | undefined> {
     if (this.notes.get(id)?.partial) await this.ensureFull(id).catch(() => {});
-    const note = this.get(id);
-    return note?.partial ? undefined : note;
+    return this.full(id);
   }
 
   /** Starts loading a note's text in the background (embeds, previews) */
@@ -437,22 +474,26 @@ class Vault {
         if (local.dirty) {
           // Moved or deleted here before the text came: the text joins the pending change
           const { partial: _p, ...rest } = local;
-          full.push({ ...rest, content: server.content, version: server.version, base: server.content, basePath: server.path, cachedAt: now });
-        } else full.push(opts.keep ? { ...server, dirty: false } : { ...server, dirty: false, cachedAt: now });
+          full.push(withMeta({ ...rest, content: server.content, version: server.version, base: server.content, basePath: server.path, cachedAt: now }));
+        } else full.push(fromSynced(server, opts.keep ? {} : { cachedAt: now }));
       }
       await this.storeMany(full);
     }
   }
 
   /** Writes many notes to memory and IndexedDB in one transaction with one update (#64); catalog entries stay in memory */
-  private async storeMany(list: LocalNote[], removed: string[] = []): Promise<void> {
+  private async storeMany(list: (CatalogNote | LocalNote)[], removed: string[] = []): Promise<void> {
     if (!list.length && !removed.length) return;
     for (const n of list) this.notes.set(n.id, n);
     this.pathStamp++;
     this.emit();
     if (!this.db) return;
     const tx = this.db.transaction('notes', 'readwrite');
-    await Promise.all([...list.map((n) => (n.partial && !n.dirty ? tx.store.delete(n.id) : tx.store.put(n))), ...removed.map((id) => tx.store.delete(id)), tx.done]);
+    await Promise.all([
+      ...list.map((n) => (n.partial && !n.dirty ? tx.store.delete(n.id) : tx.store.put(isLocalNote(n) ? n : ({ ...n, content: '' } as LocalNote)))),
+      ...removed.map((id) => tx.store.delete(id)),
+      tx.done,
+    ]);
   }
 
   /** `pathStamp` of the last look at the database folders (online mode) */
@@ -466,7 +507,7 @@ class Vault {
   private async loadDatabaseFolders(): Promise<void> {
     const stamp = this.pathStamp;
     if (this.databaseStamp === stamp) return;
-    const spaceOf = (n: LocalNote) => (n.group ? `g:${n.group}` : n.owner ? `u:${n.owner}` : '');
+    const spaceOf = (n: CatalogNote) => (n.group ? `g:${n.group}` : n.owner ? `u:${n.owner}` : '');
     const databases = [...this.notes.values()].filter((n) => !n.deleted && isSchemaPath(n.path));
     if (!databases.length) {
       this.databaseStamp = stamp;
@@ -481,7 +522,7 @@ class Vault {
       const key = `${spaceOf(d)}|${splitPath(d.path).folder}`;
       folders.add(key);
       // Not for a table over the whole space (at the top with subfolders): that would load every note
-      if (splitPath(d.path).folder && parseDatabase(this.notes.get(d.id)?.content ?? '')?.subfolders) deep.add(key);
+      if (splitPath(d.path).folder && parseDatabase(this.full(d.id)?.content ?? '')?.subfolders) deep.add(key);
     }
     /** A folder inside a database that takes in its subfolders */
     const inDeep = (space: string, folder: string) => {
@@ -531,7 +572,7 @@ class Vault {
 
   /** Keeps the texts of at most MAX_CACHED opened notes; the ones opened longest ago become catalog entries again */
   private async evictCached(): Promise<void> {
-    const cached = [...this.notes.values()].filter((n) => n.cachedAt && !n.partial);
+    const cached = [...this.notes.values()].filter((n): n is LocalNote => isLocalNote(n) && !!n.cachedAt);
     if (cached.length <= MAX_CACHED) return;
     cached.sort((a, b) => (a.cachedAt ?? 0) - (b.cachedAt ?? 0));
     const slim = cached
@@ -552,14 +593,14 @@ class Vault {
   // ------------------------------------------------------------------ queries
 
   /** Visible notes (no system notes, no deleted ones) */
-  list(): LocalNote[] {
+  list(): CatalogNote[] {
     // Kept until the next change: many views ask on every render (#64). Callers filter or copy before sorting
     if (this.listCache?.version !== this.version) this.listCache = { version: this.version, notes: [...this.notes.values()].filter((n) => !n.deleted && !n.path.startsWith(SYSTEM_PREFIX)) };
     return this.listCache.notes;
   }
-  private listCache: { version: number; notes: LocalNote[] } | null = null;
+  private listCache: { version: number; notes: CatalogNote[] } | null = null;
 
-  get(id: string): LocalNote | undefined {
+  get(id: string): CatalogNote | undefined {
     const n = this.notes.get(id);
     return n && !n.deleted ? n : undefined;
   }
@@ -580,7 +621,7 @@ class Vault {
   folders(): string[] {
     const lang = getLang();
     // Depends only on the paths and the stored folder list, not on texts: typing keeps it
-    const stored = this.notes.get(this.foldersNoteId())?.content;
+    const stored = this.full(this.foldersNoteId())?.content;
     const c = this.foldersCache;
     if (c && c.stamp === this.pathStamp && c.stored === stored && c.lang === lang) return c.folders;
     // Shared between callers: frozen, so nobody changes it by accident
@@ -595,7 +636,7 @@ class Vault {
       const parts = folder.split('/').filter(Boolean);
       for (let i = 1; i <= parts.length; i++) set.add(parts.slice(0, i).join('/'));
     };
-    const note = this.notes.get(this.foldersNoteId());
+    const note = this.full(this.foldersNoteId());
     if (note) {
       try {
         for (const f of JSON.parse(note.content) as string[]) addWithParents(f);
@@ -618,39 +659,16 @@ class Vault {
    */
   links(): LinkIndex {
     if (!this.indexCache || this.indexCache.version !== this.version) {
-      // Online mode: only the notes whose text is here; links to the others resolve through the catalog (their names
-      // and paths), backlinks and mentions come from the server (`onlineBacklinks`)
-      const notes = this.online ? this.list().filter((n) => !n.partial) : this.list();
-      const index = new LinkIndex(notes, this.roleConfig(), this.indexCache?.index);
-      if (this.online) index.fallback = (link) => this.catalogResolve(link);
+      const index = new LinkIndex(this.list(), this.roleConfig(), this.indexCache?.index as LinkIndex<CatalogNote> | undefined);
       this.indexCache = { version: this.version, index };
     }
     return this.indexCache.index;
   }
 
-  /** Bumped when a note is added, removed, moved or renamed: the catalog lookup is built again only then */
+  /** Bumped when a note is added, removed, moved or renamed */
   private pathStamp = 0;
-  private catalogCache: { stamp: number; byName: Map<string, string>; byPath: Map<string, string> } | null = null;
 
-  /** Online mode: a link by name or path to a note the device holds only as a catalog entry */
-  private catalogResolve(link: string): string | null {
-    if (this.catalogCache?.stamp !== this.pathStamp) {
-      const byName = new Map<string, string>();
-      const byPath = new Map<string, string>();
-      for (const n of this.notes.values()) {
-        if (n.deleted || n.path.startsWith(SYSTEM_PREFIX)) continue;
-        const path = n.path.replace(/\.md$/i, '').toLowerCase();
-        byPath.set(path, n.id);
-        const name = path.slice(path.lastIndexOf('/') + 1);
-        if (!byName.has(name)) byName.set(name, n.id);
-      }
-      this.catalogCache = { stamp: this.pathStamp, byName, byPath };
-    }
-    const key = link.trim().toLowerCase().replace(/^\.?\/+/, '').replace(/\.md$/, '');
-    return this.catalogCache.byName.get(key) ?? this.catalogCache.byPath.get(key) ?? null;
-  }
-
-  findByTitle(title: string): LocalNote | undefined {
+  findByTitle(title: string): CatalogNote | undefined {
     const id = this.links().resolve(title);
     if (id) return this.get(id);
     const t = title.trim().toLowerCase();
@@ -659,27 +677,29 @@ class Vault {
 
   // ------------------------------------------------------------------ edits
 
-  private async put(note: LocalNote) {
+  private async put(note: CatalogNote | LocalNote) {
     const previous = this.notes.get(note.id);
-    // Online mode: a catalog entry has no text, so a text computed from it would replace the real one. Code that
-    // changes a text loads the note first (`ensureFull`); a path change or deletion goes out without the text
-    if (note.partial && previous?.partial && note.content !== previous.content) note = { ...note, content: previous.content };
+    if (isLocalNote(note)) note = withMeta(note);
     if (!previous || previous.path !== note.path || previous.deleted !== note.deleted) this.pathStamp++;
     if (!note.dirty) {
       // Synced: the content itself is the base
-      if (note.base !== undefined || note.basePath !== undefined) {
-        const { base: _base, basePath: _basePath, ...rest } = note;
-        note = rest;
+      if ('base' in note || note.basePath !== undefined) {
+        const { base: _base, basePath: _basePath, ...rest } = note as LocalNote;
+        note = isLocalNote(note) ? (rest as LocalNote) : (rest as CatalogNote);
       }
-    } else if (note.base === undefined && note.version > 0) {
+    } else if (note.version > 0 && ((isLocalNote(note) && note.base === undefined) || (!isLocalNote(note) && note.basePath === undefined))) {
       // First local edit since the last sync: remember what it started from (for merging with others' edits)
       const before = this.notes.get(note.id);
-      if (before && !before.dirty && before.version === note.version) note = { ...note, base: before.content, basePath: before.path };
+      if (before && !before.dirty && before.version === note.version) {
+        note = isLocalNote(note) && isLocalNote(before)
+          ? { ...note, base: before.content, basePath: before.path }
+          : { ...note, basePath: before.path };
+      }
     }
     this.notes.set(note.id, note);
     this.emit();
     if (note.partial && !note.dirty) await this.db?.delete('notes', note.id);
-    else await this.db?.put('notes', note);
+    else await this.db?.put('notes', isLocalNote(note) ? note : ({ ...note, content: '' } as LocalNote));
   }
 
   /** A free path for `title` in `folder` of one space (own notes, one other owner's space, or a group) */
@@ -697,7 +717,11 @@ class Vault {
     if (isReadOnly()) throw new Error(t('vault.readOnlyError'));
     // A new empty note in a database folder (#76) starts with the properties prefilled
     if (content === '' && folder) {
-      const dbNote = findDatabaseNote(folder, this.list().filter((n) => n.access === 'owner' && !n.group));
+      const dbEntries = this.list()
+        .filter((n) => n.access === 'owner' && !n.group)
+        .map((n) => this.full(n.id))
+        .filter((n): n is LocalNote => !!n);
+      const dbNote = findDatabaseNote(folder, dbEntries);
       const db = dbNote && parseDatabase(dbNote.content);
       if (db && !isDatabasePath(`${folder}/${title}.md`)) content = this.newRowContent(dbNote.content, db, title, this.features().tickets.enabled);
     }
@@ -715,9 +739,10 @@ class Vault {
     if (isReadOnly()) throw new Error(t('vault.readOnlyError'));
     if (!shared.canCreate) throw new Error(t('vault.sharedNoCreate'));
     const now = Date.now();
+    const path = this.uniquePath(shared.folder, title, undefined, `user:${shared.owner}`);
     const note: LocalNote = {
       id: newId(),
-      path: this.uniquePath(shared.folder, title, undefined, `user:${shared.owner}`),
+      path,
       content,
       version: 0,
       createdAt: now,
@@ -727,6 +752,7 @@ class Vault {
       owner: shared.owner,
       ...(shared.canDelete ? { canDelete: true } : {}),
       dirty: true,
+      meta: noteMeta(path, content, { updatedAt: now }),
     };
     await this.put(note);
     this.schedule();
@@ -740,7 +766,7 @@ class Vault {
   }
 
   /** Visible notes of a group */
-  groupNotes(groupId: string): LocalNote[] {
+  groupNotes(groupId: string): CatalogNote[] {
     return this.list().filter((n) => n.group === groupId);
   }
 
@@ -760,7 +786,7 @@ class Vault {
   }
 
   /** A group note the user may rename, move and delete (owners and editors of the group) */
-  managesGroupNote(note: LocalNote): boolean {
+  managesGroupNote(note: CatalogNote): boolean {
     return !!note.group && note.access === 'write' && canWriteInGroup(this.group(note.group)?.role);
   }
 
@@ -771,14 +797,18 @@ class Vault {
     if (!group || !canWriteInGroup(group.role)) throw new Error(t('groups.noWrite'));
     // A new empty note in a group database or project starts with its properties too
     if (content === '' && folder && !isDatabasePath(`${folder}/${title}.md`)) {
-      const dbNote = findDatabaseNote(folder, this.groupNotes(groupId));
+      const dbEntries = this.groupNotes(groupId)
+        .map((n) => this.full(n.id))
+        .filter((n): n is LocalNote => !!n);
+      const dbNote = findDatabaseNote(folder, dbEntries);
       const db = dbNote && parseDatabase(dbNote.content);
       if (db) content = this.newRowContent(dbNote.content, db, title, !!group.features?.tickets);
     }
     const now = Date.now();
+    const path = this.uniquePath(folder, title, undefined, `group:${group.id}`);
     const note: LocalNote = {
       id: newId(),
-      path: this.uniquePath(folder, title, undefined, `group:${group.id}`),
+      path,
       content,
       version: 0,
       createdAt: now,
@@ -789,6 +819,7 @@ class Vault {
       group: group.id,
       canDelete: true,
       dirty: true,
+      meta: noteMeta(path, content, { updatedAt: now }),
     };
     await this.put(note);
     this.schedule();
@@ -835,12 +866,12 @@ class Vault {
   }
 
   /** Own notes inside `folder` and its subfolders (what moving the folder into a group takes along) */
-  notesOfFolder(folder: string): LocalNote[] {
+  notesOfFolder(folder: string): CatalogNote[] {
     return this.notesBelow(folder);
   }
 
   /** The shared folder (of its owner) a shared note lies in, the innermost one first */
-  sharedFolderOf(note: LocalNote): SharedFolder | undefined {
+  sharedFolderOf(note: CatalogNote): SharedFolder | undefined {
     if (note.access === 'owner') return undefined;
     return this.sharedFolders
       .filter((f) => f.owner === note.owner && note.path.startsWith(`${f.folder}/`))
@@ -850,9 +881,10 @@ class Vault {
   /** Also used by sync (conflict copies) and the first start, which read-only mode must not stop */
   private async insert(folder: string, title: string, content: string): Promise<LocalNote> {
     const now = Date.now();
+    const path = this.uniquePath(folder, title);
     const note: LocalNote = {
       id: newId(),
-      path: this.uniquePath(folder, title),
+      path,
       content,
       version: 0,
       createdAt: now,
@@ -860,6 +892,7 @@ class Vault {
       deleted: false,
       access: 'owner',
       dirty: true,
+      meta: noteMeta(path, content, { updatedAt: now }),
     };
     await this.put(note);
     this.schedule();
@@ -874,10 +907,15 @@ class Vault {
       const cur = splitPath(note.path);
       path = this.uniquePath(patch.folder ?? cur.folder, patch.title ?? cur.name, id, spaceOf(note));
     }
-    // A remote note's text is never written: whatever wants to (a task, a mention, an old tab) changes its frontmatter at most
-    const content = patch.content !== undefined ? keepRemoteBody(note.content, normalizeDueWords(patch.content)) : note.content;
-    if (content === note.content && path === note.path) return;
-    await this.put({ ...note, content, path, updatedAt: Date.now(), dirty: true });
+    if (isLocalNote(note)) {
+      // A remote note's text is never written: whatever wants to (a task, a mention, an old tab) changes its frontmatter at most
+      const content = patch.content !== undefined ? keepRemoteBody(note.content, normalizeDueWords(patch.content)) : note.content;
+      if (content === note.content && path === note.path) return;
+      await this.put({ ...note, content, path, updatedAt: Date.now(), dirty: true });
+    } else {
+      if (patch.content !== undefined || path === note.path) return;
+      await this.put({ ...note, path, updatedAt: Date.now(), dirty: true });
+    }
     const oldName = splitPath(note.path).name;
     const newName = splitPath(path).name;
     if (oldName !== newName) await this.relink(id, oldName, newName);
@@ -893,7 +931,7 @@ class Vault {
       return;
     }
     for (const n of [...this.notes.values()]) {
-      if (n.deleted || n.id === renamedId || n.access === 'read' || !n.content.includes('[[')) continue;
+      if (n.deleted || n.id === renamedId || n.access === 'read' || !isLocalNote(n) || !n.content.includes('[[')) continue;
       const content = renameWikiLinks(n.content, oldName, newName);
       if (content !== n.content) await this.put({ ...n, content, updatedAt: Date.now(), dirty: true });
     }
@@ -912,7 +950,7 @@ class Vault {
   }
 
   /** Own notes (no system notes, nothing shared by others): the scope of the tag overview */
-  ownNotes(): LocalNote[] {
+  ownNotes(): CatalogNote[] {
     return this.list().filter((n) => n.access === 'owner');
   }
 
@@ -928,8 +966,8 @@ class Vault {
     for (const c of changes) {
       const before = this.notes.get(c.id);
       // Online mode: a catalog entry's text is not here, so a new text for it was computed from nothing
-      if (!before || before.deleted || before.partial || before.access === 'read' || before.content === c.content) continue;
-      let note: LocalNote = { ...before, content: keepRemoteBody(before.content, c.content), updatedAt: now, dirty: true };
+      if (!before || before.deleted || !isLocalNote(before) || before.access === 'read' || before.content === c.content) continue;
+      let note: LocalNote = withMeta({ ...before, content: keepRemoteBody(before.content, c.content), updatedAt: now, dirty: true });
       if (note.base === undefined && note.version > 0 && !before.dirty) note = { ...note, base: before.content, basePath: before.path };
       this.notes.set(note.id, note);
       written.push(note);
@@ -947,7 +985,9 @@ class Vault {
   async renameTag(from: string, to: string): Promise<number> {
     if (isReadOnly()) return 0;
     let changed = 0;
-    for (const n of this.ownNotes()) {
+    for (const entry of this.ownNotes()) {
+      const n = this.full(entry.id);
+      if (!n) continue;
       const content = renameTag(n.content, from, to);
       if (content === n.content) continue;
       await this.put({ ...n, content, updatedAt: Date.now(), dirty: true });
@@ -996,7 +1036,7 @@ class Vault {
     return dailyDueResolver(this.features().daily);
   }
 
-  findDailyNote(date: Date | string = new Date()): LocalNote | undefined {
+  findDailyNote(date: Date | string = new Date()): CatalogNote | undefined {
     const { daily } = this.features();
     if (!daily.enabled) return undefined;
     const dateObj = typeof date === 'string' ? parseDate(date) : date;
@@ -1005,7 +1045,7 @@ class Vault {
     return this.list().find((n) => n.access === 'owner' && n.path.toLowerCase() === target);
   }
 
-  async openDailyNote(date: Date | string = new Date()): Promise<LocalNote> {
+  async openDailyNote(date: Date | string = new Date()): Promise<CatalogNote> {
     const { daily } = this.features();
     const dateObj = typeof date === 'string' ? parseDate(date) : date;
     const resolved = resolveDailyNote(daily, dateObj, getLang());
@@ -1025,7 +1065,7 @@ class Vault {
   }
 
   /** The weekly or monthly note of the period containing `date`, if it exists */
-  findPeriodicNote(kind: PeriodKind, date: Date | string = new Date()): LocalNote | undefined {
+  findPeriodicNote(kind: PeriodKind, date: Date | string = new Date()): CatalogNote | undefined {
     const settings = this.periodSettings(kind);
     if (!settings.enabled) return undefined;
     const target = resolvePeriodicNote(kind, settings, date, getLang()).path.toLowerCase();
@@ -1033,7 +1073,7 @@ class Vault {
   }
 
   /** Opens the weekly or monthly note of the period containing `date`, creating it from its template */
-  async openPeriodicNote(kind: PeriodKind, date: Date | string = new Date()): Promise<LocalNote> {
+  async openPeriodicNote(kind: PeriodKind, date: Date | string = new Date()): Promise<CatalogNote> {
     const existing = this.findPeriodicNote(kind, date);
     if (existing) return existing;
     if (isReadOnly()) throw new Error(t('vault.readOnlyError'));
@@ -1126,7 +1166,8 @@ class Vault {
     }
     const { folder } = splitPath(note.path);
     const parent = folder.includes('/') ? folder.slice(0, folder.lastIndexOf('/')) : '';
-    const oldTitle = projectTitleOf(note.path, note.content, rc);
+    const fullNote = await this.withText(id);
+    const oldTitle = fullNote ? projectTitleOf(note.path, fullNote.content, rc) : note.meta.title;
     const desiredBase = parent ? `${parent}/${cleanLeaf}` : cleanLeaf;
     let targetFolder = desiredBase;
     if (targetFolder !== folder) {
@@ -1136,7 +1177,7 @@ class Vault {
       await this.renameFolder(folder, targetFolder);
     }
     const finalLeaf = targetFolder.split('/').pop()!;
-    const updatedNote = this.get(id);
+    const updatedNote = this.full(id);
     if (updatedNote && parseFrontmatter(updatedNote.content).data.title !== undefined) {
       await this.update(id, { content: setFrontmatter(updatedNote.content, { title: finalLeaf }) });
     }
@@ -1180,7 +1221,8 @@ class Vault {
     const { folder, name } = splitPath(note.path);
     const target = restoreTarget(folder, para.folders.archive);
     if (target === null) return;
-    if (/^status:\s*fertig/m.test(note.content)) await this.setFrontmatter(id, { status: 'aktiv', abgeschlossen: null });
+    const fullNote = await this.withText(id);
+    if (fullNote && /^status:\s*fertig/m.test(fullNote.content)) await this.setFrontmatter(id, { status: 'aktiv', abgeschlossen: null });
     if (isFolderProjectHome(joinPath(target, name), this.roleConfig())) {
       await this.restoreFolder(folder);
       return;
@@ -1234,7 +1276,7 @@ class Vault {
     if (!template) {
       const note = await make(title, '');
       if (type) await this.setNoteType(note.id, type);
-      return this.get(note.id) ?? note;
+      return this.full(note.id) ?? note;
     }
     const zid = zettelId();
     const content = inlineValues(space, shared ? shared.folder : folder, this.withTypeDefaults(space, fillTemplate(template.content, { title, zid }), { title, zid }));
@@ -1252,7 +1294,7 @@ class Vault {
     if (this.typeNotes.stamp !== this.pathStamp) {
       this.typeNotes = { stamp: this.pathStamp, ids: [...this.notes.values()].filter((n) => isNoteTypePath(n.path)).sort((a, b) => (a.path < b.path ? -1 : 1)).map((n) => n.id) };
     }
-    return this.typeNotes.ids.map((id) => this.notes.get(id)).filter((n): n is LocalNote => !!n && !n.deleted);
+    return this.typeNotes.ids.map((id) => this.full(id)).filter((n): n is LocalNote => !!n);
   }
 
   /** Online mode: some definitions have no text yet */
@@ -1478,8 +1520,8 @@ class Vault {
   }
 
   /** The icon a note sets in its frontmatter; null without one or with icons turned off */
-  noteIcon(note: Pick<LocalNote, 'content'>): string | null {
-    return this.features().icons.enabled ? noteIconOf(note.content) : null;
+  noteIcon(note: Pick<CatalogNote, 'meta'>): string | null {
+    return this.features().icons.enabled ? (note.meta.icon ?? null) : null;
   }
 
   /** Writes (or with null removes) the `icon` frontmatter key of a note the user may edit */
@@ -1496,17 +1538,20 @@ class Vault {
   }
 
   setting<T>(key: string): T | undefined {
-    const n = this.notes.get(this.settingsId());
+    const n = this.full(this.settingsId());
     return n ? (safeObject(n.content)[key] as T | undefined) : undefined;
   }
 
   async setSetting(key: string, value: unknown) {
     const id = this.settingsId();
-    const current = this.notes.get(id);
+    const current = this.full(id);
     const content = JSON.stringify({ ...(current ? safeObject(current.content) : {}), [key]: value });
     const now = Date.now();
     if (current) await this.put({ ...current, content, updatedAt: now, dirty: true });
-    else await this.put({ id, path: `${SYSTEM_PREFIX}settings.json`, content, version: 0, createdAt: now, updatedAt: now, deleted: false, access: 'owner', dirty: true });
+    else {
+      const path = `${SYSTEM_PREFIX}settings.json`;
+      await this.put({ id, path, content, version: 0, createdAt: now, updatedAt: now, deleted: false, access: 'owner', dirty: true, meta: noteMeta(path, content, { updatedAt: now }) });
+    }
     this.schedule();
   }
 
@@ -1560,7 +1605,7 @@ class Vault {
   }
 
   /** An own note inside the memory folder (index and log included) */
-  isMemoryNote(note: LocalNote): boolean {
+  isMemoryNote(note: CatalogNote): boolean {
     const folder = this.memoryFolder();
     return !!folder && spaceOf(note) === 'own' && isMemoryPath(note.path, folder);
   }
@@ -1569,7 +1614,7 @@ class Vault {
     return `${HUMAN_ACTOR}${actorId(this.actorName || 'user')}`;
   }
 
-  private ownSpaceNotes(): LocalNote[] {
+  private ownSpaceNotes(): CatalogNote[] {
     return this.list().filter((n) => spaceOf(n) === 'own');
   }
 
@@ -1577,7 +1622,7 @@ class Vault {
   async memoryUpkeep(path: string, log: MemoryLogRequest | null): Promise<void> {
     const folder = this.memoryFolder();
     if (!folder || isReadOnly()) return;
-    const own = this.ownSpaceNotes();
+    const own = this.ownSpaceNotes().map((n) => this.full(n.id)).filter((n): n is LocalNote => !!n);
     const index = new LinkIndex(own, this.roleConfig());
     for (const w of memoryUpkeep(own, folder, path, (t) => index.resolve(t), log)) {
       if (w.id) await this.update(w.id, { content: w.content });
@@ -1597,7 +1642,7 @@ class Vault {
    * `before` is the content when the note was opened ('' for a new note).
    */
   async finishMemoryEdit(id: string, before: string): Promise<void> {
-    const note = this.get(id);
+    const note = this.full(id);
     if (!note || !this.isMemoryNote(note) || isReservedMemoryNote(note.path) || note.content === before || isReadOnly()) return;
     const content = stampGenerated(note.content, this.humanActor());
     await this.update(id, { content });
@@ -1606,14 +1651,14 @@ class Vault {
 
   /** The user confirms a memory note (`verified: human:<name>`) */
   async verifyMemoryNote(id: string): Promise<void> {
-    const note = this.get(id);
+    const note = await this.withText(id);
     if (!note || !this.isMemoryNote(note)) return;
     await this.update(id, { content: addVerification(note.content, this.humanActor()) });
   }
 
   /** draft / stable / deprecated; deprecating is logged */
   async setMemoryNoteStatus(id: string, status: string): Promise<void> {
-    const note = this.get(id);
+    const note = await this.withText(id);
     if (!note || !this.isMemoryNote(note)) return;
     const content = stampGenerated(setMemoryStatus(note.content, status), this.humanActor());
     await this.update(id, { content });
@@ -1622,14 +1667,14 @@ class Vault {
 
   /** Sets the required `type` (quick fix for notes the user created in the memory) */
   async setMemoryNoteType(id: string, type: string): Promise<void> {
-    const note = this.get(id);
+    const note = await this.withText(id);
     if (!note || !this.isMemoryNote(note)) return;
     await this.update(id, { content: applyMemoryFields(note.content, { type }) });
   }
 
   /** Copies a memory note into the user's own notes, without agent metadata and with a link back */
   async adoptMemoryNote(id: string, folder: string): Promise<LocalNote | null> {
-    const note = this.get(id);
+    const note = await this.withText(id);
     if (!note) return null;
     const name = splitPath(note.path).name;
     const target = this.links().resolve(name) === id ? name : note.path.replace(/\.md$/, '');
@@ -1641,7 +1686,8 @@ class Vault {
     const folder = this.memoryFolder();
     if (!folder) return null;
     const index = this.links();
-    return zipStore(toOkfBundle(this.ownSpaceNotes(), folder, (t) => index.resolve(t)));
+    const ownFull = this.ownSpaceNotes().map((n) => this.full(n.id)).filter((n): n is LocalNote => !!n);
+    return zipStore(toOkfBundle(ownFull, folder, (t) => index.resolve(t)));
   }
 
   /** Imports the Markdown files of an OKF bundle into the memory; existing paths are left alone */
@@ -1664,7 +1710,7 @@ class Vault {
   }
 
   /** Own notes, and shared ones from a folder share that allows deleting */
-  canDelete(note: LocalNote): boolean {
+  canDelete(note: CatalogNote): boolean {
     return note.access === 'owner' || (note.access === 'write' && !!note.canDelete);
   }
 
@@ -1677,17 +1723,19 @@ class Vault {
     if (isReadOnly()) return;
     const id = this.freeTasksId();
     const line = `- [ ] ${text}`;
-    const current = this.notes.get(id);
-    if (current && !current.deleted) await this.update(id, { content: `${current.content.replace(/\n*$/, '')}\n${line}\n` });
+    const current = this.full(id);
+    if (current) await this.update(id, { content: `${current.content.replace(/\n*$/, '')}\n${line}\n` });
     else {
       const now = Date.now();
-      await this.put({ id, path: `${SYSTEM_PREFIX}tasks.md`, content: `${line}\n`, version: current?.version ?? 0, createdAt: now, updatedAt: now, deleted: false, access: 'owner', dirty: true });
+      const path = `${SYSTEM_PREFIX}tasks.md`;
+      const content = `${line}\n`;
+      await this.put({ id, path, content, version: this.notes.get(id)?.version ?? 0, createdAt: now, updatedAt: now, deleted: false, access: 'owner', dirty: true, meta: noteMeta(path, content, { updatedAt: now }) });
       this.schedule();
     }
   }
 
   freeTasksNote(): LocalNote | undefined {
-    return this.get(this.freeTasksId());
+    return this.full(this.freeTasksId());
   }
 
   async setTaskMeta(id: string, line: number, meta: { due?: string | null; repeat?: string | null }): Promise<void> {
@@ -1710,13 +1758,13 @@ class Vault {
    * earlier daily notes into today's. Items are taken in the given order.
    */
   async carryOverTasks(targetId: string, items: { noteId: string; line: number }[]): Promise<void> {
-    const target = this.get(targetId);
+    const target = await this.withText(targetId);
     if (!target || isReadOnly()) return;
     const moved = new Map<string, string[]>();
     const byNote = new Map<string, number[]>();
     for (const it of items) if (it.noteId !== targetId) byNote.set(it.noteId, [...(byNote.get(it.noteId) ?? []), it.line]);
     for (const [noteId, lines] of byNote) {
-      const note = this.get(noteId);
+      const note = await this.withText(noteId);
       if (!note || note.access === 'read') continue;
       let content = note.content;
       // From the bottom up, so the line numbers above stay valid
@@ -1729,22 +1777,22 @@ class Vault {
       if (content !== note.content) await this.update(noteId, { content });
     }
     const lines = items.flatMap((it) => moved.get(`${it.noteId}:${it.line}`) ?? []);
-    if (lines.length) await this.update(targetId, { content: appendTaskLines(this.get(targetId)!.content, lines) });
+    if (lines.length) await this.update(targetId, { content: appendTaskLines(this.full(targetId)!.content, lines) });
   }
 
   private storedFolders(): string[] {
-    const note = this.notes.get(this.foldersNoteId());
+    const note = this.full(this.foldersNoteId());
     return note && !note.deleted ? safeList(note.content) : [];
   }
 
   private async setFolders(list: string[]): Promise<void> {
     const id = this.foldersNoteId();
-    const current = this.notes.get(id);
+    const current = this.full(id);
     const content = JSON.stringify([...new Set(list)].sort());
     if (current?.content === content) return;
     const now = Date.now();
     if (current) await this.put({ ...current, content, deleted: false, updatedAt: now, dirty: true });
-    else await this.put({ id, path: FOLDERS_NOTE_PATH, content, version: 0, createdAt: now, updatedAt: now, deleted: false, access: 'owner', dirty: true });
+    else await this.put({ id, path: FOLDERS_NOTE_PATH, content, version: 0, createdAt: now, updatedAt: now, deleted: false, access: 'owner', dirty: true, meta: noteMeta(FOLDERS_NOTE_PATH, content, { updatedAt: now }) });
     this.schedule();
   }
 
@@ -1756,7 +1804,7 @@ class Vault {
   }
 
   /** Notes of the user inside `folder` or one of its subfolders */
-  private notesBelow(folder: string): LocalNote[] {
+  private notesBelow(folder: string): CatalogNote[] {
     return [...this.notes.values()].filter((n) => {
       if (n.deleted || n.access !== 'owner' || n.path.startsWith(SYSTEM_PREFIX)) return false;
       const f = splitPath(n.path).folder;
@@ -1881,7 +1929,8 @@ class Vault {
       return this.create(INBOX_FOLDER, title, text.includes('\n') || text.length > 50 ? `${text}\n` : '');
     }
     const line = `- [ ] ${text}`;
-    const inbox = this.list().find((n) => n.path === joinPath(INBOX_FOLDER, 'Eingang'));
+    const inboxEntry = this.list().find((n) => n.path === joinPath(INBOX_FOLDER, 'Eingang'));
+    const inbox = inboxEntry ? await this.withText(inboxEntry.id) : undefined;
     if (inbox) await this.update(inbox.id, { content: `${inbox.content.replace(/\n*$/, '')}\n${line}\n` });
     else return this.create(INBOX_FOLDER, 'Eingang', `# ${t('home.inboxTaskHeading')}\n\n${line}\n`);
     return inbox;
@@ -2006,10 +2055,11 @@ class Vault {
           this.notes.delete(r.id);
           this.pathStamp++;
           await this.db!.delete('notes', r.id);
-        } else if (unchanged) await this.put({ ...current, version: r.version, dirty: false, ...(r.content !== undefined && !current.partial ? { content: r.content } : {}) });
+        } else if (unchanged) await this.put({ ...current, version: r.version, dirty: false, ...(r.content !== undefined && isLocalNote(current) ? { content: r.content } : {}) });
         // Edited again while the push was underway: the pushed state is the new base (with what the server changed)
-        else if (r.content !== undefined && !current.partial) await this.put({ ...current, content: merge3(sent.content, current.content, r.content).text, version: r.version, dirty: true, base: r.content, basePath: sent.path });
-        else await this.put({ ...current, version: r.version, dirty: true, base: sent.content, basePath: sent.path });
+        else if (r.content !== undefined && isLocalNote(current) && isLocalNote(sent)) await this.put({ ...current, content: merge3(sent.content, current.content, r.content).text, version: r.version, dirty: true, base: r.content, basePath: sent.path });
+        else if (isLocalNote(current) && isLocalNote(sent)) await this.put({ ...current, version: r.version, dirty: true, base: sent.content, basePath: sent.path });
+        else await this.put({ ...current, version: r.version, dirty: true, basePath: sent.path });
       } else if (r.status === 'conflict') {
         await this.resolveConflict(current, r.server);
       } else if (current.version === 0 && current.access !== 'owner' && !current.deleted) {
@@ -2162,7 +2212,7 @@ class Vault {
     const dropped = new Set<string>();
     for (const server of res.notes) {
       const local = this.notes.get(server.id);
-      if (server.partial && local && !local.partial) {
+      if (server.partial && local && isLocalNote(local)) {
         if (local.version < server.version) wanted.push(server.id);
         else if (local.dirty || local.version === server.version) {
           // The text on the device is current: take only the catalog's news (release state, access)
@@ -2177,7 +2227,7 @@ class Vault {
       if (local?.dirty && local.version < server.version) await this.resolveConflict(local, server);
       else if (local?.dirty) {
         // Same version, only the release state changed (#53): keep the local edits, take the new state
-        if (local.version === server.version) await this.put(withReleaseState(local, server));
+        if (local.version === server.version && isLocalNote(local)) await this.put(withReleaseState(local, server));
         continue;
       } else if (server.deleted) {
         this.notes.delete(server.id);
@@ -2185,10 +2235,10 @@ class Vault {
         removed.push(server.id);
       } else if (server.partial) {
         // Online mode: catalog entries stay in memory
-        this.notes.set(server.id, { ...server, dirty: false });
+        this.notes.set(server.id, catalogFromSynced(server));
         if (local && !local.partial) dropped.add(server.id);
       } else {
-        const note: LocalNote = { ...server, dirty: false };
+        const note = fromSynced(server);
         this.notes.set(note.id, note);
         stored.push(note);
       }
@@ -2206,7 +2256,7 @@ class Vault {
           const local = this.notes.get(server.id);
           if (local?.dirty) await this.resolveConflict(local, server);
           else {
-            const note: LocalNote = { ...server, dirty: false, ...(local?.cachedAt ? { cachedAt: local.cachedAt } : {}) };
+            const note = fromSynced(server, local?.cachedAt ? { cachedAt: local.cachedAt } : {});
             this.notes.set(note.id, note);
             stored.push(note);
           }
@@ -2242,25 +2292,34 @@ class Vault {
       this.notes.delete(server.id);
       this.pathStamp++;
       await this.db!.delete('notes', server.id);
-    } else await this.put({ ...server, dirty: false });
+    } else if (server.partial) {
+      await this.put(catalogFromSynced(server));
+    } else {
+      await this.put(fromSynced(server));
+    }
   }
 
   /** Both sides changed the note: the server's version wins, the local text survives as a copy */
-  private async resolveConflict(local: LocalNote, server: SyncedNote) {
-    if (local.id === this.foldersNoteId()) {
+  private async resolveConflict(local: CatalogNote | LocalNote, server: SyncedNote) {
+    if (local.id === this.foldersNoteId() && isLocalNote(local)) {
       const merged = new Set<string>([...safeList(local.content), ...safeList(server.content)]);
-      await this.put({ ...server, content: JSON.stringify([...merged].sort()), dirty: true });
+      await this.put(fromSynced({ ...server, content: JSON.stringify([...merged].sort()) }, { dirty: true }));
       return;
     }
-    if (local.id === this.settingsId()) {
-      await this.put({ ...server, content: JSON.stringify({ ...safeObject(server.content), ...safeObject(local.content) }), dirty: true });
+    if (local.id === this.settingsId() && isLocalNote(local)) {
+      await this.put(fromSynced({ ...server, content: JSON.stringify({ ...safeObject(server.content), ...safeObject(local.content) }) }, { dirty: true }));
       return;
     }
     // Online mode: moved or deleted here without the text, changed elsewhere: the move or deletion goes out again
-    if (local.partial) {
+    if (!isLocalNote(local)) {
       if (server.deleted) return this.accept(server);
       const renamedHere = local.basePath !== undefined && local.path !== local.basePath && server.path === local.basePath;
-      await this.put({ ...server, path: renamedHere && server.access === 'owner' ? local.path : server.path, deleted: local.deleted, dirty: true, ...(server.partial ? {} : { base: server.content, basePath: server.path }) });
+      const path = renamedHere && server.access === 'owner' ? local.path : server.path;
+      if (server.partial) {
+        await this.put({ ...catalogFromSynced(server), path, deleted: local.deleted, dirty: true });
+      } else {
+        await this.put(fromSynced(server, { path, deleted: local.deleted, dirty: true, base: server.content, basePath: server.path }));
+      }
       this.schedule(250);
       return;
     }
@@ -2270,7 +2329,7 @@ class Vault {
       if (merged.clean) {
         const renamedHere = local.basePath !== undefined && local.path !== local.basePath && server.path === local.basePath;
         const path = renamedHere && server.access === 'owner' ? local.path : server.path;
-        await this.put({ ...server, content: merged.text, path, dirty: true, base: server.content, basePath: server.path });
+        await this.put(fromSynced(server, { content: merged.text, path, dirty: true, base: server.content, basePath: server.path }));
         this.schedule(250);
         return;
       }
@@ -2298,22 +2357,23 @@ function inlineValues(space: string, folder: string, content: string): string {
   return hasInlineVariables(content) ? expandInlineVariables(content, variablesOfFolder(space, folder)) : content;
 }
 
-export function spaceOf(n: LocalNote): string {
+export function spaceOf(n: CatalogNote): string {
   if (n.group) return `group:${n.group}`;
   return n.access === 'owner' ? 'own' : `user:${n.owner ?? ''}`;
 }
 
 /** A local note as a pushed change; catalog entries (online mode) move, rename and delete without the text */
-function toChange(n: LocalNote): PushChange {
+function toChange(n: CatalogNote | LocalNote): PushChange {
+  const full = isLocalNote(n);
   return {
     id: n.id,
     baseVersion: n.version,
     path: n.path,
-    content: n.partial ? '' : n.content,
+    content: full ? n.content : '',
     deleted: n.deleted,
     createdAt: n.createdAt,
     updatedAt: n.updatedAt,
-    ...(n.partial ? { keepContent: true } : {}),
+    ...(!full ? { keepContent: true } : {}),
     // New note in a folder someone shares with us or in a group: it is created in their space
     ...newNoteSpace(n),
     // Deleted with a folder: the trash restores the whole folder as one unit
@@ -2322,13 +2382,13 @@ function toChange(n: LocalNote): PushChange {
 }
 
 /** An opened note as a catalog entry again (online mode): the text is dropped from the device */
-function toCatalogEntry(n: LocalNote): LocalNote {
-  const { cachedAt: _c, base: _b, basePath: _bp, ...rest } = n;
-  return { ...rest, content: '', partial: true };
+function toCatalogEntry(n: LocalNote): CatalogNote {
+  const { cachedAt: _c, base: _b, basePath: _bp, content: _ct, remoteSnapshot: _rs, ...rest } = n;
+  return { ...rest, partial: true };
 }
 
 /** What a new note tells the server about where it belongs: a group, or a folder another user shares */
-function newNoteSpace(n: LocalNote): { group?: string; owner?: string } {
+function newNoteSpace(n: CatalogNote): { group?: string; owner?: string } {
   if (n.version !== 0) return {};
   if (n.group) return { group: n.group };
   return n.access !== 'owner' && n.owner ? { owner: n.owner } : {};
@@ -2368,14 +2428,14 @@ if (import.meta.hot) {
 }
 
 /** `local` with the release state (#53) of `server`: versioning, releases, release fingerprint */
-function withReleaseState(local: LocalNote, server: SyncedNote): LocalNote {
-  const { versioning: _v, releases: _r, releaseHash: _h, showsRelease: _s, remoteSnapshot: _rs, ...rest } = local;
+function withReleaseState<T extends CatalogNote | LocalNote>(local: T, server: SyncedNote): T {
+  const { versioning: _v, releases: _r, releaseHash: _h, showsRelease: _s, remoteSnapshot: _rs, ...rest } = local as LocalNote;
   return {
     ...rest,
     // A synced remote note's copy changes the same way (a new seq, no new version)
-    ...(server.remoteSnapshot ? { remoteSnapshot: server.remoteSnapshot } : {}),
+    ...(server.remoteSnapshot && isLocalNote(local) ? { remoteSnapshot: server.remoteSnapshot } : {}),
     ...(server.versioning ? { versioning: true, releases: server.releases ?? [] } : {}),
     ...(server.releaseHash ? { releaseHash: server.releaseHash } : {}),
     ...(server.showsRelease ? { showsRelease: server.showsRelease } : {}),
-  };
+  } as T;
 }

@@ -16,7 +16,7 @@ export function PendingUploadsCard() {
   const items = usePendingUploads();
   if (!items.length) return null;
   const total = items.reduce((s, i) => s + i.size, 0);
-  const noteOf = (id: string) => vault.list().find((n) => n.content.includes(`${PENDING_SCHEME}${id}`));
+  const noteOf = (id: string) => vault.list().find((n) => vault.full(n.id)?.content.includes(`${PENDING_SCHEME}${id}`));
   return (
     <section className="card space-y-2 p-4" aria-labelledby="pending-uploads-title">
       <h2 id="pending-uploads-title" className="flex items-center gap-2 text-title-m">

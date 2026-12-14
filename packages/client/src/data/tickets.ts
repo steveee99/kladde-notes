@@ -49,7 +49,7 @@ import {
 } from '@kladde/shared';
 import { newUuid } from '../lib/uuid';
 import { vault } from './vault';
-import type { LocalNote } from './db';
+import type { CatalogNote, LocalNote } from './db';
 import { compareText, getLang, t } from '../lib/i18n';
 import { isReadOnly } from '../lib/readOnly';
 import { api } from '../lib/api';
@@ -138,13 +138,17 @@ export function ticketsAnywhere(): boolean {
 }
 
 /** Own notes and group notes; notes shared by other users have no projects */
-const inSpace = (n: LocalNote) => !!n.group || n.access === 'owner';
+const inSpace = (n: CatalogNote) => !!n.group || n.access === 'owner';
 
 let cache: { version: number; features: boolean; groups: string; index: Index } | null = null;
 const metaMemo = new Map<string, { content: string; meta: TicketMeta; progress: { done: number; total: number } }>();
 
 function build(): Index {
-  const notes = vault.list().filter(inSpace);
+  const notes = vault
+    .list()
+    .filter(inSpace)
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n);
   const projects: ProjectInfo[] = [];
   const projectAt = new Map<string, ProjectInfo>();
   for (const n of notes) {
@@ -273,7 +277,7 @@ function build(): Index {
     }
     for (const id of links!.outgoing(tk.note.id)) {
       if (byNote.has(id) || id === tk.project.dbNote.id) continue;
-      const target = vault.get(id);
+      const target = vault.full(id);
       if (target && !isMilestoneContent(target.content)) docs.add(id);
     }
     tk.docIds = [...docs];
@@ -394,7 +398,7 @@ async function createIn(space: TicketSpace, folder: string, title: string, conte
 }
 
 /** A note of the space by its path, if it is there */
-function noteAt(space: TicketSpace, path: string): LocalNote | undefined {
+function noteAt(space: TicketSpace, path: string): CatalogNote | undefined {
   const low = `${path}.md`.toLowerCase();
   return vault.list().find((n) => (space.group ? n.group === space.group : !n.group && n.access === 'owner') && n.path.toLowerCase() === low);
 }
@@ -433,7 +437,7 @@ export async function saveProject(project: ProjectInfo, config: ProjectConfig, r
   const changes: { id: string; content: string }[] = [];
   for (const tk of ticketsOf(project)) {
     const to = renames.get(tk.meta.status.toLowerCase());
-    const note = to ? vault.get(tk.note.id) : undefined;
+    const note = to ? vault.full(tk.note.id) : undefined;
     if (to && note) changes.push({ id: note.id, content: setTicketFields(note.content, { status: to }) });
   }
   await vault.updateContents(changes);
@@ -530,7 +534,7 @@ export async function updateTicket(ticket: TicketInfo, fields: Parameters<typeof
     const docs = fields.docs !== undefined ? (fields.docs as string[]).length : ticket.docIds.length;
     if (next === 'done' && ticket.category !== 'done' && ticket.project.config.requireDocs && !docs && !confirm(t('tickets.docsRequiredConfirm', { ticket: ticket.meta.id ?? ticket.title }))) return false;
   }
-  const note = vault.get(ticket.note.id);
+  const note = vault.full(ticket.note.id);
   if (!note) return false;
   await vault.update(note.id, { content: setTicketFields(note.content, fields) });
   return true;
@@ -539,7 +543,7 @@ export async function updateTicket(ticket: TicketInfo, fields: Parameters<typeof
 /** Sets a milestone's status by hand; null lets it follow the tickets again */
 export async function setMilestoneStatus(m: MilestoneInfo, status: MilestoneStatus | null): Promise<void> {
   guard();
-  const note = vault.get(m.note.id);
+  const note = vault.full(m.note.id);
   if (note) await vault.update(note.id, { content: setMilestoneFields(note.content, { status }) });
 }
 
@@ -560,7 +564,7 @@ export async function addBlock<T extends TicketInfo | MilestoneInfo>(blocker: T,
   guard();
   const owner = side === 'blocks' ? blocker : blocked;
   const other = side === 'blocks' ? blocked : blocker;
-  const note = vault.get(owner.note.id);
+  const note = vault.full(owner.note.id);
   if (!note) return;
   const current = owner.meta[side];
   if (current.some((x) => refersTo(x, other))) return;
@@ -576,7 +580,7 @@ export async function removeBlock<T extends TicketInfo | MilestoneInfo>(blocker:
     [blocker, 'blocks', blocked],
     [blocked, 'blockedBy', blocker],
   ] as const) {
-    const note = vault.get(owner.note.id);
+    const note = vault.full(owner.note.id);
     const list = owner.meta[side];
     if (!note || note.access === 'read' || !list.some((x) => refersTo(x, other))) continue;
     const next = list.filter((x) => !refersTo(x, other));

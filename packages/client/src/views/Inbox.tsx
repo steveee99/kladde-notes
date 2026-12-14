@@ -1,16 +1,16 @@
 import { toastDeleted } from '../lib/undoDelete';
 import { useState } from 'react';
 import { Trash2 } from '../lib/icons';
-import { INBOX_FOLDER, excerpt, isHiddenPath, splitPath } from '@kladde/shared';
+import { INBOX_FOLDER, isHiddenPath, splitPath } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
-import type { LocalNote } from '../data/db';
+import type { CatalogNote } from '../data/db';
 import { navigate } from '../lib/router';
 import { ChipSelect } from './ChipSelect';
 import { folderDisplayName, locale, t, useLang } from '../lib/i18n';
 import { useInboxZero } from '../lib/prefs';
 import { PageBody, PageHeader } from './PageHeader';
 
-function InboxItem({ note }: { note: LocalNote }) {
+function InboxItem({ note }: { note: CatalogNote }) {
   const lang = useLang();
   const [leaving, setLeaving] = useState(false);
   const name = splitPath(note.path).name;
@@ -32,7 +32,7 @@ function InboxItem({ note }: { note: LocalNote }) {
     <li className={`flex flex-col gap-2 px-3.5 py-3 transition-all duration-300 hover:bg-raised/50 sm:flex-row sm:items-center sm:justify-between sm:gap-4 ${leaving ? 'translate-x-8 opacity-0' : ''}`}>
       <button className="block min-w-0 flex-1 text-left" onClick={() => navigate(`/n/${note.id}`)}>
         <div className="break-words text-title-s text-strong">{name}</div>
-        {excerpt(note.content) && <div className="mt-0.5 line-clamp-2 break-words text-body-m text-soft">{excerpt(note.content, 240)}</div>}
+        {note.meta.excerpt && <div className="mt-0.5 line-clamp-2 break-words text-body-m text-soft">{note.meta.excerpt}</div>}
         <div className="mt-1 font-mono text-[11px] text-muted">{new Date(note.createdAt).toLocaleString(locale(lang), { dateStyle: 'medium', timeStyle: 'short' })}</div>
       </button>
       <div className="edit-only ml-auto flex max-w-full shrink-0 items-center justify-end gap-2">

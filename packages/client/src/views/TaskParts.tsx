@@ -500,9 +500,10 @@ function taskRowsByNote(version: number): TaskRow[][] {
     onlineTasks.want();
     for (const noteRows of remoteTaskRows(prefix, dueOf, roleConfig)) rows.push(noteRows);
   }
-  for (const n of vault.list()) {
+  for (const entry of vault.list()) {
     // Online mode: a catalog entry has no text; its tasks come from the server's index (above)
-    if (n.partial) continue;
+    const n = vault.full(entry.id);
+    if (!n) continue;
     const defaultDue = n.access === 'owner' ? dueOf(n.path) : null;
     const noteRows = rowMemo.get(n, defaultDue ? prefix + defaultDue : prefix, () => {
       if (roleOfPath(n.path, roleConfig) === 'archive') return EMPTY;

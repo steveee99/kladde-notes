@@ -131,7 +131,7 @@ export interface RemoteNoteDialogProps {
 export function RemoteNoteDialog({ folder, title: givenTitle = '', shared, group, noteId, onCreated, onClose }: RemoteNoteDialogProps) {
   useVault();
   const lang = useLang();
-  const note = noteId ? vault.get(noteId) : undefined;
+  const note = noteId ? vault.full(noteId) : undefined;
   const existing = note && remoteNoteOf(note.content);
   const [title, setTitle] = useState(givenTitle);
   const [source, setSource] = useState(existing?.source ?? '');
@@ -171,7 +171,7 @@ export function RemoteNoteDialog({ folder, title: givenTitle = '', shared, group
     try {
       if (note) {
         // With what the note is now: it may have been changed elsewhere while the dialog was open
-        const current = vault.get(note.id);
+        const current = vault.full(note.id);
         if (current) await vault.update(note.id, { content: setRemoteSource(current.content, typed) });
         onClose();
         return;

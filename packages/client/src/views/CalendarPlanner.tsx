@@ -122,7 +122,15 @@ export function CalendarPlanner({ children }: { children?: ReactNode }) {
   const features = vault.features();
   const rc = vault.roleConfig();
   const tasks = collectTasks(version);
-  const own = useMemo(() => vault.list().filter((n) => n.access === 'owner'), [version]);
+  const own = useMemo(
+    () =>
+      vault
+        .list()
+        .filter((n) => n.access === 'owner')
+        .map((n) => vault.full(n.id))
+        .filter((n): n is NonNullable<ReturnType<typeof vault.full>> => !!n),
+    [version]
+  );
   const folders = useMemo(() => [...new Set([...tasks.map((tk) => tk.folder), ...own.map((n) => (n.path.includes('/') ? n.path.slice(0, n.path.lastIndexOf('/')) : ''))])].filter(Boolean).sort((a, b) => a.localeCompare(b)), [tasks, own]);
   const tags = useMemo(() => [...new Set(own.flatMap((n) => tagMemo.get(n)))].sort((a, b) => a.localeCompare(b)), [own]);
   const folder = prefs.folder === '*' || folders.includes(prefs.folder) ? prefs.folder : '*';
