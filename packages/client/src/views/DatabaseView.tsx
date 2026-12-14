@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   FILTER_OPS,
   PROPERTY_TYPES,
@@ -15,6 +15,7 @@ import {
   readFrontmatterYaml,
   setCell,
   setFrontmatterValues,
+  splitPath,
   writeDatabase,
   type Database,
   type DbProperty,
@@ -22,7 +23,7 @@ import {
   type DbValue,
   type DbView,
 } from '@kladde/shared';
-import { vault } from '../data/vault';
+import { useVault, vault } from '../data/vault';
 import type { LocalNote } from '../data/db';
 import { useReadOnly } from '../lib/readOnly';
 import { navigate } from '../lib/router';
@@ -314,10 +315,22 @@ function SchemaSheet({ db, dbNote, folder, onClose }: { db: Database; dbNote: Lo
 /** A folder with a `_database-<uuid>.md` as a database (#76): views over its notes without writing a query */
 export function DatabaseView({ folder, dbNote }: { folder: string; dbNote: LocalNote }) {
   useLang();
+  const version = useVault();
   const db = parseDatabase(dbNote.content);
   const [active, setActive] = useState(0);
   const [editing, setEditing] = useState(false);
   const readOnly = useReadOnly();
+  const subfolders = db?.subfolders ?? false;
+  useEffect(() => {
+    if (!vault.online || !db) return;
+    const prefix = `${folder}/`;
+    const missing = vault.list().filter((n) => {
+      if (!n.partial) return false;
+      const f = splitPath(n.path).folder;
+      return f === folder || (subfolders && f.startsWith(prefix));
+    });
+    if (missing.length) void Promise.all(missing.map((n) => vault.ensureFull(n.id)));
+  }, [db, folder, subfolders, version]);
   if (!db) return null;
   const canEdit = dbNote.access !== 'read' && !readOnly;
   const view = db.views[Math.min(active, db.views.length - 1)];

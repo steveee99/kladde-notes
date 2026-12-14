@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { buildTagTree, extractMeta, isValidTag, normalizeTag, tagMatches, type TagNode } from '@kladde/shared';
+import { buildTagTree, isValidTag, normalizeTag, tagMatches, type TagNode } from '@kladde/shared';
 import { ChevronDown, ChevronRight, Merge, Pencil, Search, Tags as TagsIcon, X } from '../lib/icons';
 import { useVault, vault } from '../data/vault';
 import { navigate } from '../lib/router';
@@ -97,7 +97,7 @@ function RenameTagSheet({ tag, merge, allTags, onClose }: { tag: string; merge: 
   const valid = isValidTag(target) && target !== tag;
   const exists = allTags.includes(target);
   const nested = target.startsWith(`${tag}/`);
-  const affected = vault.ownNotes().filter((n) => extractMeta(n.path, vault.full(n.id)?.content ?? '').tags.some((x) => tagMatches(x, tag))).length;
+  const affected = vault.ownNotes().filter((n) => (n.meta.tags ?? []).some((x) => tagMatches(x, tag))).length;
   const submit = async () => {
     if (!valid || busy) return;
     setBusy(true);
@@ -164,17 +164,16 @@ export function TagsView({ tag }: { tag?: string }) {
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [sheet, setSheet] = useState<'rename' | 'merge' | null>(null);
   const own = vault.ownNotes();
-  const ownFull = own.map((n) => vault.full(n.id)).filter((n): n is NonNullable<ReturnType<typeof vault.full>> => !!n);
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const tree = useMemo(() => buildTagTree(ownFull), [version]);
+  const tree = useMemo(() => buildTagTree(own), [version]);
   const all = flatten(tree);
   const selected = tag ? normalizeTag(tag) : null;
   const q = normalizeTag(query);
   const shown = filterTree(tree, q);
   const notes = selected
-    ? own.filter((n) => extractMeta(n.path, vault.full(n.id)?.content ?? '').tags.some((x) => tagMatches(x, selected))).sort((a, b) => b.updatedAt - a.updatedAt)
+    ? own.filter((n) => (n.meta.tags ?? []).some((x) => tagMatches(x, selected))).sort((a, b) => b.updatedAt - a.updatedAt)
     : [];
-  const tagged = own.filter((n) => extractMeta(n.path, vault.full(n.id)?.content ?? '').tags.length > 0).length;
+  const tagged = own.filter((n) => (n.meta.tags?.length ?? 0) > 0).length;
   const toggle = (x: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);

@@ -559,7 +559,7 @@ function NewDashboardSheet({ onClose, onCreate }: { onClose: () => void; onCreat
 }
 
 export function CockpitView({ id }: { id?: string }) {
-  useVault();
+  const version = useVault();
   const lang = useLang();
   const locked = useReadOnly();
   const list = useDashboards();
@@ -571,6 +571,9 @@ export function CockpitView({ id }: { id?: string }) {
 
   useEffect(() => {
     void loadDashboards().finally(() => setLoaded(true));
+  }, [version]);
+
+  useEffect(() => {
     void refreshConnections();
   }, []);
 

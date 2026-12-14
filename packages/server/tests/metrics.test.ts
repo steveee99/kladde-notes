@@ -138,6 +138,19 @@ describe('Prometheus metrics (#92)', () => {
       });
       await fetch(`${url}/api/online/search?q=hello`, { headers: { Cookie: cookie } });
       await fetch(`${url}/api/online/backlinks/secret-note-id-123`, { headers: { Cookie: cookie } });
+      const renameRes = await fetch(`${url}/api/online/tags/rename`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: 'alpha', to: 'beta' }),
+      });
+      expect(renameRes.status).toBe(200);
+      expect(await renameRes.json()).toEqual({ changed: 0 });
+      const badRename = await fetch(`${url}/api/online/tags/rename`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: '!!!', to: 'beta' }),
+      });
+      expect(badRename.status).toBe(400);
 
       const res = await fetch(`${url}/metrics`, { headers: { Authorization: `Bearer ${TOKEN}` } });
       expect(res.status).toBe(200);
@@ -149,6 +162,7 @@ describe('Prometheus metrics (#92)', () => {
       expect(text).toContain('kladde_online_request_seconds_count{route="sync_notes"} 1');
       expect(text).toContain('kladde_online_request_seconds_count{route="online_search"} 1');
       expect(text).toContain('kladde_online_request_seconds_count{route="online_backlinks"} 1');
+      expect(text).toContain('kladde_online_request_seconds_count{route="online_tags_rename"} 2');
       expect(text).not.toContain('secret-note-id-123');
       expect(text).not.toContain('Secret Note');
     } finally {

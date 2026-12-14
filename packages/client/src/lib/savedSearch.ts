@@ -1,4 +1,5 @@
 import { searchNotes, searchTerms, searchableText, isHiddenPath, projectTitleOf } from '@kladde/shared';
+import { api } from './api';
 import { vault, type SavedSearch } from '../data/vault';
 import type { LocalNote } from '../data/db';
 import { navigate } from './router';
@@ -24,16 +25,49 @@ export function openSavedSearch(saved: SavedSearch): void {
   openSearch(saved.q);
 }
 
-/** How many notes a saved search finds on this device; null in online mode, where the server searches */
+const onlineCountCache = new Map<string, { syncKey: string; ids: string[] }>();
+const onlineCountInflight = new Map<string, string>();
+
+/** How many notes a saved search finds on this device, or via the server's search index in online mode */
 export function savedSearchCount(saved: SavedSearch): number | null {
-  if (saved.kind !== 'notes' || vault.online) return null;
+  if (saved.kind !== 'notes') return null;
   const terms = searchTerms(saved.q);
   if (!terms.length) return null;
   const rc = vault.roleConfig();
-  const list = vault
-    .list()
-    .filter((n) => !isHiddenPath(n.path))
-    .map((n) => vault.full(n.id))
-    .filter((n): n is LocalNote => !!n);
-  return searchNotes(list, terms, (n) => projectTitleOf(n.path, n.content, rc), undefined, searchableText).length;
+  if (!vault.online) {
+    const list = vault
+      .list()
+      .filter((n) => !isHiddenPath(n.path))
+      .map((n) => vault.full(n.id))
+      .filter((n): n is LocalNote => !!n);
+    return searchNotes(list, terms, (n) => projectTitleOf(n.path, n.content, rc), undefined, searchableText).length;
+  }
+  const syncKey = `${vault.lastSync ?? 'init'}|${vault.getPathStamp()}`;
+  const cached = onlineCountCache.get(saved.q);
+  if (cached?.syncKey === syncKey) {
+    const local = vault
+      .list()
+      .filter((n) => !isHiddenPath(n.path))
+      .map((n) => vault.full(n.id))
+      .filter((n): n is LocalNote => !!n && n.dirty);
+    const localIds = new Set(searchNotes(local, terms, (n) => projectTitleOf(n.path, n.content, rc), undefined, searchableText).map((n) => n.id));
+    for (const id of cached.ids) {
+      const n = vault.get(id);
+      if (n && !isHiddenPath(n.path) && !vault.full(id)?.dirty) localIds.add(id);
+    }
+    return localIds.size;
+  }
+  if (onlineCountInflight.get(saved.q) !== syncKey) {
+    onlineCountInflight.set(saved.q, syncKey);
+    api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(terms.join(' '))}`)
+      .then((res) => {
+        onlineCountCache.set(saved.q, { syncKey, ids: res.hits.map((h) => h.id) });
+      })
+      .catch(() => {})
+      .finally(() => {
+        if (onlineCountInflight.get(saved.q) === syncKey) onlineCountInflight.delete(saved.q);
+        vault.refreshViews();
+      });
+  }
+  return null;
 }

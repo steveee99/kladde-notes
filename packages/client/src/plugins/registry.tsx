@@ -1,6 +1,6 @@
 import { Component, Suspense, type ComponentType, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { extractMeta, parseFrontmatter, type CockpitPluginViewDef, type FeatureSettings, type Me } from '@kladde/shared';
+import { noteMeta, splitPath, type CockpitPluginViewDef, type FeatureSettings, type Me } from '@kladde/shared';
 import { KladdeHostContext, localize, PluginRequestError, type KladdeHost, type PluginBlock, type PluginClientNote, type PluginCockpitView, type PluginHomeWidget, type PluginIconProps, type PluginInspectorPanel } from '@kladde/plugin-api/client';
 import { api, ApiError } from '../lib/api';
 import { getLang, tl, type Lang } from '../lib/i18n';
@@ -354,18 +354,26 @@ export function setPluginUser(next: Me): void {
 
 const toNote = (n: CatalogNote | LocalNote): PluginClientNote => {
   const full = isLocalNote(n) ? n : vault.full(n.id);
-  const type = full ? parseFrontmatter(full.content).data.type : n.meta.type;
+  const meta = full?.meta ?? n.meta ?? (full ? noteMeta(full.path, full.content, { updatedAt: full.updatedAt }) : undefined);
   return {
     id: n.id,
     path: n.path,
-    title: full ? extractMeta(full.path, full.content).title : n.meta.title,
+    title: meta?.title ?? splitPath(n.path).name,
     content: full?.content ?? '',
     version: n.version,
     updatedAt: n.updatedAt,
     access: n.access === 'owner' && !n.group ? 'owner' : n.access === 'read' ? 'read' : 'write',
     ...(n.group ? { group: n.group } : {}),
-    ...(type ? { type } : {}),
-    ...(n.partial ? { partial: true } : {}),
+    ...(meta?.type ? { type: meta.type } : {}),
+    ...(meta?.kind ? { kind: meta.kind } : {}),
+    ...(meta?.tags?.length ? { tags: meta.tags } : {}),
+    ...(meta?.aliases?.length ? { aliases: meta.aliases } : {}),
+    ...(meta?.status ? { status: meta.status } : {}),
+    ...(meta?.due ? { due: meta.due } : {}),
+    ...(meta?.icon ? { icon: meta.icon } : {}),
+    ...(meta?.excerpt ? { excerpt: meta.excerpt } : {}),
+    ...(meta?.tasks ? { tasks: meta.tasks } : {}),
+    ...(full ? {} : { partial: true }),
   };
 };
 

@@ -1,7 +1,7 @@
 import type { JobLog } from './admin/JobLog.js';
 import express, { Request, Response } from 'express';
 import zlib from 'zlib';
-import { APP_VERSION, extractMentions, isAccent, isReleaseBump, trimSlashes, type CommentThreadList } from '@kladde/shared';
+import { APP_VERSION, extractMentions, isAccent, isReleaseBump, isValidTag, normalizeTag, trimSlashes, type CommentThreadList } from '@kladde/shared';
 import type { ActivityList, NotePerson, MyStorage, AttachmentInfo, AttachmentSearchResponse, CursorAnnounce, DailySettings, DeleteFilesResponse, Me, PresenceAnnounce, PushChange, TrashConflict, TrashList } from '@kladde/shared';
 import { Presence } from './Presence.js';
 import type { SpaceIndexes } from './online/SpaceIndex.js';
@@ -326,6 +326,20 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
         ? { enabled: true, folder: d.folder, format: d.format }
         : null;
     sendJson(req, res, opts.spaces.query(req.user!.id, src, settings, typeof have === 'string' ? have.slice(0, 64) : ''));
+  });
+
+  router.post('/online/tags/rename', express.json({ limit: '16kb' }), (req, res) => {
+    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const { from, to } = (req.body ?? {}) as { from?: unknown; to?: unknown };
+    if (typeof from !== 'string' || typeof to !== 'string' || from.length > 200 || to.length > 200) {
+      return res.status(400).json({ error: 'Ungültige Anfrage.' });
+    }
+    const cleanFrom = normalizeTag(from);
+    const cleanTo = normalizeTag(to);
+    if (!cleanFrom || !cleanTo || !isValidTag(cleanFrom) || !isValidTag(cleanTo)) {
+      return res.status(400).json({ error: 'Ungültige Anfrage.' });
+    }
+    res.json({ changed: notes.renameTag(req.user!.id, cleanFrom, cleanTo) });
   });
 
   // Online mode: links to a renamed note are rewritten on the server, in every note the user may edit

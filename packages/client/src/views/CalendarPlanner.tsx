@@ -14,14 +14,16 @@ import {
   extractMeta,
   NoteMemo,
   parseDate,
-  projectTitleOf,
+  projectTitleOfMeta,
   shiftCalendar,
   TASK_LINE,
+  taskTags,
   toDateString,
   type CalendarEntry,
   type CalendarMode,
 } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
+import type { CatalogNote } from '../data/db';
 import { folderDisplayName, locale, tl, useLang, weekdaysShort, type Lang } from '../lib/i18n';
 import { isReadOnly, useReadOnly } from '../lib/readOnly';
 import { navigate } from '../lib/router';
@@ -64,8 +66,6 @@ function readPrefs(): CalendarPrefs {
   }
 }
 
-/** Tags of a note, parsed again only when it changes (#64) */
-const tagMemo = new NoteMemo<string[]>((n) => extractMeta(n.path, n.content).tags);
 /** Tags of the note itself, without the ones written in its tasks: those belong to their task only */
 const ownTagMemo = new NoteMemo<string[]>((n) => extractMeta(n.path, n.content.split('\n').filter((l) => !TASK_LINE.test(l)).join('\n')).tags);
 
@@ -122,17 +122,16 @@ export function CalendarPlanner({ children }: { children?: ReactNode }) {
   const features = vault.features();
   const rc = vault.roleConfig();
   const tasks = collectTasks(version);
-  const own = useMemo(
-    () =>
-      vault
-        .list()
-        .filter((n) => n.access === 'owner')
-        .map((n) => vault.full(n.id))
-        .filter((n): n is NonNullable<ReturnType<typeof vault.full>> => !!n),
+  const own = useMemo<CatalogNote[]>(
+    () => vault.list().filter((n) => n.access === 'owner'),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [version]
   );
   const folders = useMemo(() => [...new Set([...tasks.map((tk) => tk.folder), ...own.map((n) => (n.path.includes('/') ? n.path.slice(0, n.path.lastIndexOf('/')) : ''))])].filter(Boolean).sort((a, b) => a.localeCompare(b)), [tasks, own]);
-  const tags = useMemo(() => [...new Set(own.flatMap((n) => tagMemo.get(n)))].sort((a, b) => a.localeCompare(b)), [own]);
+  const tags = useMemo(
+    () => [...new Set([...own.flatMap((n) => n.meta.tags ?? []), ...tasks.flatMap((tk) => taskTags(tk.text))])].sort((a, b) => a.localeCompare(b)),
+    [own, tasks]
+  );
   const folder = prefs.folder === '*' || folders.includes(prefs.folder) ? prefs.folder : '*';
   const tag = prefs.tag === '*' || tags.includes(prefs.tag) ? prefs.tag : '*';
   const dailyDate = useMemo(() => (features.daily.enabled ? createDailyDateExtractor(features.daily) : undefined), [features.daily.enabled, features.daily.folder, features.daily.format]);
@@ -142,16 +141,34 @@ export function CalendarPlanner({ children }: { children?: ReactNode }) {
   const to = days[days.length - 1];
   const entries = useMemo(() => {
     const byId = new Map(own.map((n) => [n.id, n]));
+    const taskTagsByNote = new Map<string, Set<string>>();
+    for (const tk of tasks) {
+      const tTags = taskTags(tk.text);
+      if (!tTags.length) continue;
+      let set = taskTagsByNote.get(tk.noteId);
+      if (!set) taskTagsByNote.set(tk.noteId, (set = new Set()));
+      for (const x of tTags) set.add(x);
+    }
     return calendarEntries(
       tasks,
-      own.map((n) => ({ id: n.id, path: n.path, content: n.content, title: projectTitleOf(n.path, n.content, rc) })),
+      own.map((n) => ({
+        id: n.id,
+        path: n.path,
+        content: vault.full(n.id)?.content,
+        due: n.meta.due,
+        title: projectTitleOfMeta(n.path, n.meta, rc),
+      })),
       from,
       to,
       {
         dailyDate,
         noteTags: (id) => {
+          const full = vault.full(id);
+          if (full) return ownTagMemo.get(full);
           const n = byId.get(id);
-          return n ? ownTagMemo.get(n) : [];
+          if (!n) return [];
+          const tTags = taskTagsByNote.get(id);
+          return (n.meta.tags ?? []).filter((x) => !tTags?.has(x));
         },
         filter: {
           status: prefs.status,

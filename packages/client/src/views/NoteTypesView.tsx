@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { CUSTOM_TYPE_PREFIX, PANEL_POSITIONS, PROPERTY_TYPES, isNoteTypeName, isTypePropertyName, noteTypeKey, type NoteType, type PanelPosition, type TypeProperty } from '@kladde/shared';
+import { useEffect, useState } from 'react';
+import { CUSTOM_TYPE_PREFIX, PANEL_POSITIONS, PROPERTY_TYPES, isNoteTypeName, isNoteTypePath, isTypePropertyName, noteTypeKey, type NoteType, type PanelPosition, type TypeProperty } from '@kladde/shared';
 import type { LocalNote } from '../data/db';
 import { editableTypeSpaces, saveNoteType } from '../data/noteTypes';
 import { useVault, vault } from '../data/vault';
@@ -20,10 +20,15 @@ interface Editing {
 
 /** Settings page that models custom note types (`type: custom:<name>`) */
 export function NoteTypesView() {
-  useVault();
+  const version = useVault();
   useLang();
   const readOnly = useReadOnly();
   const [editing, setEditing] = useState<Editing | null>(null);
+  useEffect(() => {
+    if (!vault.online) return;
+    const missing = [...vault.notes.values()].filter((n) => !n.deleted && isNoteTypePath(n.path) && n.partial);
+    if (missing.length) void Promise.all(missing.map((n) => vault.ensureFull(n.id)));
+  }, [version]);
   const spaces = editableTypeSpaces();
 
   return (
@@ -103,9 +108,6 @@ function TypeEditor({ space, note, type, onDone }: Editing & { onDone: () => voi
       [next[i], next[i + by]] = [next[i + by], next[i]];
       return next;
     });
-  // Online mode: the device lacks the texts of most notes, so it could not move their values
-  const lockNames = vault.online;
-
   const clean = name.trim();
   const named = props.filter((p) => p.name.trim());
   const keys = named.map((p) => p.name.trim().toLowerCase());
@@ -185,8 +187,6 @@ function TypeEditor({ space, note, type, onDone }: Editing & { onDone: () => voi
                   aria-label={t('db.propName')}
                   placeholder={t('db.propName')}
                   value={p.name}
-                  readOnly={lockNames && !!p.orig}
-                  title={lockNames && p.orig ? t('types.lockedName') : undefined}
                   onChange={(e) => patch(i, { name: e.target.value })}
                 />
                 <button type="button" className="btn-icon shrink-0" disabled={i === 0} title={t('types.up')} aria-label={t('types.up')} onClick={() => move(i, -1)}>

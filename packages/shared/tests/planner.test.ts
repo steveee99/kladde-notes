@@ -77,4 +77,15 @@ describe('calendar view (#72)', () => {
     taskTags(`${'#'.repeat(50_000)}${'a'.repeat(50_000)}`);
     expect(performance.now() - start).toBeLessThan(250);
   });
+
+  it('places dated notes from PlannerNote.due when content is omitted', () => {
+    const entries = calendarEntries(
+      [],
+      [{ id: 'n1', path: 'Plan.md', due: '2026-11-21', title: 'Plan' }],
+      '2026-11-20',
+      '2026-11-22',
+      { filter: { dateFields: ['date', 'deadline'] } }
+    );
+    expect(entries.get('2026-11-21')).toEqual([{ kind: 'note', date: '2026-11-21', noteId: 'n1', title: 'Plan', field: 'date' }]);
+  });
 });

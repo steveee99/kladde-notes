@@ -227,6 +227,11 @@ export interface PluginClientNote {
   id: string;
   path: string;
   title: string;
+  /**
+   * @deprecated On unloaded notes in online mode (`partial: true`), this is `""`. Call `notes.load(id)` before
+   * reading `content`, or use the catalog metadata fields (`title`, `tags`, `excerpt`, …) directly. Kept as `""`
+   * until plugin API 2.0.
+   */
   content: string;
   version: number;
   updatedAt: number;
@@ -234,6 +239,22 @@ export interface PluginClientNote {
   /** Id of the group that owns the note */
   group?: string;
   type?: string;
+  /** Sub-kind from frontmatter (e.g. ticket kind `bug`, `task`, …) */
+  kind?: string;
+  /** Tags in frontmatter and note text (since 1.7) */
+  tags?: string[];
+  /** Frontmatter aliases (since 1.7) */
+  aliases?: string[];
+  /** Frontmatter `status` (since 1.7) */
+  status?: string;
+  /** Earliest due/deadline/date frontmatter value (since 1.7) */
+  due?: string;
+  /** Frontmatter icon name (since 1.7) */
+  icon?: string;
+  /** Short plain-text excerpt of the note body (since 1.7) */
+  excerpt?: string;
+  /** Open and total task counts of the note (since 1.7) */
+  tasks?: { open: number; total: number };
   /** Online mode: only the catalog entry is on the device; `notes.load` fetches the text */
   partial?: boolean;
 }

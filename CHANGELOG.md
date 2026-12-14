@@ -4,6 +4,12 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- Changed: In online mode (`KLADDE_MODE=online`), note lists, tags, calendar planner, daily task carry-over, home project cards, weekly review, web-clip/recipe duplicate checks, memory overview, saved search counts, custom note-type property renames, and note search fields now work over all notes (including unloaded catalog entries), and renaming or merging tags runs as a server operation across all matching notes.
+
+### Plugin API
+
+- 1.7.0 (additions and deprecations): `PluginClientNote` now exposes catalog metadata fields (`kind`, `tags`, `aliases`, `status`, `due`, `icon`, `excerpt`, `tasks`) populated identically in offline and online mode. Reading `PluginClientNote.content` on unloaded (`partial: true`) notes in online mode is deprecated (returns `""`); use `await host.notes.load(id)` when full Markdown text is needed.
+
 ## [2.42.0] – 2026-12-10
 
 - New: Plugins can add boxes to the home screen and their own views to cockpit widgets (dashboards, TV mode and ```cockpit blocks). A widget whose plugin is missing or switched off is shown as a table with a note and keeps its view for when the plugin is back.

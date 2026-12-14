@@ -26,7 +26,7 @@ import {
 import { newUuid } from '../lib/uuid';
 import { compareText } from '../lib/i18n';
 import { vault } from './vault';
-import type { LocalNote } from './db';
+import type { CatalogNote, LocalNote } from './db';
 import { runWidget } from './cockpit';
 
 export interface ModelRef {
@@ -48,12 +48,18 @@ export interface RunRef {
 const modelMemo = new NoteMemo<ProcessModel | null>((n) => parseProcessNote(n.content));
 const runMemo = new NoteMemo<ProcessRun | null>((n) => parseRunNote(n.content));
 
-/** Hidden process notes at the top of the own space and of the groups' */
-function processNotes(test: (path: string) => boolean): LocalNote[] {
+/** Hidden process catalog entries at the top of the own space and of the groups' */
+function processCatalogNotes(test: (path: string) => boolean): CatalogNote[] {
   return [...vault.notes.values()]
-    .map((n) => vault.full(n.id))
-    .filter((n): n is LocalNote => !!n && test(n.path) && splitPath(n.path).folder === '' && (n.group ? true : n.access === 'owner'))
+    .filter((n) => !n.deleted && test(n.path) && splitPath(n.path).folder === '' && (n.group ? true : n.access === 'owner'))
     .sort((a, b) => a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1));
+}
+
+/** Loaded hidden process notes at the top of the own space and of the groups' */
+function processNotes(test: (path: string) => boolean): LocalNote[] {
+  return processCatalogNotes(test)
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n);
 }
 
 const canEditNote = (n: LocalNote) => (n.group ? canWriteInGroup(vault.group(n.group)?.role) : true);
@@ -101,22 +107,31 @@ export function useProcesses(): { models: ModelRef[]; runs: RunRef[] } {
 
 /** Online mode: the texts of the hidden process notes (they come without text in the catalog) */
 export async function loadProcesses(): Promise<void> {
-  await Promise.all([...processNotes(isProcessModelPath), ...processNotes(isProcessRunPath)].filter((n) => n.partial).map((n) => vault.ensureFull(n.id)));
+  await Promise.all([...processCatalogNotes(isProcessModelPath), ...processCatalogNotes(isProcessRunPath)].filter((n) => n.partial).map((n) => vault.ensureFull(n.id)));
 }
 
 const EXAMPLES_SETTING = 'processExamples';
+let seedingExamples: Promise<void> | null = null;
 
 /** The two example models, made once per account (not again after the user deleted them) */
-export async function ensureExampleProcesses(lang: 'de' | 'en'): Promise<void> {
-  // A new device (or one whose data was cleared) knows nothing yet: only after a sync does the synced setting tell
-  // whether the examples were made already; without one (offline) they wait for the next time
-  if (!vault.lastSync) await vault.sync();
-  if (!vault.lastSync) return;
-  if (vault.setting<boolean>(EXAMPLES_SETTING)) return;
-  await loadProcesses();
-  const own = processNotes(isProcessModelPath).filter((n) => !n.group);
-  if (!own.length) for (const m of exampleProcesses(lang)) await createModel(m);
-  await vault.setSetting(EXAMPLES_SETTING, true);
+export function ensureExampleProcesses(lang: 'de' | 'en'): Promise<void> {
+  if (seedingExamples) return seedingExamples;
+  seedingExamples = (async () => {
+    try {
+      // A new device (or one whose data was cleared) knows nothing yet: only after a sync does the synced setting tell
+      // whether the examples were made already; without one (offline) they wait for the next time
+      if (!vault.lastSync) await vault.sync();
+      if (!vault.lastSync) return;
+      if (vault.setting<boolean>(EXAMPLES_SETTING)) return;
+      await loadProcesses();
+      const own = processNotes(isProcessModelPath).filter((n) => !n.group);
+      if (!own.length) for (const m of exampleProcesses(lang)) await createModel(m);
+      await vault.setSetting(EXAMPLES_SETTING, true);
+    } finally {
+      seedingExamples = null;
+    }
+  })();
+  return seedingExamples;
 }
 
 export async function createModel(model: ProcessModel, group?: string): Promise<string> {

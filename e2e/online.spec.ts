@@ -1,4 +1,4 @@
-import { test, expect, clearOnlineTextCache, editor, expectDatabasesHidden, groupWithDatabases, expectOnServer, expectSynced, noteTitle, serverNotes, uid } from './helpers';
+import { test, expect, clearOnlineTextCache, editor, enableFeature, expectDatabasesHidden, groupWithDatabases, expectOnServer, expectSynced, noteTitle, serverNotes, uid } from './helpers';
 import { E2E_PASSWORD } from './accounts.mjs';
 
 // Online mode (KLADDE_MODE=online, its own test server): the device keeps a catalog of the notes and loads a note's
@@ -256,4 +256,67 @@ test('resolves [[alias]], [[id]], and [[zettel]] links from catalog metadata aft
   await page.locator('.cm-content').getByText(`Alias-${tag}`, { exact: false }).click();
   await expect(page).toHaveURL(new RegExp(`/n/${targetId}$`));
   await expect(editor(page)).toContainText(`Target body ${tag}`);
+});
+
+test('views (NoteList, Tags, DailyCarryOver, Home, Review) work over unloaded catalog notes', async ({ page }) => {
+  const tag = uid().replace(/[^A-Za-z0-9]/g, '');
+  const now = Date.now();
+  const id = (n: number) => `onlv14${tag}${n}`.slice(0, 40);
+  const oldTag = `old${tag.toLowerCase()}`;
+  const newTag = `new${tag.toLowerCase()}`;
+
+  const d = new Date(now - 2 * 86_400_000);
+  const dy = d.getFullYear();
+  const dm = String(d.getMonth() + 1).padStart(2, '0');
+  const yesterday = `${dy}-${dm}-${String(d.getDate()).padStart(2, '0')}`;
+  const t = new Date(now);
+  const ty = t.getFullYear();
+  const tm = String(t.getMonth() + 1).padStart(2, '0');
+  const today = `${ty}-${tm}-${String(t.getDate()).padStart(2, '0')}`;
+
+  await enableFeature(page, 'daily');
+  await enableFeature(page, 'para');
+  await enableFeature(page, 'review');
+
+  const notes = [
+    { id: id(1), path: `Folder ${tag}/A-file.md`, content: `---\ntitle: Zebra ${tag}\ntags: [${oldTag}]\n---\nExcerpt body ${tag}` },
+    { id: id(2), path: `0 Daily/${dy}/${dm}/${yesterday}.md`, content: `- [ ] Carry task ${tag}` },
+    { id: id(3), path: `1 Projekte/Alpha ${tag}.md`, content: `---\ntitle: Project Alpha ${tag}\nstatus: aktiv\n---\nNo tasks yet` },
+    { id: id(4), path: `0 Inbox/Quick ${tag}.md`, content: `---\ntitle: Inbox Item ${tag}\n---\nSort me` },
+    { id: id(5), path: `0 Daily/${ty}/${tm}/${today}.md`, content: `# ${today}\n` },
+  ];
+  const res = await page.request.post('/api/sync', { data: { changes: notes.map((n) => ({ ...n, baseVersion: 0, deleted: false, createdAt: now, updatedAt: now })) } });
+  expect(res.ok()).toBe(true);
+
+  await clearOnlineTextCache(page);
+
+  // 1. NoteList shows frontmatter title, excerpt and tags for unloaded notes
+  await page.goto(`/f/${encodeURIComponent(`Folder ${tag}`)}`);
+  await expect(page.getByText(`Zebra ${tag}`)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(`Excerpt body ${tag}`)).toBeVisible();
+  await expect(page.getByText(`#${oldTag}`)).toBeVisible();
+
+  // 2. Tags view counts unloaded notes and renames the tag on the server
+  await page.goto(`/tags/${encodeURIComponent(oldTag)}`);
+  await expect(page.getByText(`Zebra ${tag}`)).toBeVisible({ timeout: 15_000 });
+  await page.getByRole('button', { name: /Rename/i }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.locator('input').fill(newTag);
+  await dialog.getByRole('button', { name: /Rename/i }).click();
+  await expect(page).toHaveURL(new RegExp(`/tags/${encodeURIComponent(newTag)}$`), { timeout: 15_000 });
+  await expect(page.getByText(`Zebra ${tag}`)).toBeVisible({ timeout: 15_000 });
+  await expect.poll(async () => (await serverNotes(page.request)).find((n) => n.id === id(1))?.content ?? '').toContain(newTag);
+
+  // 3. DailyCarryOver finds open tasks from unloaded earlier daily notes
+  await page.goto(`/daily/${today}`);
+  await expect(page.getByText(`Carry task ${tag}`)).toBeVisible({ timeout: 15_000 });
+
+  // 4. Home shows project card and recent note frontmatter title
+  await page.goto('/');
+  await expect(page.getByText(`Project Alpha ${tag}`).first()).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByText(`Inbox Item ${tag}`).first()).toBeVisible();
+
+  // 5. Review lists inbox note title and project without next step
+  await page.goto('/review');
+  await expect(page.getByText(`Project Alpha ${tag}`).first()).toBeVisible({ timeout: 15_000 });
 });

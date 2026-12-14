@@ -200,4 +200,21 @@ describe('vault in online mode', () => {
     expect(links.resolve('202612140930')).toBe(zettelNote);
     expect(links.resolve('KLD-77')).toBe(ticketNote);
   });
+
+  it('renames tags via POST /api/online/tags/rename and refreshes catalog meta and cached text', async () => {
+    const cachedId = id();
+    const unloadedId = id();
+    s.serverPush([
+      { id: cachedId, path: 'Notes/Cached.md', content: 'Cached #oldtag' },
+      { id: unloadedId, path: 'Notes/Unloaded.md', content: 'Unloaded #oldtag/child' },
+    ]);
+    const a = await s.device();
+    await a.vault.ensureFull(cachedId);
+    expect(a.vault.isPartial(unloadedId)).toBe(true);
+
+    const changed = await a.vault.renameTag('oldtag', 'newtag');
+    expect(changed).toBe(2);
+    expect(a.vault.full(cachedId)?.content).toBe('Cached #newtag');
+    expect(a.vault.get(unloadedId)?.meta.tags).toEqual(['newtag/child']);
+  });
 });

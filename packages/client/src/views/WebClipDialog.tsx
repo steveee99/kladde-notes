@@ -9,6 +9,7 @@ import { ClipboardPaste, Globe, Loader2 } from '../lib/icons';
 import { INBOX_FOLDER, toDateString, webClipTitle, webClipToMarkdown, type WebClip } from '@kladde/shared';
 import { api } from '../lib/api';
 import { vault } from '../data/vault';
+import type { CatalogNote } from '../data/db';
 import { closeDialog } from '../lib/dialogs';
 import { tl, useLang } from '../lib/i18n';
 import { appUrl, navigate } from '../lib/router';
@@ -27,6 +28,38 @@ export function bookmarkletCode(): string {
   return `javascript:(()=>{const s=String(getSelection()).slice(0,4000);window.open(${literal}+'?url='+encodeURIComponent(location.href)+'&title='+encodeURIComponent(document.title.slice(0,300))+(s?'&text='+encodeURIComponent(s):''),'_blank')})()`;
 }
 
+/** Looks up a note whose frontmatter has `\n${field}: ${link}\n`, querying the server index in online mode */
+export function useNoteWithField(field: 'quelle' | 'source', link: string): CatalogNote | undefined {
+  const [remote, setRemote] = useState<{ link: string; note: CatalogNote } | null>(null);
+  const local = link ? vault.list().find((n) => vault.full(n.id)?.content.includes(`\n${field}: ${link}\n`)) : undefined;
+
+  useEffect(() => {
+    if (!link || local || !vault.online) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(`${field}: ${link}`)}`)
+        .then(async (res) => {
+          for (const h of res.hits.slice(0, 5)) {
+            if (cancelled) return;
+            const full = await vault.ensureFull(h.id);
+            if (!cancelled && full?.content.includes(`\n${field}: ${link}\n`)) {
+              setRemote({ link, note: full });
+              return;
+            }
+          }
+        })
+        .catch(() => {});
+    }, 150);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [field, link, local]);
+
+  if (!link) return undefined;
+  return local ?? (remote?.link === link ? remote.note : undefined);
+}
+
 export function WebClipDialog({ initialUrl = '', title: givenTitle = '', selection = '' }: { initialUrl?: string; title?: string; selection?: string }) {
   const lang = useLang();
   const [url, setUrl] = useState(initialUrl);
@@ -41,7 +74,7 @@ export function WebClipDialog({ initialUrl = '', title: givenTitle = '', selecti
   const [error, setError] = useState('');
   const bookmarklet = useRef<HTMLAnchorElement>(null);
   const link = url.trim();
-  const existing = link ? vault.list().find((n) => vault.full(n.id)?.content.includes(`\nsource: ${link}\n`)) : undefined;
+  const existing = useNoteWithField('source', link);
 
   // React warns about javascript: URLs in JSX, so the bookmarklet's address is set directly
   useEffect(() => {

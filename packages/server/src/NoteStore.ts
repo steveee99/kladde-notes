@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { CatalogMeta, noteMeta, GroupInfo, GroupMoveRequest, GroupRole, canWriteInGroup, groupMovePath, NoteRelease, NoteReleaseInfo, ReleaseBump, NoteVersion, NoteVersionInfo, FolderPermissions, FolderShares, NoteAccess, NoteShare, NoteShares, PublicNote, type PublicSiteNote, isHiddenPath, PullResponse, PushChange, PushResult, SharedFolder, SYSTEM_PREFIX, SyncedNote, TrashEntry, MAX_NOTE_BYTES, MAX_EMBED_DEPTH, LinkIndex, PublicEmbed, cleanPath, cleanReleaseNote, assignTicketNumber, canTransition, isSchemaPath, isTicketContent, parseProject, runAutomations, setTicketFields, hasVariables, isVariablesPath, isNoteTypePath, noteTypesOf, findNoteType, customTypeOf, writeNoteType, propertyPosition, type NoteType, usedVariables, variableDefinitions, variableScope, type VariableDefinitions, type VariableScope, subtaskProgress, ticketEvents, ticketMeta, workflowStatus, type ProjectConfig, contentHash, embedsOf, extractMeta, numberedTicketId, parseGroupFeatures, fillReleasePlaceholders, formatSemVer, nextVersion, parseSemVer, publicRemoteContent, remoteNoteOf, type RemoteSource, type RemoteSnapshot, splitPath, renameWikiLinks } from '@kladde/shared';
+import { CatalogMeta, noteMeta, GroupInfo, GroupMoveRequest, GroupRole, canWriteInGroup, groupMovePath, NoteRelease, NoteReleaseInfo, ReleaseBump, NoteVersion, NoteVersionInfo, FolderPermissions, FolderShares, NoteAccess, NoteShare, NoteShares, PublicNote, type PublicSiteNote, isHiddenPath, isValidTag, keepRemoteBody, normalizeTag, PullResponse, PushChange, PushResult, renameTag, SharedFolder, SYSTEM_PREFIX, SyncedNote, TrashEntry, MAX_NOTE_BYTES, MAX_EMBED_DEPTH, LinkIndex, PublicEmbed, cleanPath, cleanReleaseNote, assignTicketNumber, canTransition, isSchemaPath, isTicketContent, parseProject, runAutomations, setTicketFields, hasVariables, isVariablesPath, isNoteTypePath, noteTypesOf, findNoteType, customTypeOf, writeNoteType, propertyPosition, type NoteType, usedVariables, variableDefinitions, variableScope, type VariableDefinitions, type VariableScope, subtaskProgress, ticketEvents, ticketMeta, workflowStatus, type ProjectConfig, contentHash, embedsOf, extractMeta, numberedTicketId, parseGroupFeatures, fillReleasePlaceholders, formatSemVer, nextVersion, parseSemVer, publicRemoteContent, remoteNoteOf, type RemoteSource, type RemoteSnapshot, splitPath, renameWikiLinks } from '@kladde/shared';
 import { DataCipher, randomToken } from './crypto.js';
 import { transaction } from './db.js';
 
@@ -628,6 +628,34 @@ export class NoteStore {
       const p = this.payload(row);
       if (p.path.startsWith(SYSTEM_PREFIX) || !p.content.includes('[[')) continue;
       const content = renameWikiLinks(p.content, oldName, newName);
+      if (content !== p.content) changes.push({ id: row.id, baseVersion: row.version, path: p.path, content, deleted: false, createdAt: row.created_at, updatedAt: now });
+    }
+    let changed = 0;
+    for (let i = 0; i < changes.length; i += 500) changed += this.push(userId, changes.slice(i, i + 500)).filter((r) => r.status === 'ok').length;
+    return changed;
+  }
+
+  /**
+   * Renames a tag across every non-hidden note the user owns or can edit in a group, pushing each change so
+   * `notes.meta` and `seq` stay consistent.
+   */
+  renameTag(userId: string, fromTag: string, toTag: string): number {
+    const from = normalizeTag(fromTag);
+    const to = normalizeTag(toTag);
+    if (!from || !to || from === to || !isValidTag(from) || !isValidTag(to)) return 0;
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM notes WHERE owner_id = ? AND deleted = 0
+         UNION SELECT notes.* FROM group_members JOIN notes ON notes.owner_id = group_members.group_id
+           WHERE group_members.user_id = ? AND group_members.role IN ('owner', 'editor') AND notes.deleted = 0`
+      )
+      .all(userId, userId) as unknown as NoteRow[];
+    const changes: PushChange[] = [];
+    const now = Date.now();
+    for (const row of rows) {
+      const p = this.payload(row);
+      if (p.path.startsWith(SYSTEM_PREFIX) || isHiddenPath(p.path)) continue;
+      const content = keepRemoteBody(p.content, renameTag(p.content, from, to));
       if (content !== p.content) changes.push({ id: row.id, baseVersion: row.version, path: p.path, content, deleted: false, createdAt: row.created_at, updatedAt: now });
     }
     let changed = 0;

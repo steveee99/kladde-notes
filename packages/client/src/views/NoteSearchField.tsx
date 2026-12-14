@@ -1,7 +1,8 @@
-import { useId, useMemo, useRef, useState } from 'react';
-import { isHiddenPath, splitPath } from '@kladde/shared';
-import { vault } from '../data/vault';
-import type { CatalogNote, LocalNote } from '../data/db';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { isHiddenPath, searchableText, splitPath } from '@kladde/shared';
+import { api } from '../lib/api';
+import { useVault, vault } from '../data/vault';
+import type { CatalogNote } from '../data/db';
 import { folderDisplayName, t, useLang } from '../lib/i18n';
 import { AddLink, FileText } from '../lib/icons';
 import { searchNotes, searchTerms } from './SearchDialog';
@@ -21,23 +22,69 @@ function linkTargetOf(n: CatalogNote): string {
  * Tickets and database notes are left out; `exclude` holds note ids that are linked already.
  */
 export function NoteSearchField({ onPick, exclude, label, placeholder, className = '' }: { onPick: (target: string) => void; exclude?: Set<string>; label: string; placeholder?: string; className?: string }) {
+  const version = useVault();
   const lang = useLang();
   const id = useId();
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [serverHits, setServerHits] = useState<{ q: string; ids: string[] } | null>(null);
   const input = useRef<HTMLInputElement>(null);
   const terms = searchTerms(q);
+  const queryKey = terms.join(' ');
+
+  useEffect(() => {
+    if (!vault.online || !open || !terms.length) return;
+    let cancelled = false;
+    const timer = setTimeout(() => {
+      api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(queryKey)}`)
+        .then((res) => {
+          if (!cancelled) setServerHits({ q: queryKey, ids: res.hits.map((h) => h.id) });
+        })
+        .catch(() => {});
+    }, 120);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [open, queryKey, terms.length, version]);
+
   const hits = useMemo(() => {
     if (!terms.length) return [];
-    const pool = vault
-      .list()
-      .filter((n) => !isHiddenPath(n.path) && !n.path.startsWith('.') && !exclude?.has(n.id) && n.meta.type?.toLowerCase() !== 'ticket')
-      .map((n) => vault.full(n.id))
-      .filter((n): n is LocalNote => !!n);
-    return searchNotes(pool, terms, (n) => vault.links().notes.get(n.id)?.title ?? splitPath(n.path).name).slice(0, MAX);
+    const pool = vault.list().filter((n) => !isHiddenPath(n.path) && !n.path.startsWith('.') && !exclude?.has(n.id) && n.meta.type?.toLowerCase() !== 'ticket');
+    const byId = new Map(pool.map((n) => [n.id, n]));
+    const out: CatalogNote[] = [];
+    const seen = new Set<string>();
+    if (vault.online && serverHits?.q === queryKey) {
+      for (const hitId of serverHits.ids) {
+        const n = byId.get(hitId);
+        if (n && !seen.has(n.id)) {
+          seen.add(n.id);
+          out.push(n);
+          if (out.length >= MAX) return out;
+        }
+      }
+    }
+    const local = searchNotes(
+      pool,
+      terms,
+      (n) => vault.links().notes.get(n.id)?.title ?? splitPath(n.path).name,
+      MAX,
+      (n) => {
+        const full = vault.full(n.id);
+        return full ? searchableText(full) : [n.meta.title, ...(n.meta.aliases ?? []), ...(n.meta.tags ?? []), n.meta.excerpt ?? ''].join('\n');
+      }
+    );
+    for (const n of local) {
+      if (!seen.has(n.id)) {
+        seen.add(n.id);
+        out.push(n);
+        if (out.length >= MAX) break;
+      }
+    }
+    return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, exclude]);
+  }, [q, exclude, serverHits, queryKey, version]);
   const pick = (target: string) => {
     const v = target.trim();
     if (!v) return;

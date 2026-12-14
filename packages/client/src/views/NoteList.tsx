@@ -2,7 +2,7 @@ import { toastDeleted } from '../lib/undoDelete';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Activity as ActivityIcon, Archive, ArchiveRestore, ArrowDownAZ, CheckBoxBlank, CheckSquare, ChevronRight, Clock, CornerLeftUp, Folder, FolderInput, FolderPlus, Hash, Kanban, LayoutGrid, List, Plus, SelectCheck, Star, Table2, Trash2, Users, Variables } from '../lib/icons';
 import { PageBody, PageHeader } from './PageHeader';
-import { INBOX_FOLDER, ISSUES_FOLDER, archiveTarget, excerpt, extractMeta, findDatabaseNote, databaseFileName, inferPropertyKeys, isHiddenPath, newDatabaseContent, projectTitleOf, resolveVariables, restoreTarget, splitPath } from '@kladde/shared';
+import { INBOX_FOLDER, ISSUES_FOLDER, archiveTarget, findDatabaseNote, databaseFileName, inferPropertyKeys, isHiddenPath, newDatabaseContent, projectTitleOfMeta, resolveVariables, restoreTarget, splitPath } from '@kladde/shared';
 import type { SharedFolder } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import type { CatalogNote, LocalNote } from '../data/db';
@@ -126,9 +126,8 @@ function SelectMark({ selected }: { selected: boolean }) {
 
 function NoteRow({ note }: { note: CatalogNote }) {
   const lang = useLang();
-  const content = vault.full(note.id)?.content ?? '';
-  const meta = extractMeta(note.path, content);
-  const title = projectTitleOf(note.path, content, vault.roleConfig());
+  const { folder } = splitPath(note.path);
+  const title = projectTitleOfMeta(note.path, note.meta, vault.roleConfig());
   const { sel, selected, onClick } = useOpenOrSelect(note.id);
   return (
     <li
@@ -150,7 +149,7 @@ function NoteRow({ note }: { note: CatalogNote }) {
         </span>
       )}
       {note.dirty && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" title={t('list.unsynced')} />}
-      <span className="hidden max-w-[40%] truncate text-xs text-on-surface-variant md:inline">{meta.folder ? folderDisplayName(meta.folder, lang) : ''}</span>
+      <span className="hidden max-w-[40%] truncate text-xs text-on-surface-variant md:inline">{folder ? folderDisplayName(folder, lang) : ''}</span>
       <span className="shrink-0 text-xs text-on-surface-variant">{fmtDate(note.updatedAt, lang)}</span>
     </li>
   );
@@ -174,9 +173,9 @@ function NoteTable({ notes }: { notes: CatalogNote[] }) {
         </thead>
         <tbody>
           {notes.map((n) => {
-            const content = vault.full(n.id)?.content ?? '';
-            const meta = extractMeta(n.path, content);
-            const title = projectTitleOf(n.path, content, rc);
+            const { folder } = splitPath(n.path);
+            const tags = n.meta.tags ?? [];
+            const title = projectTitleOfMeta(n.path, n.meta, rc);
             return (
               <tr
                 key={n.id}
@@ -199,10 +198,10 @@ function NoteTable({ notes }: { notes: CatalogNote[] }) {
                     <span className="truncate">{title}</span>
                   </span>
                 </td>
-                <td className="max-w-[12rem] truncate px-3 py-2 text-on-surface-variant">{meta.folder ? folderDisplayName(meta.folder, lang) : ''}</td>
+                <td className="max-w-[12rem] truncate px-3 py-2 text-on-surface-variant">{folder ? folderDisplayName(folder, lang) : ''}</td>
                 <td className="px-3 py-2">
                   <div className="flex flex-wrap gap-1">
-                    {meta.tags.slice(0, 4).map((tag) => (
+                    {tags.slice(0, 4).map((tag) => (
                       <span key={tag} className="cm-tag">
                         #{tag}
                       </span>
@@ -244,9 +243,8 @@ export function NoteCollection({ notes, cols = 'sm:grid-cols-2 lg:grid-cols-3' }
 
 export function NoteCard({ note }: { note: CatalogNote }) {
   const lang = useLang();
-  const content = vault.full(note.id)?.content ?? '';
-  const meta = extractMeta(note.path, content);
-  const title = projectTitleOf(note.path, content, vault.roleConfig());
+  const title = projectTitleOfMeta(note.path, note.meta, vault.roleConfig());
+  const tags = note.meta.tags ?? [];
   const { sel, selected, onClick } = useOpenOrSelect(note.id);
   return (
     <div
@@ -270,10 +268,10 @@ export function NoteCard({ note }: { note: CatalogNote }) {
         )}
         {note.dirty && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" title={t('list.unsynced')} />}
       </div>
-      <p className="mt-1 line-clamp-2 break-words text-sm text-on-surface-variant">{resolveVariables(excerpt(content), variablesOfNote(note)) || t('common.empty')}</p>
+      <p className="mt-1 line-clamp-2 break-words text-sm text-on-surface-variant">{resolveVariables(note.meta.excerpt ?? '', variablesOfNote(note)) || t('common.empty')}</p>
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-on-surface-variant">
         <span>{fmtDate(note.updatedAt, lang)}</span>
-        {meta.tags.slice(0, 4).map((tag) => (
+        {tags.slice(0, 4).map((tag) => (
           <span key={tag} className="cm-tag">
             #{tag}
           </span>
@@ -557,7 +555,7 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
   notes.sort((a, b) =>
     sort === 'updated'
       ? b.updatedAt - a.updatedAt
-      : compareText(projectTitleOf(a.path, vault.full(a.id)?.content ?? '', rc), projectTitleOf(b.path, vault.full(b.id)?.content ?? '', rc), lang) ||
+      : compareText(projectTitleOfMeta(a.path, a.meta, rc), projectTitleOfMeta(b.path, b.meta, rc), lang) ||
         compareText(a.path, b.path, lang)
   );
   const selection = useNoteSelection(notes.map((n) => n.id));
@@ -567,9 +565,17 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
   const project = dbNote && folder ? projectAt({}, folder) : undefined;
   // Made with "Make project" (tickets in `Issues`): the folder is no project itself, but offers it no more
   const hasProjectBelow = mode === 'folder' && !!folder && !!projectAt({}, `${folder}/${ISSUES_FOLDER}`);
-  const makeDatabase = () => {
-    const keys = inferPropertyKeys(folder!, vault.list().map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n));
-    void vault.create(folder!, databaseFileName(newUuid()).replace(/\.md$/, ''), newDatabaseContent(keys)).catch((err: Error) => alert(err.message));
+  const makeDatabase = async () => {
+    try {
+      if (vault.online && folder) {
+        const missing = vault.list().filter((n) => n.partial && splitPath(n.path).folder === folder);
+        if (missing.length) await Promise.all(missing.map((n) => vault.ensureFull(n.id)));
+      }
+      const keys = inferPropertyKeys(folder!, vault.list().map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n));
+      await vault.create(folder!, databaseFileName(newUuid()).replace(/\.md$/, ''), newDatabaseContent(keys));
+    } catch (err) {
+      alert((err as Error).message);
+    }
   };
   const subfolders = mode === 'folder' ? vault.folders().filter((f) => f.startsWith(`${folder}/`) && !f.slice(folder!.length + 1).includes('/')) : [];
   // Notes in a folder and all its subfolders (owned ones, like the list itself)

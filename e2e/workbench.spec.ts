@@ -14,7 +14,6 @@ async function seed(request: APIRequestContext, notes: { path: string; content: 
 
 test('tabs: a pinned tab stays, others close to the side or all at once', async ({ page }, info) => {
   test.skip(info.project.name !== 'desktop' && info.project.name !== 'online', 'the tab row is shown on the desktop');
-  test.fixme(info.project.name === 'online', 'Phase 1.4: tab context menu in online mode');
   const folder = `Tabs ${uid()}`;
   const [a, b, c] = await seed(page.request, ['Alpha', 'Bravo', 'Charlie'].map((t) => ({ path: `${folder}/${t}.md`, content: `${t}\n` })));
   for (const id of [a, b, c]) {

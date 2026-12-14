@@ -7,12 +7,18 @@ import { vault } from './vault';
 import type { CatalogNote, LocalNote } from './db';
 import { newUuid } from '../lib/uuid';
 
-/** The definition notes of the own space; several when two devices created one at the same time */
-function definitionNotes(): LocalNote[] {
+/** The definition catalog entries of the own space; several when two devices created one at the same time */
+function definitionCatalogNotes(): CatalogNote[] {
   return [...vault.notes.values()]
-    .map((n) => vault.full(n.id))
-    .filter((n): n is LocalNote => !!n && n.access === 'owner' && !n.group && isHabitsPath(n.path) && splitPath(n.path).folder === '')
+    .filter((n) => !n.deleted && n.access === 'owner' && !n.group && isHabitsPath(n.path) && splitPath(n.path).folder === '')
     .sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+/** The loaded definition notes of the own space */
+function definitionNotes(): LocalNote[] {
+  return definitionCatalogNotes()
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n);
 }
 
 /** The user's habits in their order (definitions of several notes joined, an id only once) */
@@ -31,8 +37,8 @@ export function habits(): Habit[] {
 
 /** Writes the habits into the first definition note (made when there is none); the others are folded into it */
 export async function saveHabits(list: Habit[]): Promise<void> {
+  for (const n of definitionCatalogNotes()) if (n.partial) await vault.ensureFull(n.id);
   const notes = definitionNotes();
-  for (const n of notes) if (n.partial) await vault.ensureFull(n.id);
   const content = serializeHabits(list);
   if (!notes.length) {
     await vault.create('', habitsFileName(newUuid()).replace(/\.md$/, ''), content);

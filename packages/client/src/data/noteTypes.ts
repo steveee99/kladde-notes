@@ -1,5 +1,6 @@
 /** Custom note types on this device: which ones a note can have, and the actions that change their definitions (shared/noteTypes.ts) */
 import {
+  CUSTOM_TYPE_PREFIX,
   canWriteInGroup,
   customTypeOf,
   findNoteType,
@@ -51,14 +52,21 @@ export async function saveNoteType(space: string, note: LocalNote | null, type: 
   if (!current) throw new Error(t('types.gone'));
   if (renames.size) {
     const names = new Set([type.name, ...type.aliases].map(noteTypeKey));
+    const changes: { id: string; content: string }[] = [];
     for (const entry of vault.list()) {
-      const n = vault.full(entry.id);
-      if (!n || n.access === 'read' || spaceOf(n) !== space) continue;
+      if (entry.access === 'read' || spaceOf(entry) !== space) continue;
+      if (vault.online && entry.partial) {
+        const metaType = entry.meta.type?.toLowerCase() ?? '';
+        if (!metaType.startsWith(CUSTOM_TYPE_PREFIX) || !names.has(noteTypeKey(metaType.slice(CUSTOM_TYPE_PREFIX.length)))) continue;
+      }
+      const n = await vault.ensureFull(entry.id);
+      if (!n) continue;
       const name = customTypeOf(n.content);
       if (name === null || !names.has(noteTypeKey(name))) continue;
       const content = renameKeys(n.content, renames);
-      if (content !== n.content) await vault.update(n.id, { content });
+      if (content !== n.content) changes.push({ id: n.id, content });
     }
+    if (changes.length) await vault.updateContents(changes);
   }
   await vault.update(note.id, { content: writeNoteType(current.content, type) });
 }

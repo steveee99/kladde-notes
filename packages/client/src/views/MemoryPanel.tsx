@@ -1,9 +1,9 @@
-import { useState } from 'react';
-import { MEMORY_TYPES, checkMemoryNote, isReservedMemoryNote, memoryMeta, memoryOverview, safeUrl, splitPath } from '@kladde/shared';
+import { useEffect, useState } from 'react';
+import { MEMORY_TYPES, checkMemoryNote, isMemoryPath, isReservedMemoryNote, memoryMeta, memoryOverview, safeUrl, splitPath } from '@kladde/shared';
 import { AlertTriangle, Archive, ArchiveRestore, Bot, ChevronDown, FolderInput, Psychology, ShieldCheck, Clock } from '../lib/icons';
 import { locale, t, useLang, type I18nKey } from '../lib/i18n';
 import { navigate } from '../lib/router';
-import { vault } from '../data/vault';
+import { useVault, vault } from '../data/vault';
 import type { LocalNote } from '../data/db';
 
 /**
@@ -157,8 +157,16 @@ export function MemoryPanel({ note, readOnly }: { note: LocalNote; readOnly: boo
 
 /** Counts and the notes with problems, shown above the memory's root index */
 function MemoryOverview({ folder }: { folder: string }) {
+  const version = useVault();
   const index = vault.links();
-  const fullNotes = vault.list().map((n) => vault.full(n.id)).filter((n): n is NonNullable<ReturnType<typeof vault.full>> => !!n);
+  const entries = vault.list().filter((n) => n.access === 'owner' && !n.group && isMemoryPath(n.path, folder) && !isReservedMemoryNote(n.path));
+  useEffect(() => {
+    if (!vault.online) return;
+    const missing = entries.filter((n) => n.partial);
+    if (missing.length) void Promise.all(missing.map((n) => vault.ensureFull(n.id)));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [folder, version]);
+  const fullNotes = entries.map((n) => vault.full(n.id)).filter((n): n is NonNullable<ReturnType<typeof vault.full>> => !!n);
   const o = memoryOverview(fullNotes, folder, { resolveLink: (target) => !!index.resolve(target) });
   const bad = o.notes.filter((n) => n.problems.length || n.stale);
   return (

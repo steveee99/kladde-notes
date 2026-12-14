@@ -310,3 +310,71 @@ describe('home boxes and cockpit views of plugins (plugin API 1.6)', () => {
     act(() => root.unmount());
   });
 });
+
+describe('plugin API 1.7 catalog metadata on PluginClientNote', () => {
+  it('exposes identical metadata before and after notes.load(id) in online mode', async () => {
+    const { hostFor } = await import('../src/plugins/registry');
+    const { vault } = await import('../src/data/vault');
+    const { noteMeta } = await import('@kladde/shared');
+
+    const content = '---\ntitle: Sprint Plan\ntype: ticket\nkind: feature\ntags: [backend]\naliases: [SP-1]\nstatus: doing\ndue: 2026-12-20\nicon: 🚀\n---\nImplement catalog metadata\n- [ ] Task one\n- [x] Task two';
+    const meta = noteMeta('Projects/Sprint.md', content, { updatedAt: 1000 });
+    const partialEntry = {
+      id: 'n-plugin-1',
+      path: 'Projects/Sprint.md',
+      version: 2,
+      createdAt: 500,
+      updatedAt: 1000,
+      deleted: false,
+      dirty: false,
+      access: 'owner' as const,
+      partial: true as const,
+      meta,
+    };
+    const fullEntry = { ...partialEntry, partial: false as const, content };
+    const listSpy = vi.spyOn(vault, 'list').mockReturnValue([partialEntry]);
+    const getSpy = vi.spyOn(vault, 'get').mockImplementation((id) => (id === 'n-plugin-1' ? partialEntry : undefined));
+    const fullSpy = vi.spyOn(vault, 'full').mockReturnValue(undefined);
+    const ensureSpy = vi.spyOn(vault, 'ensureFull').mockImplementation(async (id) => (id === 'n-plugin-1' ? fullEntry : undefined));
+
+    const host = hostFor(installed({ defaultEnabled: true }));
+    const before = host.notes.list();
+    expect(before).toHaveLength(1);
+    expect(before[0]).toMatchObject({
+      id: 'n-plugin-1',
+      title: 'Sprint Plan',
+      content: '',
+      partial: true,
+      type: 'ticket',
+      kind: 'feature',
+      tags: ['backend'],
+      aliases: ['SP-1'],
+      status: 'doing',
+      due: '2026-12-20',
+      icon: '🚀',
+      tasks: { open: 1, total: 2 },
+    });
+    expect(before[0].excerpt).toContain('Implement catalog metadata');
+
+    const after = await host.notes.load('n-plugin-1');
+    expect(after).toMatchObject({
+      id: 'n-plugin-1',
+      title: 'Sprint Plan',
+      content,
+      type: 'ticket',
+      kind: 'feature',
+      tags: ['backend'],
+      aliases: ['SP-1'],
+      status: 'doing',
+      due: '2026-12-20',
+      icon: '🚀',
+      tasks: { open: 1, total: 2 },
+    });
+    expect(after?.partial).toBeUndefined();
+
+    listSpy.mockRestore();
+    getSpy.mockRestore();
+    fullSpy.mockRestore();
+    ensureSpy.mockRestore();
+  });
+});

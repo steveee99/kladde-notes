@@ -6,6 +6,7 @@
  */
 import {
   MILESTONE_FOLDER,
+  MILESTONE_TYPE,
   RELEASE_NOTES_FOLDER,
   databaseFileName,
   isSchemaPath,
@@ -277,8 +278,8 @@ function build(): Index {
     }
     for (const id of links!.outgoing(tk.note.id)) {
       if (byNote.has(id) || id === tk.project.dbNote.id) continue;
-      const target = vault.full(id);
-      if (target && !isMilestoneContent(target.content)) docs.add(id);
+      const target = vault.get(id);
+      if (target && target.meta.type?.toLowerCase() !== MILESTONE_TYPE) docs.add(id);
     }
     tk.docIds = [...docs];
     tk.docsMissing = tk.project.config.requireDocs && tk.category === 'done' && docs.size === 0;
@@ -415,6 +416,11 @@ export async function createProject(space: TicketSpace, folder: string, key: str
   const nested = leaf.toLowerCase() !== ISSUES_FOLDER.toLowerCase();
   const projectFolder = nested ? `${folder}/${ISSUES_FOLDER}` : folder;
   await createIn(space, projectFolder, databaseFileName(newUuid()).replace(/\.md$/, ''), newProjectContent(key, lang, requireDocs, jira));
+  if (!nested && vault.online) {
+    const msFolder = `${projectFolder}/${MILESTONE_FOLDER}`;
+    const missing = vault.list().filter((n) => n.partial && (space.group ? n.group === space.group : !n.group && n.access === 'owner') && (splitPath(n.path).folder === projectFolder || splitPath(n.path).folder === msFolder));
+    if (missing.length) await Promise.all(missing.map((n) => vault.ensureFull(n.id)));
+  }
   if (!nested) return projectFolder;
   const home = `${leaf.replace(/^\d+[\s._-]*/, '').trim() || leaf}-Home`;
   if (!noteAt(space, `${folder}/${home}`)) await createIn(space, folder, home, projectHomeContent(folder, key, lang));

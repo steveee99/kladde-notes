@@ -210,4 +210,44 @@ describe('SpaceIndexes', () => {
     expect(updated).toBe(1);
     expect((db.prepare('SELECT meta FROM notes WHERE id = ?').get(noteId) as { meta: Uint8Array | null }).meta).toBeTruthy();
   });
+
+  it('renames tags across own and writable group notes, preserves remote bodies, and updates notes.meta', () => {
+    const { notes, groups, anna, ben } = setup();
+    const editGroup = groups.create(anna.id, 'Editors');
+    groups.setMember(anna.id, editGroup.id, ben.id, 'editor');
+    const readGroup = groups.create(anna.id, 'Readers');
+    groups.setMember(anna.id, readGroup.id, ben.id, 'reader');
+
+    const ownId = 'note-tag-01';
+    const grpEditId = 'note-tag-02';
+    const grpReadId = 'note-tag-03';
+    const sharedId = 'note-tag-04';
+    const remoteId = 'note-tag-05';
+    const hiddenId = 'note-tag-06';
+
+    notes.push(ben.id, [
+      note(ownId, 'Notes/Own.md', '---\ntags: [work, other]\n---\nTask #work/sub'),
+      note(grpEditId, 'Notes/Team.md', 'Body #work', 0, { group: editGroup.id }),
+    ]);
+    notes.push(anna.id, [
+      note(grpReadId, 'Notes/Readonly.md', 'Readonly #work', 0, { group: readGroup.id }),
+      note(sharedId, 'Notes/Shared.md', 'Shared #work'),
+      note(remoteId, 'Notes/Remote.md', '---\ntype: remote\nsource: https://git.example/a/b\ntags: [work]\n---\n'),
+      note(hiddenId, '_database-12345678-1234-1234-1234-1234567890ab.md', '---\ntype: database\ntags: [work]\n---\n'),
+    ]);
+    notes.share(anna.id, sharedId, ben.id, true);
+
+    const changed = notes.renameTag(ben.id, 'work', 'office');
+    expect(changed).toBe(2);
+
+    const light = notes.pull(ben.id, 0, { light: true }).notes;
+    expect(light.find((n) => n.id === ownId)?.meta?.tags?.slice().sort()).toEqual(['office', 'office/sub', 'other']);
+    expect(light.find((n) => n.id === grpEditId)?.meta?.tags).toEqual(['office']);
+    expect(light.find((n) => n.id === grpReadId)?.meta?.tags).toEqual(['work']);
+    expect(light.find((n) => n.id === sharedId)?.meta?.tags).toEqual(['work']);
+
+    expect(notes.renameTag(anna.id, 'work', 'office')).toBe(3);
+    expect(notes.pull(anna.id, 0).notes.find((n) => n.id === hiddenId)?.content).toContain('tags: [work]');
+    expect(notes.pull(anna.id, 0).notes.find((n) => n.id === remoteId)?.content).toContain('tags: [office]');
+  });
 });

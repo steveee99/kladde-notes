@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Ban, CalendarClock, ListChecks, Plus, Repeat, X } from '../lib/icons';
-import { NoteMemo, TASK_STATUSES, type OnlineTaskNote, Task, TaskBucket, TaskStatus, bucketOf, linkTasks, parseTasks, withDependencies, projectTitleOf, roleOfPath, shortcutDate, splitPath } from '@kladde/shared';
+import { NoteMemo, TASK_STATUSES, type OnlineTaskNote, Task, TaskBucket, TaskStatus, bucketOf, linkTasks, parseTasks, withDependencies, projectTitleOf, projectTitleOfMeta, roleOfPath, shortcutDate, splitPath } from '@kladde/shared';
 import { vault } from '../data/vault';
 import { onlineTasks, taskOfTuple } from '../data/onlineTasks';
 import { navigate } from '../lib/router';
@@ -474,7 +474,7 @@ function remoteTaskRows(prefix: string, dueOf: (path: string) => string | null, 
     const noteKey = `${prefix}${defaultDue ?? ''}|${n.path}`;
     let hit = remoteRows.get(remote);
     if (hit?.key !== noteKey) {
-      const noteTitle = remote.title ?? projectTitleOf(n.path, '', roleConfig);
+      const noteTitle = remote.title ?? projectTitleOfMeta(n.path, n.meta, roleConfig);
       const folder = splitPath(n.path).folder;
       const list = roleOfPath(n.path, roleConfig) === 'archive' ? EMPTY : linkTasks(remote.tasks.map((tk) => ({ ...taskOfTuple(tk, defaultDue), noteId: n.id, noteTitle, folder })));
       hit = { key: noteKey, rows: list };

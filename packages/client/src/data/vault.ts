@@ -47,6 +47,7 @@ import {
   expandInlineVariables,
   hasInlineVariables,
   isFolderProjectHome,
+  isHabitsPath,
   isSingleProjectFile,
   initialFeatures,
   normalizeFeatures,
@@ -562,7 +563,7 @@ class Vault {
     if (this.variableStamp === stamp) return;
     const ids: string[] = [];
     for (const n of this.notes.values()) {
-      if (n.deleted || !(isVariablesPath(n.path) || isNoteTypePath(n.path))) continue;
+      if (n.deleted || !(isVariablesPath(n.path) || isNoteTypePath(n.path) || isHabitsPath(n.path))) continue;
       if (n.partial) ids.push(n.id);
       else if (n.cachedAt) this.notes.set(n.id, { ...n, cachedAt: undefined });
     }
@@ -984,6 +985,12 @@ class Vault {
 
   async renameTag(from: string, to: string): Promise<number> {
     if (isReadOnly()) return 0;
+    if (this.online) {
+      await this.sync();
+      const { changed } = await api<{ changed: number }>('/online/tags/rename', { method: 'POST', json: { from, to } });
+      if (changed > 0) await this.sync();
+      return changed;
+    }
     let changed = 0;
     for (const entry of this.ownNotes()) {
       const n = this.full(entry.id);
@@ -1299,7 +1306,10 @@ class Vault {
 
   /** Online mode: some definitions have no text yet */
   noteTypesLoading(): boolean {
-    return this.typeDefinitionNotes().some((n) => n.partial);
+    if (this.typeNotes.stamp !== this.pathStamp) {
+      this.typeNotes = { stamp: this.pathStamp, ids: [...this.notes.values()].filter((n) => isNoteTypePath(n.path)).sort((a, b) => (a.path < b.path ? -1 : 1)).map((n) => n.id) };
+    }
+    return this.typeNotes.ids.some((id) => this.notes.get(id)?.partial);
   }
 
   /** The types defined in a space, each with its definition note */

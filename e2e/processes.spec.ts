@@ -11,8 +11,7 @@ test.describe.configure({ mode: 'serial' });
 // target branch, gets a suggested branch and walks through decisions and conditional stages. The test server has no
 // GitLab or Jira, so checks say what is missing; the data paths are covered by the unit tests.
 
-test('the examples arrive with the cockpit, a bug fix runs through a decision and a conditional stage', async ({ page }, testInfo) => {
-  test.fixme(testInfo.project.name === 'online', 'Phase 1.4: process definitions are not preloaded in online mode');
+test('the examples arrive with the cockpit, a bug fix runs through a decision and a conditional stage', async ({ page }) => {
   await enableFeature(page, 'cockpit');
   await expect
     .poll(async () => (await serverNotes(page.request)).filter((n) => /^_process-[0-9a-f-]+\.md$/.test(n.path) && n.content.includes('type: process') && /"key": "(fehlerbehebung|wasserfall)"/.test(n.content)).length)
@@ -151,8 +150,7 @@ test('a stage script is written in the script editor with highlighting, suggesti
   await expect(page.locator('[data-script-add]')).toBeVisible();
 });
 
-test('on a phone a run starts without the Enter key: the typed repository counts and missing fields are named', async ({ page }, testInfo) => {
-  test.fixme(testInfo.project.name === 'online', 'Phase 1.4: process definitions are not preloaded in online mode');
+test('on a phone a run starts without the Enter key: the typed repository counts and missing fields are named', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await enableFeature(page, 'cockpit');
   await page.goto('/processes');

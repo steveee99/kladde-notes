@@ -12,12 +12,12 @@ export function searchTerms(query: string): string[] {
 }
 
 /** Notes whose title, path or text contain every term; title matches first, then the most recently edited */
-export function searchNotes<N extends { path: string; content: string; updatedAt: number }>(
+export function searchNotes<N extends { path: string; content?: string; updatedAt: number }>(
   notes: Iterable<N>,
   terms: string[],
   titleOf: (n: N) => string,
   max = MAX_SEARCH_RESULTS,
-  textOf: (n: N) => string = (n) => n.content
+  textOf: (n: N) => string = (n) => n.content ?? ''
 ): N[] {
   if (!terms.length) return [];
   const hits: { note: N; inTitle: boolean }[] = [];
