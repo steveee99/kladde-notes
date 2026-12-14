@@ -699,11 +699,14 @@ export class SpaceIndexes {
     const terms = normalizeText(query).match(/[a-z0-9]+/g) ?? [];
     if (!terms.length) return { hits: [] };
 
+    const limit = Math.max(1, Math.min(opts?.limit ?? MAX_SEARCH_RESULTS, 200));
     const merged: { n: IndexedNote; inTitle: boolean; updatedAt: number }[] = [];
+    let hasMoreInSpaces = false;
     for (const { space, only } of this.visible(userId)) {
       const own = !only && space === this.spaces.get(userId);
       const res = space.inverted.search(query, {
-        limit: 200,
+        limit,
+        cursor: opts?.cursor,
         filter: (id) => {
           if (only && !only.has(id)) return false;
           const n = space.notes.get(id);
@@ -712,6 +715,7 @@ export class SpaceIndexes {
           return true;
         },
       });
+      if (res.nextCursor) hasMoreInSpaces = true;
       for (const h of res.hits) {
         const n = space.notes.get(h.id);
         if (n) merged.push({ n, inTitle: h.inTitle, updatedAt: h.updatedAt });
@@ -737,11 +741,10 @@ export class SpaceIndexes {
       }
     }
 
-    const limit = Math.max(1, Math.min(opts?.limit ?? MAX_SEARCH_RESULTS, 200));
     const page = filtered.slice(0, limit);
     const hits = page.map(({ n }) => ({ id: n.id, snippet: searchSnippet(searchText(n), terms) }));
     const nextCursor =
-      filtered.length > limit && page.length > 0
+      (filtered.length > limit || hasMoreInSpaces) && page.length > 0
         ? Buffer.from(JSON.stringify({ t: page[page.length - 1].inTitle ? 1 : 0, u: page[page.length - 1].updatedAt, id: page[page.length - 1].n.id })).toString('base64url')
         : undefined;
     return { hits, ...(nextCursor ? { nextCursor } : {}) };

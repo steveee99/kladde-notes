@@ -1086,7 +1086,7 @@ function NoteInspectorPane({
               )}
               {backlinks.length === 0 && !buildingLinks?.building ? (
                 <p className="px-2 text-body-m text-on-surface-variant">{t('note.backlinksEmpty')}</p>
-              ) : (
+              ) : backlinks.length > 0 ? (
                 <ul className="space-y-1">
                   {backlinks.map((b) => {
                     const preview = backlinkPreview(b, linkNames, 110);
@@ -1100,7 +1100,7 @@ function NoteInspectorPane({
                     );
                   })}
                 </ul>
-              )}
+              ) : null}
             </section>
 
             <hr className="border-0 border-t border-outline-variant" />
@@ -1109,7 +1109,7 @@ function NoteInspectorPane({
               <h3 className="mb-2 px-2 text-title-s text-on-surface-variant">{t('note.mentionsTitle', { n: mentions.length })}</h3>
               {mentions.length === 0 && !buildingLinks?.building ? (
                 <p className="px-2 text-body-m text-on-surface-variant">{t('note.mentionsEmpty')}</p>
-              ) : (
+              ) : mentions.length > 0 ? (
                 <ul className="space-y-1">
                   {mentions.map((m) => (
                     <li key={m.id} className="flex min-h-14 items-center gap-2 rounded-lg bg-surface-container py-1 pl-4 pr-2">
@@ -1122,7 +1122,7 @@ function NoteInspectorPane({
                     </li>
                   ))}
                 </ul>
-              )}
+              ) : null}
             </section>
 
             <hr className="border-0 border-t border-outline-variant" />

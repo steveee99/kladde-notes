@@ -375,4 +375,22 @@ describe('SpaceIndexes', () => {
       }
     }
   });
+
+  it('searchPaged paginates past 200 hits in a space', () => {
+    const { notes, spaces, anna } = setup();
+    const batch = Array.from({ length: 205 }, (_, i) =>
+      note(`n-s-${String(i).padStart(4, '0')}`, `Search/Doc ${i}.md`, `Keyword paginierungtest in note ${i}`)
+    );
+    notes.push(anna.id, batch);
+
+    const p1 = spaces.searchPaged(anna.id, 'paginierungtest', null, { limit: 200 });
+    expect(p1.hits).toHaveLength(200);
+    expect(p1.nextCursor).toBeDefined();
+
+    const p2 = spaces.searchPaged(anna.id, 'paginierungtest', null, { limit: 200, cursor: p1.nextCursor });
+    expect(p2.hits).toHaveLength(5);
+    expect(p2.nextCursor).toBeUndefined();
+    const seen = new Set([...p1.hits, ...p2.hits].map((h) => h.id));
+    expect(seen.size).toBe(205);
+  });
 });

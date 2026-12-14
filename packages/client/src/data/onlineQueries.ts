@@ -148,8 +148,16 @@ class OnlineQueryStore {
           return;
         }
         entry.progress = undefined;
-        if (res.stamp !== entry.stamp || !entry.answer || 'error' in entry.answer) {
+        if (res.stamp !== entry.stamp) {
           entry.stamp = res.stamp;
+          entry.answer = null;
+          entry.tableView = undefined;
+          entry.loadingMore = false;
+          this.ask(src, entry, user);
+          vault.refreshViews();
+          return;
+        }
+        if (!entry.answer || 'error' in entry.answer) {
           entry.answer = res.result ?? { error: 'Keine Antwort' };
           entry.tableView = undefined;
         } else if (res.result && !('error' in res.result)) {
