@@ -1,5 +1,6 @@
 import type { GitlabCardResponse, QueryResult, RemoteHost, VariableScope } from '@kladde/shared';
 import type { EmbedNote } from './embedContext';
+import type { TableView } from './datatable';
 import { t } from '../lib/i18n';
 
 /** An attachment as the editor links it */
@@ -41,7 +42,9 @@ export interface EditorHost {
   onRemoteHosts(fn: () => void): () => void;
   /** The preview card of a GitLab address (shared/gitlabCard.ts) */
   loadGitlabCard(url: string, refresh?: boolean): Promise<GitlabCardState>;
-  runQuery(src: string): QueryResult | { error: string } | { loading: true };
+  runQuery(src: string): QueryResult | { error: string } | { loading: true; progress?: number };
+  loadMoreQuery?: (src: string) => void;
+  queryTableView?: (src: string) => TableView | undefined;
   /** Development cockpit: mounts a ```cockpit block's widget into `el` (null while the feature is off); returns the unmount */
   mountCockpit: ((el: HTMLElement, src: string, doc: string, variables: VariableScope | null, onConfigure?: () => void) => () => void) | null;
   /** The development cockpit is on (offers /cockpit) */

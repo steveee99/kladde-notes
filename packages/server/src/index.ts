@@ -150,7 +150,7 @@ async function main(): Promise<void> {
 
   // Set below: ends the process so the container's restart policy starts it again (a restore applies at start)
   let restart = () => {};
-  const { app, users, audit, live, notes, files, attachmentIndexer, confluence, remoteSync, cockpitWatch, sendReminders, backups, metrics, jobs, plugins } = createKladdeApp({
+  const { app, users, audit, live, notes, files, attachmentIndexer, confluence, remoteSync, cockpitWatch, sendReminders, backups, metrics, jobs, plugins, spaces } = createKladdeApp({
     db,
     dataDir: DATA_DIR,
     env,
@@ -248,6 +248,21 @@ async function main(): Promise<void> {
     void notes.backfillMeta().catch((err) => console.error('Catalog metadata backfill failed:', err));
   }, 10_000).unref();
 
+  // Online mode: warm active users' spaces from encrypted snapshots right after startup
+  if (spaces) {
+    setTimeout(() => {
+      try {
+        const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
+        const recent = (
+          db.prepare('SELECT DISTINCT user_id FROM sessions WHERE last_used_at > ? ORDER BY last_used_at DESC LIMIT 50').all(cutoff) as { user_id: string }[]
+        ).map((r) => r.user_id);
+        if (recent.length) void spaces.warmStartup(recent);
+      } catch (err) {
+        console.error('Online space warm-up failed:', err);
+      }
+    }, 500).unref();
+  }
+
   // Confluence (#48): push what changed while the server was down
   setTimeout(() => confluence.catchUp(), 60_000).unref();
   // Two-way Confluence syncs read their pages back every few minutes, a few syncs per tick
@@ -293,6 +308,7 @@ async function main(): Promise<void> {
     if (closing) return;
     closing = true;
     void cockpitSimulator?.close();
+    void spaces?.close();
     server.closeAllConnections?.();
     server.close(() => {
       try {

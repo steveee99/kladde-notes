@@ -1,11 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import { openDatabase } from '../src/db';
 import { DataCipher } from '../src/crypto';
 import { UserStore } from '../src/UserStore';
 import { GroupStore } from '../src/GroupStore';
 import { NoteStore } from '../src/NoteStore';
 import { SpaceIndexes } from '../src/online/SpaceIndex';
+import { InvertedIndex } from '../src/online/InvertedIndex';
+import { SNAPSHOT_VERSION, SnapshotStore } from '../src/online/SnapshotStore';
 
 // Online mode: the server's indexes per space answer search and backlinks for devices that hold only a catalog
 
@@ -249,5 +254,125 @@ describe('SpaceIndexes', () => {
     expect(notes.renameTag(anna.id, 'work', 'office')).toBe(3);
     expect(notes.pull(anna.id, 0).notes.find((n) => n.id === hiddenId)?.content).toContain('tags: [work]');
     expect(notes.pull(anna.id, 0).notes.find((n) => n.id === remoteId)?.content).toContain('tags: [office]');
+  });
+
+  it('InvertedIndex ranks title before body, supports prefix search, umlauts, and cursor paging', () => {
+    const idx = new InvertedIndex();
+    idx.buildFrom([
+      { id: 'n-body', path: 'Inbox/A.md', content: '---\ntitle: Andere Notiz\n---\nHier geht es um Häuser und Gärten', updatedAt: 500 },
+      { id: 'n-title-old', path: 'Inbox/B.md', content: '---\ntitle: Häuser Planung\n---\nText', updatedAt: 100 },
+      { id: 'n-title-new', path: 'Inbox/C.md', content: '---\ntitle: Häuser Neubau\n---\nText', updatedAt: 300 },
+      { id: 'n-hidden', path: '_database-12345678-1234-1234-1234-1234567890ab.md', content: 'Häuser', updatedAt: 999 },
+    ]);
+
+    const p1 = idx.search('haeu', { limit: 2 });
+    expect(p1.hits.map((h) => h.id)).toEqual(['n-title-new', 'n-title-old']);
+    expect(p1.nextCursor).toBeTruthy();
+
+    const p2 = idx.search('haeu', { limit: 2, cursor: p1.nextCursor });
+    expect(p2.hits.map((h) => h.id)).toEqual(['n-body']);
+    expect(p2.nextCursor).toBeUndefined();
+
+    expect(idx.docsForStems(['haeus'])).toEqual(new Set(['n-body', 'n-title-old', 'n-title-new']));
+    idx.remove('n-title-old');
+    expect(idx.search('haeu').hits.map((h) => h.id)).toEqual(['n-title-new', 'n-body']);
+  });
+
+  it('SnapshotStore encrypts snapshots with DataCipher and never writes plaintext to disk', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kladde-snap-'));
+    try {
+      const cipher = new DataCipher(crypto.randomBytes(32));
+      const store = new SnapshotStore(path.join(dir, 'online-index'), cipher);
+      const idx = new InvertedIndex();
+      idx.buildFrom([{ id: 'n1', path: 'Secret/Note.md', content: 'geheimer Inhalt', updatedAt: 100 }]);
+      store.save('user-1', {
+        version: SNAPSHOT_VERSION,
+        ownerId: 'user-1',
+        seq: 42,
+        systemIds: [],
+        notes: [['n1', 'Secret/Note.md', 'geheimer Inhalt', undefined, 10, 100, 42, 0, undefined, undefined, undefined, undefined]],
+        inverted: idx.serialize(),
+      });
+
+      const file = store.filePath('user-1');
+      expect(file).toContain('online-index');
+      const raw = fs.readFileSync(file);
+      expect(raw.toString('utf8')).not.toContain('geheimer Inhalt');
+      expect(raw.toString('utf8')).not.toContain('Secret/Note.md');
+
+      const loaded = store.load('user-1');
+      expect(loaded?.seq).toBe(42);
+      expect(loaded?.notes[0][2]).toBe('geheimer Inhalt');
+      expect(store.load('wrong-user')).toBeNull();
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('builds in worker without blocking, restores from encrypted snapshot with seq replay, and evicts by maxBytes', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kladde-worker-'));
+    const dbPath = path.join(dir, 'kladde.sqlite');
+    const db = openDatabase(dbPath);
+    const cipher = new DataCipher(crypto.randomBytes(32));
+    const users = new UserStore(db);
+    const notes = new NoteStore(db, cipher, () => {});
+    const anna = users.createUser('anna');
+    const ben = users.createUser('ben');
+
+    notes.push(anna.id, [note('note-wrk-a1', 'Inbox/Alpha.md', 'Alpha Worker Inhalt')]);
+    notes.push(ben.id, [note('note-wrk-b1', 'Inbox/Beta.md', 'Beta Worker Inhalt ' + 'x'.repeat(2000))]);
+
+    const spaces = new SpaceIndexes(notes, { worker: true, cipher, dataDir: dir, dbPath, maxBytes: 4000 });
+    try {
+      const prep = spaces.prepare(anna.id);
+      expect(prep).toMatchObject({ building: true });
+      await spaces.warm(anna.id);
+      expect(spaces.prepare(anna.id)).toBeNull();
+      expect(spaces.search(anna.id, 'alpha').map((h) => h.id)).toEqual(['note-wrk-a1']);
+
+      // Snapshot exists on disk
+      const snapStore = new SnapshotStore(path.join(dir, 'online-index'), cipher);
+      expect(snapStore.has(anna.id)).toBe(true);
+
+      // Loading ben's larger space triggers LRU eviction of anna
+      await spaces.warm(ben.id);
+      expect(spaces.stats().spacesLoaded).toBe(1);
+      expect(spaces.search(ben.id, 'beta').map((h) => h.id)).toEqual(['note-wrk-b1']);
+
+      // Push a newer note for anna and restart a fresh SpaceIndexes: restores snapshot + replays only newer seq
+      notes.push(anna.id, [note('note-wrk-a2', 'Inbox/Gamma.md', 'Gamma Replay Inhalt')]);
+      const spaces2 = new SpaceIndexes(notes, { worker: true, cipher, dataDir: dir, dbPath });
+      try {
+        await spaces2.warmStartup([anna.id]);
+        expect(spaces2.search(anna.id, 'alpha').map((h) => h.id)).toEqual(['note-wrk-a1']);
+        expect(spaces2.search(anna.id, 'gamma').map((h) => h.id)).toEqual(['note-wrk-a2']);
+      } finally {
+        await spaces2.close();
+      }
+    } finally {
+      await spaces.close();
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('pages query results past 2,000 rows without capping totals', () => {
+    const { notes, spaces, anna } = setup();
+    const batch = Array.from({ length: 2050 }, (_, i) => note(`n-q-${String(i).padStart(4, '0')}`, `Items/Item ${i}.md`, `---\nprio: ${i}\n---\nBody`));
+    for (let i = 0; i < batch.length; i += 500) notes.push(anna.id, batch.slice(i, i + 500));
+
+    const p1 = spaces.query(anna.id, 'TABLE title FROM "Items" SORT prio ASC', null, '', { limit: 500 });
+    expect(p1.result && !('error' in p1.result)).toBe(true);
+    if (p1.result && !('error' in p1.result)) {
+      expect(p1.result.rows).toHaveLength(500);
+      expect(p1.result.total).toBe(2050);
+      expect(p1.result.nextCursor).toBe('500');
+
+      const p5 = spaces.query(anna.id, 'TABLE title FROM "Items" SORT prio ASC', null, '', { cursor: '2000', limit: 500 });
+      if (p5.result && !('error' in p5.result)) {
+        expect(p5.result.rows).toHaveLength(50);
+        expect(p5.result.nextCursor).toBeUndefined();
+      }
+    }
   });
 });

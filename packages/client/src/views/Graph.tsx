@@ -739,8 +739,9 @@ export function GraphView() {
             </>
           ) : (
             <LoadBar
-              label={remote.received > 0 ? t('graph.loadingDownload') : t('graph.loadingServer')}
-              detail={remote.received > 0 ? `${(remote.received / 1_048_576).toFixed(1)} MB` : undefined}
+              label={remote.building ? t('online.buildingIndex') : remote.received > 0 ? t('graph.loadingDownload') : t('graph.loadingServer')}
+              value={remote.building ? remote.progress : undefined}
+              detail={!remote.building && remote.received > 0 ? `${(remote.received / 1_048_576).toFixed(1)} MB` : undefined}
             />
           )}
         </div>

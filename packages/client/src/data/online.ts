@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import type { OnlineBuildingResponse } from '@kladde/shared';
 import { api } from '../lib/api';
 import { vault } from './vault';
 
@@ -6,6 +7,41 @@ import { vault } from './vault';
 export interface OnlineLinks {
   backlinks: string[];
   mentions: string[];
+  building?: boolean;
+  progress?: number;
+}
+
+export function isBuilding(res: unknown): res is OnlineBuildingResponse {
+  return !!res && typeof res === 'object' && (res as { building?: unknown }).building === true;
+}
+
+/**
+ * Polls an online endpoint while it returns `{ building: true, progress }` (HTTP 202),
+ * calling `onProgress` on each update until the final payload arrives or `signal` aborts.
+ */
+export async function pollOnline<T>(
+  fn: () => Promise<T | OnlineBuildingResponse>,
+  onProgress?: (progress: number) => void,
+  signal?: AbortSignal,
+  delayMs = 250
+): Promise<T> {
+  for (;;) {
+    const res = await fn();
+    if (!isBuilding(res)) return res;
+    onProgress?.(res.progress);
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError');
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, delayMs);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(new DOMException('Aborted', 'AbortError'));
+        },
+        { once: true }
+      );
+    });
+  }
 }
 
 /**
@@ -17,12 +53,26 @@ export function useOnlineBacklinks(id: string, enabled: boolean): OnlineLinks | 
   const stamp = vault.lastSync;
   useEffect(() => {
     if (!enabled || !vault.online) return;
+    const ctrl = new AbortController();
     let live = true;
-    api<OnlineLinks>(`/online/backlinks/${encodeURIComponent(id)}`)
-      .then((value) => live && setLinks({ id, value }))
+    pollOnline(
+      () => api<OnlineLinks | OnlineBuildingResponse>(`/online/backlinks/${encodeURIComponent(id)}`),
+      (progress) => {
+        if (live) {
+          setLinks((prev) =>
+            prev?.id === id && !prev.value.building
+              ? { id, value: { ...prev.value, building: true, progress } }
+              : { id, value: { backlinks: [], mentions: [], building: true, progress } }
+          );
+        }
+      },
+      ctrl.signal
+    )
+      .then((value) => live && setLinks({ id, value: { ...value, building: false } }))
       .catch(() => {});
     return () => {
       live = false;
+      ctrl.abort();
     };
   }, [id, enabled, stamp]);
   return links?.id === id ? links.value : null;

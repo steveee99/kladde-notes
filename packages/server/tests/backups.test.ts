@@ -234,10 +234,17 @@ describe('admin backup API', () => {
       expect(overview.backups).toHaveLength(1);
       const id = overview.backups[0].id;
 
+      // Online-index snapshots must never be included in backups and must be cleared on restore
+      const onlineSnapDir = path.join(dataDir, 'online-index');
+      fs.mkdirSync(onlineSnapDir, { recursive: true });
+      fs.writeFileSync(path.join(onlineSnapDir, 'stale.bin'), Buffer.from('encrypted-snap'));
+
       const dl = await call(`${base}/${id}/download`);
       expect(dl.headers.get('content-type')).toBe('application/x-tar');
       expect(dl.headers.get('content-disposition')).toContain(`${id}.tar`);
-      expect(untar(Buffer.from(await dl.arrayBuffer())).has(`${id}/kladde.sqlite`)).toBe(true);
+      const tarEntries = untar(Buffer.from(await dl.arrayBuffer()));
+      expect(tarEntries.has(`${id}/kladde.sqlite`)).toBe(true);
+      expect([...tarEntries.keys()].some((k) => k.includes('online-index'))).toBe(false);
 
       expect((await call(`${base}/schedule`, { method: 'PUT', body: JSON.stringify({ enabled: false, keep: 500 }) })).status).toBe(400);
       overview = (await (await call(`${base}/schedule`, { method: 'PUT', body: JSON.stringify({ enabled: false, keep: 3 }) })).json()) as AdminBackupOverview;

@@ -169,6 +169,10 @@ Object.assign(editorHost, {
       return { error: (e as Error).message };
     }
   },
+  loadMoreQuery: (src: string) => {
+    if (vault.online) onlineQueries.loadMore(src);
+  },
+  queryTableView: (src: string) => (vault.online ? onlineQueries.tableView(src) : undefined),
   toggleTask: (id: string, line: number) => void vault.toggleTask(id, line),
   openTask: (id: string, line: number) => openNoteLink(id, `?line=${line + 1}`),
   setFrontmatter: (id: string, updates: Record<string, string | null>) => void vault.setFrontmatter(id, updates),

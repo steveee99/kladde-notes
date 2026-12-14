@@ -267,7 +267,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
     if (light && since === 0 && opts.spaces) {
       const spaces = opts.spaces;
       const userId = req.user!.id;
-      res.on('finish', () => setTimeout(() => spaces.warm(userId), 50));
+      res.on('finish', () => setTimeout(() => void spaces.warm(userId), 50).unref());
     }
   });
 
@@ -280,13 +280,20 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   // Online mode: the search overlay and the backlinks of a note, answered from the server's indexes
   router.get('/online/search', (req, res) => {
     if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 400) : '';
     const skip = typeof req.query.skip === 'string' && req.query.skip ? req.query.skip.slice(0, 400) : null;
-    res.json({ hits: opts.spaces.search(req.user!.id, q, skip) });
+    const cursor = typeof req.query.cursor === 'string' && req.query.cursor.length <= 256 ? req.query.cursor : undefined;
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 200) : undefined;
+    res.json(opts.spaces.searchPaged(req.user!.id, q, skip, { cursor, limit }));
   });
 
   router.get('/online/semantic', (req, res) => {
     if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 400) : '';
     const related = typeof req.query.related === 'string' ? req.query.related.slice(0, 64) : '';
     const skip = typeof req.query.skip === 'string' && req.query.skip ? req.query.skip.slice(0, 400) : null;
@@ -298,6 +305,8 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
 
   router.get('/online/backlinks/:id', (req, res) => {
     if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepareForNote(req.user!.id, req.params.id);
+    if (building) return res.status(202).json(building);
     const result = opts.spaces.backlinks(req.user!.id, req.params.id);
     if (!result) return notFound(res);
     res.json(result);
@@ -305,6 +314,8 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
 
   router.get('/online/tasks', (req, res) => {
     if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
     const since = Number(req.query.since);
     const sig = typeof req.query.sig === 'string' ? req.query.sig.slice(0, 64) : '';
     sendJson(req, res, opts.spaces.tasks(req.user!.id, Number.isSafeInteger(since) ? since : 0, sig));
@@ -312,20 +323,33 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
 
   router.get('/online/graph', (req, res) => {
     if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
     const have = typeof req.query.have === 'string' ? req.query.have.slice(0, 64) : '';
     sendJson(req, res, opts.spaces.graph(req.user!.id, have));
   });
 
   router.post('/online/query', express.json({ limit: '64kb' }), (req, res) => {
     if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
-    const { src, daily, have } = (req.body ?? {}) as { src?: unknown; daily?: unknown; have?: unknown };
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
+    const { src, daily, have, cursor, limit } = (req.body ?? {}) as { src?: unknown; daily?: unknown; have?: unknown; cursor?: unknown; limit?: unknown };
     if (typeof src !== 'string' || src.length > 8000) return res.status(400).json({ error: 'Ungültige Anfrage.' });
+    if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 256)) return res.status(400).json({ error: 'Ungültige Anfrage.' });
     const d = daily as Partial<DailySettings> | null | undefined;
     const settings: DailySettings | null =
       d && typeof d === 'object' && d.enabled === true && typeof d.folder === 'string' && typeof d.format === 'string' && d.folder.length <= 400 && d.format.length <= 100
         ? { enabled: true, folder: d.folder, format: d.format }
         : null;
-    sendJson(req, res, opts.spaces.query(req.user!.id, src, settings, typeof have === 'string' ? have.slice(0, 64) : ''));
+    const pageLimit = typeof limit === 'number' && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined;
+    sendJson(
+      req,
+      res,
+      opts.spaces.query(req.user!.id, src, settings, typeof have === 'string' ? have.slice(0, 64) : '', {
+        cursor: typeof cursor === 'string' ? cursor : undefined,
+        limit: pageLimit,
+      })
+    );
   });
 
   router.post('/online/tags/rename', express.json({ limit: '16kb' }), (req, res) => {

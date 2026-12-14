@@ -15,6 +15,11 @@ export class DataCipher {
     if (key.length !== 32) throw new Error('The data key must be 32 bytes');
   }
 
+  /** Returns a copy of the 32-byte key for in-process worker threads (never persist to disk) */
+  exportKey(): Buffer {
+    return Buffer.from(this.key);
+  }
+
   static fromEnv(dataDir: string, env: NodeJS.ProcessEnv = process.env): DataCipher {
     const fromEnv = env.DATA_KEY?.trim();
     if (fromEnv) return new DataCipher(Buffer.from(fromEnv, 'base64'));

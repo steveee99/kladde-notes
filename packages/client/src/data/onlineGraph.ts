@@ -1,8 +1,9 @@
 import { useSyncExternalStore } from 'react';
-import type { GraphEdge, GraphNode, OnlineGraph } from '@kladde/shared';
+import type { GraphEdge, GraphNode, OnlineBuildingResponse, OnlineGraph } from '@kladde/shared';
 import { splitPath } from '@kladde/shared';
 import { ApiError } from '../lib/api';
 import { t } from '../lib/i18n';
+import { isBuilding } from './online';
 import { vault } from './vault';
 
 /**
@@ -23,16 +24,19 @@ export interface OnlineGraphState {
   phase: 'idle' | 'loading' | 'ready' | 'error';
   /** Bytes received so far while loading */
   received: number;
+  building?: boolean;
+  progress?: number | null;
   data: OnlineGraphData | null;
   error: string | null;
 }
 
 class OnlineGraphStore {
-  private state: OnlineGraphState = { phase: 'idle', received: 0, data: null, error: null };
+  private state: OnlineGraphState = { phase: 'idle', received: 0, building: false, progress: null, data: null, error: null };
   private stamp = '';
   private user = '';
   private askedFor: number | null | undefined = undefined;
   private running: AbortController | null = null;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<() => void>();
 
   subscribe = (fn: () => void) => {
@@ -52,25 +56,40 @@ class OnlineGraphStore {
     if (!vault.online) return;
     const user = vault.localDb()?.userId ?? '';
     if (user !== this.user) {
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+      }
       this.running?.abort();
       this.running = null;
       this.user = user;
       this.stamp = '';
       this.askedFor = undefined;
-      this.state = { phase: 'idle', received: 0, data: null, error: null };
+      this.state = { phase: 'idle', received: 0, building: false, progress: null, data: null, error: null };
     }
     // The catalog from IndexedDB is enough (folders, dates): no need to wait for the first sync after a start
     if (!user || vault.lastSync === this.askedFor || this.running || (vault.lastSync === null && !vault.list().length)) return;
     this.askedFor = vault.lastSync;
     const ctrl = new AbortController();
     this.running = ctrl;
-    if (!this.state.data) this.set({ phase: 'loading', received: 0, error: null });
+    if (!this.state.data) this.set({ phase: 'loading', received: 0, building: false, progress: null, error: null });
     this.fetch(ctrl.signal)
       .then((res) => {
         if (user !== this.user) return;
+        if (isBuilding(res)) {
+          this.askedFor = undefined;
+          this.set({ phase: 'loading', building: true, progress: res.progress, error: null });
+          if (!this.retryTimer) {
+            this.retryTimer = setTimeout(() => {
+              this.retryTimer = null;
+              this.want();
+            }, 250);
+          }
+          return;
+        }
         this.stamp = res.stamp;
-        if (res.same && this.state.data) return this.set({ phase: 'ready' });
-        this.set({ phase: 'ready', data: toData(res), error: null });
+        if (res.same && this.state.data) return this.set({ phase: 'ready', building: false, progress: null });
+        this.set({ phase: 'ready', building: false, progress: null, data: toData(res), error: null });
       })
       .catch((e: unknown) => {
         if (ctrl.signal.aborted || user !== this.user) return;
@@ -84,13 +103,13 @@ class OnlineGraphStore {
   }
 
   /** The answer, read in pieces so the page can show how much came */
-  private async fetch(signal: AbortSignal): Promise<OnlineGraph> {
+  private async fetch(signal: AbortSignal): Promise<OnlineGraph | OnlineBuildingResponse> {
     const res = await fetch(`/api/online/graph?have=${encodeURIComponent(this.stamp)}`, { credentials: 'same-origin', signal });
     if (!res.ok) {
       const data = (await res.json().catch(() => ({}))) as { error?: string };
       throw new ApiError(data.error ?? t('common.errorStatus', { status: res.status }), res.status, data);
     }
-    if (!res.body) return (await res.json()) as OnlineGraph;
+    if (res.status === 202 || !res.body) return (await res.json()) as OnlineGraph | OnlineBuildingResponse;
     const reader = res.body.getReader();
     const chunks: Uint8Array[] = [];
     let received = 0;

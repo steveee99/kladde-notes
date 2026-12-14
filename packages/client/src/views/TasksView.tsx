@@ -10,6 +10,8 @@ import { isReadOnly } from '../lib/readOnly';
 import { showToast } from '../lib/toast';
 import { mentionsUser, toDateString, type TaskStatus } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
+import { onlineTasks } from '../data/onlineTasks';
+import { LoadBar } from './LoadBar';
 import { TaskBuckets, TaskKanban, TaskQuickAdd, collectTasks, type TaskRow } from './TaskParts';
 import { PageBody, PageHeader } from './PageHeader';
 import { Dropdown } from './Dropdown';
@@ -207,6 +209,9 @@ export function TasksView() {
       </div>
       </PageHeader>
       <PageBody>
+      {vault.online && onlineTasks.building && (
+        <LoadBar label={t('online.buildingIndex')} value={onlineTasks.progress} className="mb-3" />
+      )}
 
       {prefs.layout === 'kanban' ? (
         <TaskKanban tasks={filtered} />

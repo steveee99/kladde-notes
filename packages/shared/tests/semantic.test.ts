@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeText, semanticSearch, stemToken } from '../src/semantic';
+import { LinkIndex } from '../src/links';
+import { cleanMarkdownForSearch, normalizeText, semanticSearch, stemToken, tokenize } from '../src/semantic';
 
 const note = (id: string, path: string, content: string, updatedAt = 1_000) => ({
   id,
@@ -113,5 +114,39 @@ describe('semanticSearch', () => {
     );
     const hits = semanticSearch('Docker Backup automatisiert', [longNote]);
     expect(hits[0].snippet).toContain('Docker Backup');
+  });
+
+  it('exports shared tokenization and reuses precomputed token/stem metadata and LinkIndex', () => {
+    const cleaned = cleanMarkdownForSearch('# Überschrift\nSiehe [[Umzugskosten|Kosten]] #wohnung');
+    expect(cleaned.headings).toContain('Überschrift');
+    expect(tokenize('Häuser & Gärten und der')).toEqual(['haeuser', 'gaerten']);
+
+    const cold = semanticSearch('Mietvertrag Besichtigung', sampleNotes);
+    const linkIndex = new LinkIndex(sampleNotes);
+    const preNotes = sampleNotes.map((n) => {
+      const toks = tokenize(n.content);
+      const stemWeights = new Map<string, number>();
+      for (const t of toks) {
+        const s = stemToken(t);
+        stemWeights.set(s, (stemWeights.get(s) ?? 0) + 1);
+      }
+      return {
+        ...n,
+        precomputed: {
+          title: n.path.split('/').pop()!.replace(/\.md$/, ''),
+          folder: n.path.split('/')[0],
+          tags: [],
+          plainBody: n.content,
+          titleRaw: tokenize(n.path),
+          rawTokens: new Set(toks),
+          stemWeights,
+          titleStems: new Set(tokenize(n.path).map(stemToken)),
+          headingTagStems: new Set<string>(),
+          docLen: Math.max(1, toks.length),
+        },
+      };
+    });
+    const warm = semanticSearch('Mietvertrag Besichtigung', preNotes, { linkIndex, corpusKey: 'precomputed-test' });
+    expect(warm.map((h) => h.note.id)).toEqual(expect.arrayContaining([cold[0].note.id]));
   });
 });

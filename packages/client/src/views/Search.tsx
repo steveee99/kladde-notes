@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Search as SearchIcon } from '../lib/icons';
 import { isHiddenPath, projectTitleOfMeta } from '@kladde/shared';
 import { api } from '../lib/api';
+import { pollOnline } from '../data/online';
+import { LoadBar } from './LoadBar';
 import { useVault, vault } from '../data/vault';
 import type { CatalogNote } from '../data/db';
 import { tl, useLang } from '../lib/i18n';
@@ -16,6 +18,7 @@ export function SearchView() {
   const [q, setQ] = useState('');
   const [serverHits, setServerHits] = useState<{ q: string; ids: string[] } | null>(null);
   const [serverLoading, setServerLoading] = useState(false);
+  const [buildingProgress, setBuildingProgress] = useState<number | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
   const attachmentHits = useAttachmentSearch(q);
   const rc = vault.roleConfig();
@@ -24,19 +27,32 @@ export function SearchView() {
   useEffect(() => {
     if (!vault.online || !terms.length) {
       setServerLoading(false);
+      setBuildingProgress(null);
       setServerError(null);
       return;
     }
     let cancelled = false;
+    const ctrl = new AbortController();
     setServerLoading(true);
+    setBuildingProgress(null);
     setServerError(null);
     const timer = setTimeout(() => {
-      api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(queryKey)}`)
+      pollOnline(
+        () => api<{ hits: { id: string }[] } | { building: true; progress: number }>(`/online/search?q=${encodeURIComponent(queryKey)}`),
+        (p) => !cancelled && setBuildingProgress(p),
+        ctrl.signal
+      )
         .then((res) => {
-          if (!cancelled) setServerHits({ q: queryKey, ids: res.hits.map((h) => h.id) });
+          if (!cancelled) {
+            setBuildingProgress(null);
+            setServerHits({ q: queryKey, ids: res.hits.map((h) => h.id) });
+          }
         })
         .catch((err) => {
-          if (!cancelled) setServerError(err instanceof Error ? err.message : String(err));
+          if (!cancelled && (err as { name?: string })?.name !== 'AbortError') {
+            setBuildingProgress(null);
+            setServerError(err instanceof Error ? err.message : String(err));
+          }
         })
         .finally(() => {
           if (!cancelled) setServerLoading(false);
@@ -44,6 +60,7 @@ export function SearchView() {
     }, 120);
     return () => {
       cancelled = true;
+      ctrl.abort();
       clearTimeout(timer);
     };
   }, [queryKey, terms.length, version]);
@@ -98,6 +115,9 @@ export function SearchView() {
         </p>
         <ViewSwitch />
       </div>
+      {buildingProgress !== null && (
+        <LoadBar label={tl(lang, 'online.buildingIndex')} value={buildingProgress} className="mb-3" />
+      )}
       {serverError && (
         <p className="mb-3 text-body-s text-error" role="alert">
           {serverError}

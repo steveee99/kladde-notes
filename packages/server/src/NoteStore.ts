@@ -682,6 +682,36 @@ export class NoteStore {
     });
   }
 
+  /** Encrypted note rows changed after `since` (used when handing rows to an in-memory worker without main-thread decryption) */
+  spaceEncryptedChanges(ownerId: string, since: number): { id: string; createdAt: number; updatedAt: number; seq: number; deleted: boolean; payload: Uint8Array; remotePayload: Uint8Array | null }[] {
+    const rows = this.db
+      .prepare(
+        `SELECT notes.id, notes.created_at, notes.updated_at, notes.seq, notes.deleted, notes.payload, remote_snapshots.payload AS remote_payload
+         FROM notes
+         LEFT JOIN remote_snapshots ON remote_snapshots.note_id = notes.id
+         WHERE notes.owner_id = ? AND notes.seq > ?
+         ORDER BY notes.seq`
+      )
+      .all(ownerId, since) as {
+      id: string;
+      created_at: number;
+      updated_at: number;
+      seq: number;
+      deleted: number;
+      payload: Uint8Array;
+      remote_payload: Uint8Array | null;
+    }[];
+    return rows.map((r) => ({
+      id: r.id,
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      seq: r.seq,
+      deleted: Boolean(r.deleted),
+      payload: r.payload,
+      remotePayload: r.remote_payload ?? null,
+    }));
+  }
+
   /** Ids of the live notes of a space (notes moved to another space leave it without a new seq here) */
   spaceIds(ownerId: string): string[] {
     return (this.db.prepare('SELECT id FROM notes WHERE owner_id = ? AND deleted = 0').all(ownerId) as { id: string }[]).map((r) => r.id);

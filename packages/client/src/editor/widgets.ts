@@ -213,6 +213,8 @@ export class TocWidget extends BlockWidget {
   }
 }
 
+const queryObservers = new WeakMap<HTMLElement, IntersectionObserver>();
+
 export class QueryWidget extends BlockWidget {
   constructor(
     src: string,
@@ -243,13 +245,60 @@ export class QueryWidget extends BlockWidget {
       const box = document.createElement('div');
       box.className = 'cm-block-widget wz-query-loading';
       box.setAttribute('role', 'status');
-      const label = tl(this.lang, 'editor.queryLoading');
-      box.innerHTML = '<div class="flex items-baseline justify-between text-body-s text-muted"></div><div class="mt-2 h-1 overflow-hidden rounded-full bg-line"><div class="load-bar-run h-full w-1/3 rounded-full bg-acc"></div></div>';
-      box.firstElementChild!.textContent = label;
+      const hasProgress = typeof result.progress === 'number';
+      const pct = hasProgress ? Math.round(Math.max(0, Math.min(1, result.progress!)) * 100) : null;
+      const label = hasProgress ? tl(this.lang, 'online.buildingIndex') : tl(this.lang, 'editor.queryLoading');
+      const header = document.createElement('div');
+      header.className = 'flex items-baseline justify-between gap-3 text-body-s text-muted';
+      const labelSpan = document.createElement('span');
+      labelSpan.textContent = label;
+      header.append(labelSpan);
+      if (pct !== null) {
+        const pctSpan = document.createElement('span');
+        pctSpan.className = 'font-mono tabular-nums text-faint';
+        pctSpan.textContent = `${pct} %`;
+        header.append(pctSpan);
+      }
+      const track = document.createElement('div');
+      track.className = 'mt-2 h-1 overflow-hidden rounded-full bg-line';
+      const fill = document.createElement('div');
+      if (pct !== null) {
+        fill.className = 'h-full rounded-full bg-acc transition-[width] duration-200';
+        fill.style.width = `${pct}%`;
+      } else {
+        fill.className = 'load-bar-run h-full w-1/3 rounded-full bg-acc';
+      }
+      track.append(fill);
+      box.append(header, track);
       return this.frame(view, box);
     }
     const dom = this.render(view, result);
-    if (!('error' in result) && result.total !== undefined && result.total > result.rows.length) {
+    if (!('error' in result) && result.nextCursor) {
+      const more = document.createElement('div');
+      more.className = 'wz-query-more';
+      const n = (v: number) => v.toLocaleString(this.lang === 'en' ? 'en-US' : 'de-DE');
+      const shown = result.summary && result.groups ? result.groups.length : result.rows.length;
+      const total = result.total ?? shown;
+      const info = document.createElement('span');
+      info.textContent = tl(this.lang, 'editor.queryLoadedOf', { shown: n(shown), total: n(total) });
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wz-query-more-btn';
+      btn.textContent = tl(this.lang, 'editor.queryLoadMore');
+      btn.addEventListener('click', () => editorHost.loadMoreQuery?.(this.src));
+      more.append(info, btn);
+      dom.append(more);
+      if (typeof IntersectionObserver !== 'undefined') {
+        const observer = new IntersectionObserver(
+          (entries) => {
+            if (entries.some((e) => e.isIntersecting)) editorHost.loadMoreQuery?.(this.src);
+          },
+          { rootMargin: '240px' }
+        );
+        observer.observe(more);
+        queryObservers.set(dom, observer);
+      }
+    } else if (!('error' in result) && result.total !== undefined && result.total > result.rows.length) {
       const more = document.createElement('div');
       more.className = 'wz-query-more';
       const n = (v: number) => v.toLocaleString(this.lang === 'en' ? 'en-US' : 'de-DE');
@@ -257,6 +306,14 @@ export class QueryWidget extends BlockWidget {
       dom.append(more);
     }
     return dom;
+  }
+
+  destroy(dom: HTMLElement): void {
+    const observer = queryObservers.get(dom);
+    if (observer) {
+      observer.disconnect();
+      queryObservers.delete(dom);
+    }
   }
 
   private render(view: EditorView, result: QueryResult | { error: string }): HTMLElement {
@@ -331,13 +388,14 @@ export class QueryWidget extends BlockWidget {
     const footerOf = (values: Record<string, unknown>, name: string) =>
       result.columns.map((c, i) => (c in values ? formatValue(values[c]) : i === 0 ? name : ''));
     const total = tl(this.lang, 'editor.queryTotal');
+    const tableView = editorHost.queryTableView?.(this.src);
     if (result.groups && result.summary) {
       // One row per group: the group field's value and its aggregates
       const rows = result.groups.map((g) => {
         const values = result.columns.map((c) => (c === groupBy ? groupLabel(g.key) : formatValue(g.aggregates[c])));
         return { cells: values, keys: result.columns.map((c, i) => (typeof g.aggregates[c] === 'number' ? String(g.aggregates[c]).padStart(15, '0') : values[i])) };
       });
-      return this.frame(view, dataTable(headers, rows, { caption, footer: footerOf(result.totals ?? {}, total) }));
+      return this.frame(view, dataTable(headers, rows, { caption, footer: footerOf(result.totals ?? {}, total), view: tableView }));
     }
     if (result.groups && result.query.mode === 'table') {
       const groups = result.groups.map((g) => ({
@@ -369,7 +427,7 @@ export class QueryWidget extends BlockWidget {
       if (!result.groups.length) box.textContent = tl(this.lang, 'nav.listEmpty');
       return this.frame(view, box);
     }
-    return this.frame(view, dataTable(headers, result.rows.map(rowOf), { caption, footer: result.totals ? footerOf(result.totals, total) : undefined }));
+    return this.frame(view, dataTable(headers, result.rows.map(rowOf), { caption, footer: result.totals ? footerOf(result.totals, total) : undefined, view: tableView }));
   }
 
   /** KANBAN: one lane per value of the status field; dragging a card to another lane rewrites the field */

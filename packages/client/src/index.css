@@ -2371,9 +2371,26 @@ span.cm-checkbox {
   padding: 12px;
 }
 .wz-query-more {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 2px 0;
   font-size: 0.85em;
   color: rgb(var(--muted));
+}
+.wz-query-more-btn {
+  padding: 2px 8px;
+  border-radius: 6px;
+  border: 1px solid rgb(var(--line));
+  background: rgb(var(--bg));
+  color: rgb(var(--fg));
+  font-size: 0.9em;
+  cursor: pointer;
+}
+.wz-query-more-btn:hover {
+  border-color: rgb(var(--acc));
+  color: rgb(var(--acc));
 }
 .wz-query-error {
   padding: 10px 12px;

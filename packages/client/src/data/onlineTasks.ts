@@ -1,5 +1,6 @@
-import type { OnlineTaskNote, OnlineTasks, OnlineTaskTuple, Task } from '@kladde/shared';
+import type { OnlineBuildingResponse, OnlineTaskNote, OnlineTasks, OnlineTaskTuple, Task } from '@kladde/shared';
 import { api } from '../lib/api';
+import { isBuilding } from './online';
 import { vault } from './vault';
 
 /**
@@ -11,6 +12,8 @@ class OnlineTaskStore {
   readonly notes = new Map<string, OnlineTaskNote>();
   /** Changes with every answer that changed `notes` */
   stamp = 0;
+  building = false;
+  progress: number | null = null;
   private cursor = 0;
   private sig = '';
   private user = '';
@@ -18,18 +21,25 @@ class OnlineTaskStore {
   private askedFor: number | null | undefined = undefined;
   private running = false;
   private again = false;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
 
   /** Asks the server for the tasks changed since the last answer, once per sync; the views update when they come */
   want(): void {
     if (!vault.online) return;
     const user = vault.localDb()?.userId ?? '';
     if (user !== this.user) {
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer);
+        this.retryTimer = null;
+      }
       this.notes.clear();
       this.stamp++;
       this.cursor = 0;
       this.sig = '';
       this.user = user;
       this.askedFor = undefined;
+      this.building = false;
+      this.progress = null;
     }
     // After the first sync: the catalog (paths) comes first, the tasks need it
     if (!user || vault.lastSync === null || vault.lastSync === this.askedFor) return;
@@ -39,9 +49,25 @@ class OnlineTaskStore {
     }
     this.askedFor = vault.lastSync;
     this.running = true;
-    api<OnlineTasks>(`/online/tasks?since=${this.cursor}&sig=${encodeURIComponent(this.sig)}`)
+    api<OnlineTasks | OnlineBuildingResponse>(`/online/tasks?since=${this.cursor}&sig=${encodeURIComponent(this.sig)}`)
       .then((res) => {
         if (user !== this.user) return;
+        if (isBuilding(res)) {
+          this.building = true;
+          this.progress = res.progress;
+          this.askedFor = undefined;
+          vault.refreshViews();
+          if (!this.retryTimer) {
+            this.retryTimer = setTimeout(() => {
+              this.retryTimer = null;
+              this.want();
+            }, 250);
+          }
+          return;
+        }
+        const wasBuilding = this.building;
+        this.building = false;
+        this.progress = null;
         if (res.reset) this.notes.clear();
         for (const n of res.notes) {
           if (n.tasks.length) this.notes.set(n.id, n);
@@ -49,13 +75,18 @@ class OnlineTaskStore {
         }
         this.cursor = res.cursor;
         this.sig = res.sig;
-        if (res.reset || res.notes.length) {
+        if (wasBuilding || res.reset || res.notes.length) {
           this.stamp++;
           vault.refreshViews();
         }
       })
       .catch(() => {
         // Not reachable: asked again with the next sync
+        if (this.building) {
+          this.building = false;
+          this.progress = null;
+          vault.refreshViews();
+        }
       })
       .finally(() => {
         this.running = false;

@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { isHiddenPath, searchableText, splitPath } from '@kladde/shared';
 import { api } from '../lib/api';
+import { pollOnline } from '../data/online';
 import { useVault, vault } from '../data/vault';
 import type { CatalogNote } from '../data/db';
 import { folderDisplayName, t, useLang } from '../lib/i18n';
@@ -40,9 +41,10 @@ export function NoteSearchField({ onPick, exclude, label, placeholder, className
       return;
     }
     let cancelled = false;
+    const ctrl = new AbortController();
     setLoading(true);
     const timer = setTimeout(() => {
-      api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(queryKey)}`)
+      pollOnline(() => api<{ hits: { id: string }[] } | { building: true; progress: number }>(`/online/search?q=${encodeURIComponent(queryKey)}`), undefined, ctrl.signal)
         .then((res) => {
           if (!cancelled) setServerHits({ q: queryKey, ids: res.hits.map((h) => h.id) });
         })
@@ -53,6 +55,7 @@ export function NoteSearchField({ onPick, exclude, label, placeholder, className
     }, 120);
     return () => {
       cancelled = true;
+      ctrl.abort();
       clearTimeout(timer);
     };
   }, [open, queryKey, terms.length, version]);

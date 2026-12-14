@@ -3,6 +3,7 @@ import { isHiddenPath, relatedNotes, semanticSearch } from '@kladde/shared';
 import { vault } from '../data/vault';
 import type { CatalogNote, LocalNote } from '../data/db';
 import { api } from './api';
+import { pollOnline } from '../data/online';
 
 /**
  * Conceptual search in the app (#84), the same as MCP's `semantic_search`: word stems, compounds, bilingual concept
@@ -29,11 +30,12 @@ export function useSimilarNotes(query: string, exclude: ReadonlySet<string>, opt
   useEffect(() => {
     if (!opts.enabled || q.length < 3) return;
     let live = true;
+    const ctrl = new AbortController();
     const timer = setTimeout(() => {
       if (vault.online) {
         const memory = vault.memoryFolder();
         const skip = !opts.withMemory && memory ? `&skip=${encodeURIComponent(memory)}` : '';
-        api<{ hits: { id: string }[] }>(`/online/semantic?q=${encodeURIComponent(q)}${skip}`)
+        pollOnline(() => api<{ hits: { id: string }[] } | { building: true; progress: number }>(`/online/semantic?q=${encodeURIComponent(q)}${skip}`), undefined, ctrl.signal)
           .then((r) => live && setHits({ key, ids: r.hits.map((h) => h.id) }))
           .catch(() => {});
       } else {
@@ -43,6 +45,7 @@ export function useSimilarNotes(query: string, exclude: ReadonlySet<string>, opt
     }, DEBOUNCE_MS);
     return () => {
       live = false;
+      ctrl.abort();
       clearTimeout(timer);
     };
     // The vault version reruns it after edits
@@ -60,10 +63,11 @@ export function useRelatedNotes(id: string, version: number): CatalogNote[] | nu
   const [hits, setHits] = useState<{ id: string; ids: string[] } | null>(null);
   useEffect(() => {
     let live = true;
+    const ctrl = new AbortController();
     // After the note has rendered: indexing a large vault the first time takes a moment
     const timer = setTimeout(() => {
       if (vault.online) {
-        api<{ hits: { id: string }[] }>(`/online/semantic?related=${encodeURIComponent(id)}`)
+        pollOnline(() => api<{ hits: { id: string }[] } | { building: true; progress: number }>(`/online/semantic?related=${encodeURIComponent(id)}`), undefined, ctrl.signal)
           .then((r) => live && setHits({ id, ids: r.hits.map((h) => h.id) }))
           .catch(() => live && setHits({ id, ids: [] }));
         return;
@@ -75,6 +79,7 @@ export function useRelatedNotes(id: string, version: number): CatalogNote[] | nu
     }, 400);
     return () => {
       live = false;
+      ctrl.abort();
       clearTimeout(timer);
     };
   }, [id, Math.floor(version / 20)]); // eslint-disable-line react-hooks/exhaustive-deps

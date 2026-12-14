@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { isHiddenPath, projectTitleOf, projectTitleOfMeta, searchableText, searchNotes, searchSnippet, searchTerms, splitPath } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { api } from '../lib/api';
+import { pollOnline } from '../data/online';
+import { LoadBar } from './LoadBar';
 import type { CatalogNote, LocalNote } from '../data/db';
 import { CheckSquare, Draw, FileText, FileType2, Psychology, RemoteDoc, SavedSearch, Search as SearchIcon, Users, X } from '../lib/icons';
 import { isReadOnly } from '../lib/readOnly';
@@ -127,19 +129,35 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
 
   // Online mode: the device has only the texts it opened, so the server searches (the notes stay in the catalog)
   const [remote, setRemote] = useState<{ key: string; hits: { id: string; snippet: string }[] } | null>(null);
+  const [buildingProgress, setBuildingProgress] = useState<number | null>(null);
   const remoteKey = `${terms.join(' ')}|${withMemory}`;
   useEffect(() => {
-    if (!vault.online || commandMode || !terms.length) return;
+    if (!vault.online || commandMode || !terms.length) {
+      setBuildingProgress(null);
+      return;
+    }
     let live = true;
+    const ctrl = new AbortController();
     const memory = vault.memoryFolder();
     const timer = setTimeout(() => {
       const skip = !withMemory && memory ? `&skip=${encodeURIComponent(memory)}` : '';
-      api<{ hits: { id: string; snippet: string }[] }>(`/online/search?q=${encodeURIComponent(terms.join(' '))}${skip}`)
-        .then((r) => live && setRemote({ key: remoteKey, hits: r.hits }))
-        .catch(() => {});
+      pollOnline(
+        () => api<{ hits: { id: string; snippet: string }[] } | { building: true; progress: number }>(`/online/search?q=${encodeURIComponent(terms.join(' '))}${skip}`),
+        (p) => live && setBuildingProgress(p),
+        ctrl.signal
+      )
+        .then((r) => {
+          if (!live) return;
+          setBuildingProgress(null);
+          setRemote({ key: remoteKey, hits: r.hits });
+        })
+        .catch(() => {
+          if (live) setBuildingProgress(null);
+        });
     }, 120);
     return () => {
       live = false;
+      ctrl.abort();
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -334,7 +352,10 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
               )}
             </div>
           )}
-          {items.length === 0 && (terms.length > 0 || commandMode) && !attachmentHits.length && (
+          {buildingProgress !== null && (
+            <LoadBar label={t('online.buildingIndex')} value={buildingProgress} className="mx-3 mb-2" />
+          )}
+          {items.length === 0 && buildingProgress === null && (terms.length > 0 || commandMode) && !attachmentHits.length && (
             <p className="px-3 py-8 text-center text-body-m text-muted">{commandMode ? t('palette.noCommands') : t('search.noResults')}</p>
           )}
           <div id="search-dialog-results" role="listbox" aria-label={t('common.search')}>

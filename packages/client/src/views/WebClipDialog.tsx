@@ -8,6 +8,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ClipboardPaste, Globe, Loader2 } from '../lib/icons';
 import { INBOX_FOLDER, toDateString, webClipTitle, webClipToMarkdown, type WebClip } from '@kladde/shared';
 import { api } from '../lib/api';
+import { pollOnline } from '../data/online';
 import { vault } from '../data/vault';
 import type { CatalogNote } from '../data/db';
 import { closeDialog } from '../lib/dialogs';
@@ -36,8 +37,9 @@ export function useNoteWithField(field: 'quelle' | 'source', link: string): Cata
   useEffect(() => {
     if (!link || local || !vault.online) return;
     let cancelled = false;
+    const ctrl = new AbortController();
     const timer = setTimeout(() => {
-      api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(`${field}: ${link}`)}`)
+      pollOnline(() => api<{ hits: { id: string }[] } | { building: true; progress: number }>(`/online/search?q=${encodeURIComponent(`${field}: ${link}`)}`), undefined, ctrl.signal)
         .then(async (res) => {
           for (const h of res.hits.slice(0, 5)) {
             if (cancelled) return;
@@ -52,6 +54,7 @@ export function useNoteWithField(field: 'quelle' | 'source', link: string): Cata
     }, 150);
     return () => {
       cancelled = true;
+      ctrl.abort();
       clearTimeout(timer);
     };
   }, [field, link, local]);

@@ -136,8 +136,17 @@ describe('Prometheus metrics (#92)', () => {
         headers: { 'Content-Type': 'application/json', Cookie: cookie },
         body: JSON.stringify({ ids: ['secret-note-id-123'] }),
       });
-      await fetch(`${url}/api/online/search?q=hello`, { headers: { Cookie: cookie } });
-      await fetch(`${url}/api/online/backlinks/secret-note-id-123`, { headers: { Cookie: cookie } });
+      const pollReady = async (endpoint: string) => {
+        for (let i = 0; i < 40; i++) {
+          const r = await fetch(endpoint, { headers: { Cookie: cookie } });
+          if (r.status === 200) return r;
+          expect(r.status).toBe(202);
+          await new Promise((res) => setTimeout(res, 50));
+        }
+        throw new Error(`Timed out waiting for ${endpoint}`);
+      };
+      await pollReady(`${url}/api/online/search?q=hello`);
+      await pollReady(`${url}/api/online/backlinks/secret-note-id-123`);
       const renameRes = await fetch(`${url}/api/online/tags/rename`, {
         method: 'POST',
         headers: { Cookie: cookie, 'Content-Type': 'application/json' },
@@ -160,12 +169,13 @@ describe('Prometheus metrics (#92)', () => {
       expect(text).toContain('kladde_online_space_build_seconds_count 1');
       expect(text).toContain('kladde_online_request_seconds_count{route="sync_light"} 1');
       expect(text).toContain('kladde_online_request_seconds_count{route="sync_notes"} 1');
-      expect(text).toContain('kladde_online_request_seconds_count{route="online_search"} 1');
+      expect(text).toMatch(/kladde_online_request_seconds_count\{route="online_search"\} [1-9]\d*/);
       expect(text).toContain('kladde_online_request_seconds_count{route="online_backlinks"} 1');
       expect(text).toContain('kladde_online_request_seconds_count{route="online_tags_rename"} 2');
       expect(text).not.toContain('secret-note-id-123');
       expect(text).not.toContain('Secret Note');
     } finally {
+      await onlineCtx.spaces?.close();
       srv.close();
       fs.rmSync(onlineDir, { recursive: true, force: true });
     }

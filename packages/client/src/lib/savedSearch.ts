@@ -1,5 +1,6 @@
 import { searchNotes, searchTerms, searchableText, isHiddenPath, projectTitleOf } from '@kladde/shared';
 import { api } from './api';
+import { pollOnline } from '../data/online';
 import { vault, type SavedSearch } from '../data/vault';
 import type { LocalNote } from '../data/db';
 import { navigate } from './router';
@@ -59,7 +60,7 @@ export function savedSearchCount(saved: SavedSearch): number | null {
   }
   if (onlineCountInflight.get(saved.q) !== syncKey) {
     onlineCountInflight.set(saved.q, syncKey);
-    api<{ hits: { id: string }[] }>(`/online/search?q=${encodeURIComponent(terms.join(' '))}`)
+    pollOnline(() => api<{ hits: { id: string }[] } | { building: true; progress: number }>(`/online/search?q=${encodeURIComponent(terms.join(' '))}`))
       .then((res) => {
         onlineCountCache.set(saved.q, { syncKey, ids: res.hits.map((h) => h.id) });
         vault.refreshViews();

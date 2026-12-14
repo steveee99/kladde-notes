@@ -41,7 +41,7 @@ import { pushRouter } from './push/router.js';
 import { inQuietHours, localClock, runReminders, vapidSubject } from './push/reminders.js';
 import { allowedPushHosts, sendPush } from './push/webpush.js';
 import { EmbeddedAsset, ensureStandaloneUser } from './standalone.js';
-import { SpaceIndexes } from './online/SpaceIndex.js';
+import { SpaceIndexes, onlineIndexMaxMbFromEnv } from './online/SpaceIndex.js';
 import { trashRetentionDays } from './trash.js';
 import { transcriberFromEnv } from './transcribe.js';
 import { AttachmentTextStore } from './attachments/AttachmentTextStore.js';
@@ -149,6 +149,8 @@ export interface KladdeAppContext {
   access: AccessControl;
   /** Mentions, comments, plugin notifications */
   notifications: NotificationStore;
+  /** Online mode space indexes (undefined outside online mode) */
+  spaces?: SpaceIndexes;
 }
 
 /**
@@ -194,6 +196,8 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     const noteId = /^\/(?:n|groups|cockpit|processes\/run)\/([^?]+)/.exec(d.url)?.[1] ?? '';
     deliverPush?.(userId, d, noteId);
   });
+  // Online mode indexes (assigned below after metrics exist)
+  let spaces: SpaceIndexes | undefined;
   const notes = new NoteStore(opts.db, cipher, (event) => {
     live.notify(event.audience);
     activity.record(event);
@@ -204,6 +208,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     cockpitWatch?.onNoteChange(event);
     processActions?.onNoteChange(event);
     plugins?.onNoteChange(event);
+    spaces?.onNoteChange(event);
   });
   processActions = new ProcessActions({ db: opts.db, cipher, notes, users, notifications, defaultFeatures });
   // Git sync was removed: its working copies (plain Markdown of the notes) must not stay on disk
@@ -327,7 +332,16 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     connections: live.connections,
   });
 
-  const spaces = online ? new SpaceIndexes(notes, { onBuild: (s) => metrics.onlineSpaceBuild.observe('', s) }) : undefined;
+  spaces = online
+    ? new SpaceIndexes(notes, {
+        worker: true,
+        cipher,
+        dataDir: opts.dataDir,
+        dbPath: opts.dbPath,
+        maxMb: onlineIndexMaxMbFromEnv(env),
+        onBuild: (s) => metrics.onlineSpaceBuild.observe('', s),
+      })
+    : undefined;
 
   const metricsSources: MetricsSources = {
     metrics,
@@ -487,6 +501,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         openSignup: openSignupFromEnv(env),
         loginMethods: loginMethodsFromEnv(env, !!gitlabConfig),
         onRegistered: opts.onRegistered,
+        onSignedIn: spaces ? (userId) => void spaces!.warm(userId) : undefined,
         gitlabFetch: serviceStats.fetch('gitlab', fetch),
       })
     );
@@ -670,5 +685,5 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   });
 
   const sendReminders = push ? (now?: Date) => runReminders(push, notes, pushSubject, now) : undefined;
-  return { app, users, notes, files, avatars, attachmentIndexer, confluence, remoteSync, cockpitWatch, processActions, audit, live, standaloneUser, sendReminders, backups, metrics: metricsSources, jobs, events, plugins, access, notifications };
+  return { app, users, notes, files, avatars, attachmentIndexer, confluence, remoteSync, cockpitWatch, processActions, audit, live, standaloneUser, sendReminders, backups, metrics: metricsSources, jobs, events, plugins, access, notifications, spaces };
 }

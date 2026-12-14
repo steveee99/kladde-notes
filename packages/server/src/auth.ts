@@ -54,6 +54,7 @@ export interface AuthOptions {
   /** Sign-in methods the server offers (LOGIN_METHODS); default all */
   loginMethods?: ReadonlySet<LoginMethod>;
   onRegistered?: (user: UserRecord, inviteNote: string) => void;
+  onSignedIn?: (userId: string) => void;
 }
 
 export function authRouter(opts: AuthOptions): express.Router {
@@ -160,6 +161,7 @@ export function authRouter(opts: AuthOptions): express.Router {
   const startSession = (req: Request, res: express.Response, user: UserRecord, event: 'login' | 'register') => {
     setSessionCookie(res, users.createSession(user.id), secureFor(req));
     audit.record(event, { userId: user.id, username: user.username, ip: req.ip });
+    if (opts.onSignedIn) setImmediate(() => opts.onSignedIn!(user.id));
   };
 
   const signIn = (req: Request, res: express.Response, user: UserRecord, event: 'login' | 'register') => {

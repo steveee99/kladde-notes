@@ -4,6 +4,20 @@ import { NoteMemo } from './noteMemo.js';
 import { PARA } from './para.js';
 import { trimSlashes } from './util.js';
 
+export interface SemanticPrecomputed {
+  title: string;
+  folder: string;
+  tags: string[];
+  plainBody: string;
+  titleRaw: string[];
+  rawTokens: Set<string>;
+  stemWeights: Map<string, number>;
+  titleStems: Set<string>;
+  headingTagStems: Set<string>;
+  docLen: number;
+  grams?: Map<string, number>;
+}
+
 export interface SemanticSearchOptions {
   folder?: string;
   limit?: number;
@@ -13,6 +27,8 @@ export interface SemanticSearchOptions {
    * updated for changed notes (#64); without a key one shared corpus is used.
    */
   corpusKey?: string;
+  /** Optional prebuilt LinkIndex to avoid rebuilding it across all notes (e.g. SpaceIndexes) */
+  linkIndex?: LinkIndex;
 }
 
 export interface SemanticSearchHit {
@@ -24,7 +40,7 @@ export interface SemanticSearchHit {
   backlinks: string[];
 }
 
-const STOPWORDS = new Set([
+export const STOPWORDS = new Set([
   // German
   'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'einen', 'einem', 'einer', 'eines',
   'und', 'oder', 'aber', 'doch', 'denn', 'sondern', 'weil', 'dass', 'da', 'wenn', 'als', 'wie',
@@ -139,9 +155,10 @@ function computeStem(raw: string): string {
   return w;
 }
 
-function tokenize(text: string, keepStopwords = false): string[] {
+export function tokenize(text: string, keepStopwords = false, minLen = 2): string[] {
   const norm = normalizeText(text);
-  const raw = norm.match(/[a-z0-9]{2,}/g) ?? [];
+  const re = minLen <= 1 ? /[a-z0-9]+/g : /[a-z0-9]{2,}/g;
+  const raw = norm.match(re) ?? [];
   const filtered = keepStopwords ? raw : raw.filter((t) => !STOPWORDS.has(t));
   return filtered.length ? filtered : raw;
 }
@@ -163,7 +180,7 @@ function charNgrams(tokens: string[]): Map<string, number> {
   return grams;
 }
 
-function cleanMarkdownForSearch(body: string): { headings: string; plain: string } {
+export function cleanMarkdownForSearch(body: string): { headings: string; plain: string } {
   const headings: string[] = [];
   const plainLines: string[] = [];
   for (const rawLine of body.split('\n')) {
@@ -218,9 +235,27 @@ interface IndexedDoc {
   grams: Map<string, number>;
 }
 
-type SemanticNote = LinkNote & { content: string };
+export type SemanticNote = LinkNote & { content: string; precomputed?: SemanticPrecomputed };
 
 function indexNote(note: SemanticNote): IndexedDoc {
+  if (note.precomputed) {
+    const p = note.precomputed;
+    const grams = p.grams ?? charNgrams([...p.titleRaw, ...p.titleRaw, ...p.rawTokens]);
+    return {
+      note,
+      title: p.title,
+      folder: p.folder,
+      tags: p.tags,
+      plainBody: p.plainBody,
+      rawTokens: p.rawTokens,
+      titleRaw: p.titleRaw,
+      stemWeights: p.stemWeights,
+      titleStems: p.titleStems,
+      headingTagStems: p.headingTagStems,
+      docLen: p.docLen,
+      grams,
+    };
+  }
   const meta = extractMeta(note.path, note.content);
   const { body } = parseFrontmatter(note.content);
   const { headings, plain } = cleanMarkdownForSearch(body);
@@ -550,8 +585,8 @@ export function semanticSearch(query: string, notes: SemanticNote[], options: Se
   }
 
   // Link-graph semantic context propagation (1 hop along outgoing/backlinks)
-  const index = new LinkIndex(notes, PARA, lastIndex);
-  lastIndex = index;
+  const index = options.linkIndex ?? new LinkIndex(notes, PARA, lastIndex);
+  if (!options.linkIndex) lastIndex = index;
   const titleOf = (id: string) => index.notes.get(id)?.title ?? id;
 
   const finalHits: (SemanticSearchHit & { doc: IndexedDoc })[] = [];

@@ -104,7 +104,8 @@ import {
   memoryMeta,
 } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
-import { useOnlineBacklinks } from '../data/online';
+import { useOnlineBacklinks, type OnlineLinks } from '../data/online';
+import { LoadBar } from './LoadBar';
 import type { CatalogNote, LocalNote } from '../data/db';
 import { copyText } from '../lib/clipboard';
 import { navigate } from '../lib/router';
@@ -984,11 +985,13 @@ function NoteInspectorPane({
   comments: commentsTab,
   tickets = [],
   plugins = [],
+  buildingLinks,
 }: {
   /** Panels of the plugins that are on for this note (plugin API 1.3) */
   plugins?: PluginInspectorTab[];
   /** Tickets that document their work in this note */
   tickets?: TicketInfo[];
+  buildingLinks?: OnlineLinks | null;
   noteId: string;
   outline: Outline;
   variables: VariableScope;
@@ -1078,7 +1081,10 @@ function NoteInspectorPane({
             )}
             <section>
               <h3 className="mb-2 px-2 text-title-s text-on-surface-variant">{t('note.backlinksTitle', { n: backlinks.length })}</h3>
-              {backlinks.length === 0 ? (
+              {buildingLinks?.building && (
+                <LoadBar label={t('online.buildingIndex')} value={buildingLinks.progress} className="mb-2 px-2" />
+              )}
+              {backlinks.length === 0 && !buildingLinks?.building ? (
                 <p className="px-2 text-body-m text-on-surface-variant">{t('note.backlinksEmpty')}</p>
               ) : (
                 <ul className="space-y-1">
@@ -1980,6 +1986,7 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
               backlinks={backlinks}
               mentions={mentions}
               tickets={ticketLinks}
+              buildingLinks={onlineLinks}
               local={local}
               plugins={pluginTabs}
               tab={splitTab}

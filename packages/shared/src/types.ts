@@ -1,4 +1,5 @@
 import type { CatalogMeta } from './catalog.js';
+import type { QueryResult } from './query.js';
 import type { RemoteSnapshot } from './remoteNote.js';
 
 /** What the signed-in user may do with a note */
@@ -194,6 +195,20 @@ export interface OnlineGraph {
   nodes?: OnlineGraphNode[];
   edges?: number[];
 }
+
+export interface OnlineBuildingResponse {
+  building: true;
+  progress: number;
+}
+
+export interface OnlineSearchHit {
+  id: string;
+  snippet: string;
+}
+
+export type OnlineSearchResponse = { hits: OnlineSearchHit[]; nextCursor?: string } | OnlineBuildingResponse;
+
+export type OnlineQueryAnswer = { stamp: string; same?: boolean; result?: QueryResult | { error: string } } | OnlineBuildingResponse;
 
 /** A deleted note in its owner's trash (`GET /api/trash`); restorable until it is purged */
 /** An export of the whole account as a ZIP archive (#93), made in the background and downloadable once */
