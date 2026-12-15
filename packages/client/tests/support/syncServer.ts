@@ -51,6 +51,8 @@ export async function startSyncServer({ online = false }: { online?: boolean } =
     const { vault } = await import('../../src/data/vault');
     // Online mode (`KLADDE_MODE=online`): the app learns it from /auth/me and sets it before opening
     vault.online = online;
+    vault.ownOnline = online;
+    vault.defaultOnline = online;
     await vault.open(user.id);
     const d = { vault, idb };
     devices.push(d);
@@ -85,6 +87,7 @@ export async function startSyncServer({ online = false }: { online?: boolean } =
     async stop() {
       for (const d of devices) d.vault.close();
       vi.unstubAllGlobals();
+      await ctx.spaces?.close();
       await new Promise((r) => server.close(r));
       fs.rmSync(dataDir, { recursive: true, force: true });
     },

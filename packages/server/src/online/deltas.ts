@@ -12,6 +12,10 @@ export function emitOnlineNoteDeltas(
 ): void {
   for (const uid of new Set(event.audience)) {
     if (!live.hasUser(uid)) continue;
+    if (!notes.hasOnlineSpace(uid)) {
+      live.send([uid], 'changed', {});
+      continue;
+    }
     const d = notes.deltaFor(uid, event.noteId);
     if (!d) continue;
     if (d.kind === 'revoked') {
@@ -28,7 +32,7 @@ export function emitOnlineNoteDeltas(
     if (viewers.length > 0 && !event.path.startsWith(SYSTEM_PREFIX)) {
       live.sendToClients(uid, viewers, 'note-delta', { seq: d.seq, note: d.full });
     }
-    live.send([uid], 'catalog-delta', { cursor: d.seq, notes: [d.catalog] });
+    live.send([uid], 'catalog-delta', { cursor: d.seq, notes: [notes.isSpaceOnline(event.ownerId) ? d.catalog : d.full] });
     if (
       !event.path.startsWith(SYSTEM_PREFIX) &&
       !isHiddenPath(event.path) &&
@@ -51,6 +55,7 @@ export function emitOnlineIndexStamps(
   seq: number
 ): void {
   for (const uid of live.online().keys()) {
+    if (!notes.hasOnlineSpace(uid)) continue;
     if (!notes.visibleSpaces(uid).some((v) => v.ownerId === ownerId)) continue;
     const graphStamp = spaces.graphStampIfWarm(uid);
     live.send([uid], 'index-stamp', { ownerId, seq, ...(graphStamp ? { graphStamp } : {}) });

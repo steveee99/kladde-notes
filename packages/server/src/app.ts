@@ -199,19 +199,24 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   });
   // Online mode indexes (assigned below after metrics exist)
   let spaces: SpaceIndexes | undefined;
-  const notes = new NoteStore(opts.db, cipher, (event) => {
-    if (online) emitOnlineNoteDeltas(live, notes, spaces, event);
-    else live.notify(event.audience);
-    activity.record(event);
-    notifications.mentions(event);
-    mirror?.apply(event);
-    confluence?.onNoteChange(event);
-    remoteSync?.onNoteChange(event);
-    cockpitWatch?.onNoteChange(event);
-    processActions?.onNoteChange(event);
-    plugins?.onNoteChange(event);
-    spaces?.onNoteChange(event);
-  });
+  const notes = new NoteStore(
+    opts.db,
+    cipher,
+    (event) => {
+      if (!opts.standalone && spaces) emitOnlineNoteDeltas(live, notes, spaces, event);
+      else live.notify(event.audience);
+      activity.record(event);
+      notifications.mentions(event);
+      mirror?.apply(event);
+      confluence?.onNoteChange(event);
+      remoteSync?.onNoteChange(event);
+      cockpitWatch?.onNoteChange(event);
+      processActions?.onNoteChange(event);
+      plugins?.onNoteChange(event);
+      spaces?.onNoteChange(event);
+    },
+    { defaultOnline: online }
+  );
   processActions = new ProcessActions({ db: opts.db, cipher, notes, users, notifications, defaultFeatures });
   // Git sync was removed: its working copies (plain Markdown of the notes) must not stay on disk
   fs.rmSync(path.join(opts.dataDir, 'git'), { recursive: true, force: true });
@@ -256,7 +261,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   });
   const avatars = new AvatarStore(opts.db, cipher, opts.dataDir);
   const standaloneUser = opts.standalone ? ensureStandaloneUser(users) : undefined;
-  const groupStore = new GroupStore(opts.db);
+  const groupStore = new GroupStore(opts.db, { defaultOnline: online });
   // Permissions of protected areas (plugins): admins always, others by the rules admins set
   const access = new AccessControl({
     db: opts.db,
@@ -334,7 +339,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     connections: live.connections,
   });
 
-  spaces = online
+  spaces = !opts.standalone
     ? new SpaceIndexes(notes, {
         worker: true,
         cipher,
@@ -346,6 +351,8 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
       })
     : undefined;
 
+  const hasAnyOnline = () => online || (spaces ? spaces.stats().spacesLoaded > 0 : false) || notes.anyOnlineSpace();
+
   const metricsSources: MetricsSources = {
     metrics,
     db: opts.db,
@@ -356,7 +363,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     ocr: !!attachmentIndexer.ocr,
     transcription: !!transcriber,
     lastBackupAt: () => (backups ? (backups.list()[0]?.createdAt ?? null) : null),
-    online: spaces ? () => spaces.stats() : undefined,
+    online: spaces ? () => (hasAnyOnline() ? spaces!.stats() : null) : undefined,
   };
 
   // The admin dashboard: counts, the machine, who is online and the recent jobs
@@ -380,7 +387,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     services: serviceStats,
     databases: () => notes.countDatabases(),
     lastBackupAt: metricsSources.lastBackupAt,
-    onlineIndex: spaces ? () => ({ ...spaces.stats(), builds: metrics.onlineSpaceBuild.summary('') }) : undefined,
+    onlineIndex: spaces ? () => (hasAnyOnline() ? { ...spaces!.stats(), builds: metrics.onlineSpaceBuild.summary('') } : null) : undefined,
   });
 
   const app = express();
@@ -456,6 +463,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         ...defaultFeaturesPayload,
       };
     }
+    const mode = notes.userModeInfo(user.id);
     return {
       id: user.id,
       username: user.username,
@@ -468,7 +476,10 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
       accent: user.accent,
       externalLogins: users.externalLoginsOf(user.id),
       transcription: !!transcriber,
-      ...(online ? { online: true } : {}),
+      ...(mode.online ? { online: true } : {}),
+      ownOnline: mode.ownOnline,
+      onlineMode: mode.onlineMode,
+      defaultOnline: mode.defaultOnline,
       ...defaultFeaturesPayload,
       ...(plugins?.count ? { plugins: plugins.allowedIds(user.id) } : {}),
     };
@@ -493,6 +504,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         audit,
         transcription: !!transcriber,
         online,
+        spaceModeFor: (userId) => notes.userModeInfo(userId),
         defaultFeatures,
         pluginsFor: plugins.count ? (userId) => plugins!.allowedIds(userId) : undefined,
         avatars,
@@ -504,7 +516,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         openSignup: openSignupFromEnv(env),
         loginMethods: loginMethodsFromEnv(env, !!gitlabConfig),
         onRegistered: opts.onRegistered,
-        onSignedIn: spaces ? (userId) => void spaces!.warm(userId) : undefined,
+        onSignedIn: spaces ? (userId) => { if (notes.hasOnlineSpace(userId)) void spaces!.warm(userId); } : undefined,
         gitlabFetch: serviceStats.fetch('gitlab', fetch),
       })
     );

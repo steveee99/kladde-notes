@@ -8,6 +8,7 @@ import { openDatabase } from '../src/db';
 import { DataCipher } from '../src/crypto';
 import { UserStore } from '../src/UserStore';
 import { GroupStore } from '../src/GroupStore';
+import { createKladdeApp } from '../src/app';
 import { NoteStore } from '../src/NoteStore';
 import { SpaceIndexes } from '../src/online/SpaceIndex';
 import { InvertedIndex } from '../src/online/InvertedIndex';
@@ -468,5 +469,126 @@ describe('SpaceIndexes', () => {
     notes.share(ben.id, 'priv-b-1', anna.id, 'read');
     const hintsAfterShare = spaces.linksForNotes(anna.id, fetched);
     expect(hintsAfterShare?.['priv-a-1']?.resolved).toEqual({ SecretBen: 'priv-b-1' });
+  });
+
+  it('supports per-space online/offline overrides and mixed-mode pulls across own and group spaces', async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'kladde-perspace-'));
+    const dbPath = path.join(dir, 'kladde.sqlite');
+    const db = openDatabase(dbPath);
+    const key = crypto.randomBytes(32);
+    try {
+      const ctx = createKladdeApp({
+        db,
+        dataDir: dir,
+        dbPath,
+        env: { DATA_KEY: key.toString('base64') }, // KLADDE_MODE defaults to offline
+        standalone: false,
+        isProduction: false,
+        publicUrl: null,
+        trustProxy: false,
+      });
+      const anna = ctx.users.createUser('anna');
+      const ben = ctx.users.createUser('ben');
+      const annaCookie = `kladde_session=${ctx.users.createSession(anna.id)}`;
+      const benCookie = `kladde_session=${ctx.users.createSession(ben.id)}`;
+
+      const srv = ctx.app.listen(0, '127.0.0.1');
+      await new Promise((r) => srv.once('listening', r));
+      const base = `http://127.0.0.1:${(srv.address() as { port: number }).port}`;
+      try {
+        const gRes = await fetch(`${base}/api/groups`, {
+          method: 'POST',
+          headers: { Cookie: annaCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: 'BigTeam' }),
+        });
+        expect(gRes.status).toBe(200);
+        const g = (await gRes.json()) as { id: string };
+        const addMemberRes = await fetch(`${base}/api/groups/${g.id}/members`, {
+          method: 'PUT',
+          headers: { Cookie: annaCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ username: 'ben', role: 'editor' }),
+        });
+        expect(addMemberRes.status).toBe(200);
+
+        const pushRes = ctx.notes.push(anna.id, [
+          note('own-note-01', 'Own/Local.md', 'Own secret text'),
+          note('grp-note-01', 'Team/Doc.md', 'Group secret text', 0, { group: g.id }),
+        ]);
+        expect(pushRes.every((r) => r.status === 'ok')).toBe(true);
+        // Initially defaultOffline -> /api/online/search returns 404
+        const offSearch = await fetch(`${base}/api/online/search?q=Own`, { headers: { Cookie: annaCookie } });
+        expect(offSearch.status).toBe(404);
+
+        // Non-owner (ben) cannot change group online mode
+        const forbidGroup = await fetch(`${base}/api/groups/${g.id}/online-mode`, {
+          method: 'PUT',
+          headers: { Cookie: benCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'online' }),
+        });
+        expect(forbidGroup.status).toBe(403);
+
+        // Owner (anna) switches only the group to online mode; own account stays offline
+        const setGrp = await fetch(`${base}/api/groups/${g.id}/online-mode`, {
+          method: 'PUT',
+          headers: { Cookie: annaCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'online' }),
+        });
+        expect(setGrp.status).toBe(200);
+        const grpDetails = (await setGrp.json()) as { online?: boolean; onlineMode?: string | null };
+        expect(grpDetails.online).toBe(true);
+        expect(grpDetails.onlineMode).toBe('online');
+
+        // Pull with perSpace=1&compact=1 gives own note in full and group note as partial catalog entry
+        const pullRes = await fetch(`${base}/api/sync?since=0&perSpace=1&compact=1`, { headers: { Cookie: annaCookie } });
+        expect(pullRes.status).toBe(200);
+        const pull = (await pullRes.json()) as {
+          online?: boolean;
+          ownOnline?: boolean;
+          notes: { id: string; partial?: boolean; content: string }[];
+          compact?: Parameters<typeof decodeCompactCatalog>[0];
+        };
+        expect(pull.online).toBe(true);
+        expect(pull.ownOnline).toBe(false);
+        expect(pull.notes.find((n) => n.id === 'own-note-01')?.content).toBe('Own secret text');
+        expect(pull.notes.find((n) => n.id === 'own-note-01')?.partial).toBeUndefined();
+        expect(decodeCompactCatalog(pull.compact!).find((n) => n.id === 'grp-note-01')).toMatchObject({ partial: true, content: '' });
+
+        // Now /api/online/search works because anna has an online group
+        const onSearch = await fetch(`${base}/api/online/search?q=Group`, { headers: { Cookie: annaCookie } });
+        expect([200, 202]).toContain(onSearch.status);
+
+        // Switching own account mode to online updates Me and spaceSig
+        const sigBefore = ctx.notes.pull(anna.id, 0, { perSpace: true }).spaceSig;
+        const setMe = await fetch(`${base}/api/me/online-mode`, {
+          method: 'PUT',
+          headers: { Cookie: annaCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ mode: 'online' }),
+        });
+        expect(setMe.status).toBe(200);
+        const meJson = (await setMe.json()) as { online?: boolean; ownOnline?: boolean; onlineMode?: string | null };
+        expect(meJson.online).toBe(true);
+        expect(meJson.ownOnline).toBe(true);
+        expect(meJson.onlineMode).toBe('online');
+        const sigAfter = ctx.notes.pull(anna.id, 0, { perSpace: true }).spaceSig;
+        expect(sigAfter).not.toBe(sigBefore);
+
+        const snapshots = new SnapshotStore(path.join(dir, 'online-index'), new DataCipher(key));
+        await ctx.spaces?.warm(anna.id);
+        expect(snapshots.has(g.id)).toBe(true);
+        const deleted = await fetch(`${base}/api/groups/${g.id}`, {
+          method: 'DELETE',
+          headers: { Cookie: annaCookie, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: 'BigTeam' }),
+        });
+        expect(deleted.ok).toBe(true);
+        expect(snapshots.has(g.id)).toBe(false);
+      } finally {
+        await ctx.spaces?.close();
+        await new Promise((r) => srv.close(r));
+      }
+    } finally {
+      db.close();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

@@ -70,8 +70,16 @@ export interface FolderPermissions {
 /** A folder another user shares with the signed-in user */
 export interface SharedFolder extends FolderPermissions {
   owner: string;
+  online?: boolean;
   ownerAvatar?: string | null;
   folder: string;
+}
+
+/** Per-space sync mode override (`null` = inherit server `KLADDE_MODE` default) */
+export type SpaceMode = 'online' | 'offline';
+
+export function isSpaceMode(v: unknown): v is SpaceMode {
+  return v === 'online' || v === 'offline';
 }
 
 export interface PullResponse {
@@ -87,6 +95,14 @@ export interface PullResponse {
   sharedFolders?: SharedFolder[];
   /** All groups the user is a member of (always complete, not only changes) */
   groups?: GroupInfo[];
+  /** Effective online status: true when at least one visible space (own or group) is in online mode */
+  online?: boolean;
+  /** Effective online status of the user's own account space */
+  ownOnline?: boolean;
+  /** Account-level mode override (`null` = inherit server `KLADDE_MODE` default) */
+  ownOnlineMode?: SpaceMode | null;
+  /** Server default (`KLADDE_MODE=online`) */
+  defaultOnline?: boolean;
 }
 
 export interface AutoLinkMatch {
@@ -120,6 +136,10 @@ export interface GroupInfo {
   features?: GroupFeatures;
   /** The group's icon or logo (PNG, JPEG, SVG, …), set by its owners */
   logoUrl?: string;
+  /** Effective mode of this group space (resolved against `KLADDE_MODE`) */
+  online?: boolean;
+  /** Group-level mode override (`null` = inherit server `KLADDE_MODE` default) */
+  onlineMode?: SpaceMode | null;
 }
 
 /** Features a group turns on for all its members, whatever their own settings say */
@@ -338,10 +358,15 @@ export interface Me {
   /** The server can transcribe voice notes (TRANSCRIBE_URL is set) */
   transcription?: boolean;
   /**
-   * Online mode (`KLADDE_MODE=online`): devices keep only a catalog of the notes and load the text of a note when it
-   * opens; nothing works without a connection
+   * Effective online status: true when at least one visible space (own account or a group) is in online mode
    */
   online?: boolean;
+  /** Effective online status of the user's own account space */
+  ownOnline?: boolean;
+  /** Account-level mode override (`null` = inherit server `KLADDE_MODE` default) */
+  onlineMode?: SpaceMode | null;
+  /** Server default (`KLADDE_MODE=online`) */
+  defaultOnline?: boolean;
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) for new spaces / unset flags */
   defaultFeatures?: Record<string, boolean>;
   /** Only when the build has plugins: the ids of those the person may use (admins: all; Settings → Administration → Permissions) */

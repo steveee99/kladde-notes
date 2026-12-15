@@ -43,7 +43,7 @@ export default defineConfig({
       url: `${baseURL}/health`,
       env: { E2E_PORT: String(PORT), KLADDE_MODE: 'offline' },
       reuseExistingServer: !CI,
-      timeout: 60_000,
+      timeout: PERF ? 180_000 : 60_000,
       stdout: 'ignore',
     },
     {
@@ -51,7 +51,7 @@ export default defineConfig({
       url: `${onlineURL}/health`,
       env: { E2E_PORT: String(ONLINE_PORT), KLADDE_MODE: 'online' },
       reuseExistingServer: !CI,
-      timeout: 60_000,
+      timeout: PERF ? 180_000 : 60_000,
       stdout: 'ignore',
     },
   ],

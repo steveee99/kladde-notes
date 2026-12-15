@@ -1,4 +1,4 @@
-import { createContext, lazy, Suspense, useContext, useEffect, useRef, useState } from 'react';
+import { createContext, lazy, Suspense, useContext, useDeferredValue, useEffect, useRef, useState } from 'react';
 import { useModal } from '../lib/modal';
 import { CalendarCheck, CalendarDays, CalendarMonth, FileText, Flame, Home, Speed, Route, Inbox as InboxIcon, Kanban, ListChecks, Menu, Network, PanelLeftClose, PanelLeftOpen, Pencil, Search as SearchIcon, Share2, Tags, Users, X } from '../lib/icons';
 import { openSearch, SearchDialogHost } from './SearchDialog';
@@ -217,7 +217,7 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
   const inboxCount = listed.filter((n) => n.access === 'owner' && splitPath(n.path).folder === INBOX_FOLDER).length;
   const inboxBadge = inboxZero && inboxCount > 0 ? <NavBadge tone="warn" count={inboxCount} /> : undefined;
   // Overdue and today's open tasks (#45)
-  const urgentTasks = urgentTaskCount(version);
+  const urgentTasks = urgentTaskCount(useDeferredValue(version));
   const taskBadge = urgentTasks ? <NavBadge tone="warn" count={urgentTasks} /> : undefined;
   const sharedCount = listed.filter((n) => n.access !== 'owner' && !n.group).length;
   const showShared = (sharedCount > 0 || vault.sharedFolders.length > 0) && !vault.standalone;

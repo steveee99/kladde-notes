@@ -46,6 +46,20 @@ class OnlineGraphStore {
 
   get = () => this.state;
 
+  /** Clears cached graph state and aborts in-flight requests (e.g. on mode switch) */
+  reset(): void {
+    this.running?.abort();
+    this.running = null;
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.stamp = '';
+    this.user = '';
+    this.askedFor = undefined;
+    this.set({ phase: 'idle', received: 0, building: false, progress: null, data: null, error: null });
+  }
+
   onIndexStamp(graphStamp?: string): void {
     if (this.listeners.size === 0) return;
     if (graphStamp && graphStamp === this.stamp) return;
@@ -82,7 +96,7 @@ class OnlineGraphStore {
     if (!this.state.data) this.set({ phase: 'loading', received: 0, building: false, progress: null, error: null });
     this.fetch(ctrl.signal)
       .then((res) => {
-        if (user !== this.user) return;
+        if (ctrl.signal.aborted || user !== this.user) return;
         if (isBuilding(res)) {
           this.askedFor = undefined;
           this.set({ phase: 'loading', building: true, progress: res.progress, error: null });

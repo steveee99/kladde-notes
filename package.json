@@ -31,6 +31,7 @@
     "test:e2e": "playwright test",
     "bench": "node scripts/bench-vault.mjs",
     "bench:e2e": "playwright test --project=perf",
+    "bench:online": "node scripts/bench-online-load.mjs",
     "seed": "node scripts/seed-vault.mjs",
     "cli": "node packages/server/dist/cli.js",
     "import": "node packages/server/dist/importCli.js",

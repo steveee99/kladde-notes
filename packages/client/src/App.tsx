@@ -245,6 +245,8 @@ export function App() {
       applyAccentOf(cached);
       vault.standalone = !!cached.standalone;
       vault.online = !!cached.online;
+      vault.ownOnline = cached.ownOnline ?? !!cached.online;
+      vault.defaultOnline = !!cached.defaultOnline;
       vault.defaultFeatures = cached.defaultFeatures ?? {};
       vault.allowedPlugins = cached.plugins;
       vault.actorName = cached.username;
@@ -258,10 +260,12 @@ export function App() {
     vault.standalone = !!user.standalone;
     vault.defaultFeatures = user.defaultFeatures ?? {};
     vault.allowedPlugins = user.plugins;
-    // The server switched between offline and online mode: the vault starts again with the other local store
-    if (vault.online !== !!user.online) {
-      vault.close();
+    vault.defaultOnline = !!user.defaultOnline;
+    // An open vault reconciles mode changes after flushing its local writes.
+    const cached = cachedMe();
+    if (cached?.id !== user.id) {
       vault.online = !!user.online;
+      vault.ownOnline = user.ownOnline ?? !!user.online;
     }
     // Voice notes: the server transcribes when its admin set up a speech-to-text service
     editorHost.transcribe = user.transcription
@@ -269,7 +273,7 @@ export function App() {
           api<{ text: string }>(`${url.replace(/^\/api/, '')}/transcribe`, { method: 'POST', json: { lang: getLang() } }).then((r) => r.text)
       : null;
     try {
-      localStorage.setItem(ME_KEY, JSON.stringify(user));
+      localStorage.setItem(ME_KEY, JSON.stringify({ ...user, online: vault.online, ownOnline: vault.ownOnline }));
     } catch {
       // ignore
     }
@@ -305,6 +309,18 @@ export function App() {
 
   useEffect(() => {
     vault.onUnauthorized = signedOut;
+    vault.onModeInfo = (mode) => {
+      const current = cachedMe();
+      if (!current || (current.online === mode.online && current.ownOnline === mode.ownOnline &&
+        current.onlineMode === mode.onlineMode && current.defaultOnline === mode.defaultOnline)) return;
+      const updated = { ...current, ...mode };
+      try {
+        localStorage.setItem(ME_KEY, JSON.stringify(updated));
+      } catch {
+        // The current session can still use the server's settings.
+      }
+      setMe(updated);
+    };
     vault.onBeforeFlush = () => {
       window.dispatchEvent(new CustomEvent('kladde:flush-note'));
       editorHost.flush();
@@ -382,7 +398,7 @@ export function App() {
   else if (path === '/notes') page = <NoteList mode="all" />;
   else if (path === '/shared' && !me.standalone) page = <NoteList mode="shared" />;
   else if (path === '/groups' && !me.standalone) page = <GroupsView />;
-  else if (groupManage && !me.standalone) page = <GroupManageView key={path} groupId={groupManage.id} />;
+  else if (groupManage && !me.standalone) page = <GroupManageView key={path} groupId={groupManage.id} onMe={signedIn} />;
   else if (groupRoute && !me.standalone) page = <GroupView key={path} groupId={groupRoute.id} folder={groupRoute.folder ?? ''} />;
   else if (path === '/search') page = <SearchView />;
   else if (isAdminPath(path) && !me.standalone) page = <AdminView me={me} />;

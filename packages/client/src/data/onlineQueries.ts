@@ -89,6 +89,13 @@ class OnlineQueryStore {
   private entries = new Map<string, Entry>();
   private user = '';
 
+  /** Clears cached query answers and timers (e.g. on mode switch) */
+  reset(): void {
+    for (const e of this.entries.values()) if (e.retryTimer) clearTimeout(e.retryTimer);
+    this.entries.clear();
+    this.user = '';
+  }
+
   onIndexStamp(): void {
     if (this.entries.size === 0) return;
     for (const entry of this.entries.values()) entry.askedFor = undefined;
@@ -141,7 +148,7 @@ class OnlineQueryStore {
       json: { src, daily: daily.enabled ? daily : null, cursor },
     })
       .then((res) => {
-        if (user !== this.user) return;
+        if (user !== this.user || this.entries.get(src) !== entry) return;
         if (isBuilding(res)) {
           entry.progress = res.progress;
           vault.refreshViews();
@@ -190,7 +197,7 @@ class OnlineQueryStore {
       json: { src, daily: daily.enabled ? daily : null, have: entry.answer ? entry.stamp : '' },
     })
       .then((res) => {
-        if (user !== this.user) return;
+        if (user !== this.user || this.entries.get(src) !== entry) return;
         if (isBuilding(res)) {
           entry.progress = res.progress;
           entry.askedFor = undefined;
@@ -211,7 +218,7 @@ class OnlineQueryStore {
         vault.refreshViews();
       })
       .catch((e: unknown) => {
-        if (user !== this.user) return;
+        if (user !== this.user || this.entries.get(src) !== entry) return;
         // Asked again with the next sync; an answer already shown stays
         entry.askedFor = undefined;
         if (!entry.answer) {

@@ -3,7 +3,7 @@
  * list grouped by bucket or as a Kanban board. Filters (status, folder, done) and the sort order are
  * remembered per device.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { AlignJustify, AtSign, Ban, Kanban, List, ListChecks, SavedSearch } from '../lib/icons';
 import { TASK_PREFS_KEY, TASK_VIEW_EVENT } from '../lib/savedSearch';
 import { isReadOnly } from '../lib/readOnly';
@@ -68,7 +68,7 @@ function compare(sort: Sort): (a: TaskRow, b: TaskRow) => number {
 }
 
 export function TasksView() {
-  const version = useVault();
+  const version = useDeferredValue(useVault());
   const lang = useLang();
   const [prefs, setPrefsState] = useState(readPrefs);
   const setPrefs = (patch: Partial<TaskPagePrefs>) =>
@@ -115,9 +115,9 @@ export function TasksView() {
       .filter((tk) => (tk.done ? prefs.showDone || (prefs.layout === 'kanban' && !!tk.doneDate && tk.doneDate >= recent) : prefs.status === 'all' || tk.status === prefs.status))
       .sort(compare(prefs.sort));
   }, [all, folder, prefs.showDone, prefs.status, prefs.sort, prefs.layout, prefs.mine, prefs.actionable]);
-  const open = filtered.filter((tk) => !tk.done);
-  const done = filtered.filter((tk) => tk.done);
-  const openTotal = all.filter((tk) => !tk.done).length;
+  const open = useMemo(() => filtered.filter((tk) => !tk.done), [filtered]);
+  const done = useMemo(() => filtered.filter((tk) => tk.done), [filtered]);
+  const openTotal = useMemo(() => all.filter((tk) => !tk.done).length, [all]);
 
   const folderLabel = (f: string) => (f ? folderDisplayName(f, lang) : t('tasks.folderTop'));
 

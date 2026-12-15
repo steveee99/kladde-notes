@@ -3,10 +3,10 @@
  * the home page and the task page (`/tasks`). `collectTasks` gathers the tasks of the vault once per
  * vault version.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Ban, CalendarClock, ListChecks, Plus, Repeat, X } from '../lib/icons';
-import { NoteMemo, TASK_STATUSES, type OnlineTaskNote, Task, TaskBucket, TaskStatus, bucketOf, linkTasks, parseTasks, withDependencies, projectTitleOf, projectTitleOfMeta, roleOfPath, shortcutDate, splitPath } from '@kladde/shared';
+import { NoteMemo, TASK_STATUSES, type OnlineTaskNote, Task, TaskBucket, TaskStatus, bucketOf, linkTasks, parseTasks, withDependencies, projectTitleOf, projectTitleOfMeta, roleOfPath, shortcutDate, splitPath, SYSTEM_PREFIX } from '@kladde/shared';
 import { vault } from '../data/vault';
 import { onlineTasks, taskOfTuple } from '../data/onlineTasks';
 import { navigate } from '../lib/router';
@@ -461,7 +461,7 @@ let rowsCache: { version: number; day: string; rows: TaskRow[][] } | null = null
 let remoteCache: { key: string; rows: TaskRow[][] } | null = null;
 
 function remoteTaskRows(prefix: string, dueOf: (path: string) => string | null, roleConfig: ReturnType<typeof vault.roleConfig>): TaskRow[][] {
-  const key = `${vault.getPathStamp()}|${onlineTasks.stamp}|${prefix}`;
+  const key = `${vault.getPathStamp()}|${vault.getFullNotesStamp()}|${onlineTasks.stamp}|${prefix}`;
   if (remoteCache?.key === key) return remoteCache.rows;
   const rows: TaskRow[][] = [];
   for (const remote of onlineTasks.notes.values()) {
@@ -498,10 +498,9 @@ function taskRowsByNote(version: number): TaskRow[][] {
     onlineTasks.want();
     for (const noteRows of remoteTaskRows(prefix, dueOf, roleConfig)) rows.push(noteRows);
   }
-  for (const entry of vault.list()) {
-    // Online mode: a catalog entry has no text; its tasks come from the server's index (above)
-    const n = vault.full(entry.id);
-    if (!n) continue;
+  // Loaded bodies include pending local edits. Tasks for catalog-only notes come from the server above.
+  for (const n of vault.cachedFullNotes()) {
+    if (n.path.startsWith(SYSTEM_PREFIX)) continue;
     const defaultDue = n.access === 'owner' ? dueOf(n.path) : null;
     const noteRows = rowMemo.get(n, defaultDue ? prefix + defaultDue : prefix, () => {
       if (roleOfPath(n.path, roleConfig) === 'archive') return EMPTY;
@@ -607,10 +606,16 @@ export function TaskQuickAdd() {
 /** Tasks grouped by due date inside a card: a colored caption per group (overdue, today, next, no date) */
 export function TaskBuckets({ tasks, compact, done = [] }: { tasks: TaskRow[]; compact: boolean; done?: TaskRow[] }) {
   useLang();
+  const day = new Date().toDateString();
+  const byBucket = useMemo(() => {
+    const rows: Record<TaskBucket, TaskRow[]> = { overdue: [], today: [], upcoming: [], someday: [] };
+    for (const task of tasks) rows[bucketOf(task)].push(task);
+    return rows;
+  }, [tasks, day]);
   return (
     <>
       {BUCKETS.map((b) => {
-        const list = tasks.filter((tk) => bucketOf(tk) === b.id);
+        const list = byBucket[b.id];
         if (!list.length) return null;
         return (
           <div key={b.id} className="anim-fade-up">

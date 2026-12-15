@@ -6,7 +6,9 @@ import type {
   DbProperty,
   DbValue,
   FetchNotesResponse,
+  GroupDetails,
   IndexStampEvent,
+  Me,
   NoteDeltaEvent,
   NoteLinkHints,
   NotePerson,
@@ -14,6 +16,7 @@ import type {
   NotificationList,
   OnlineOp,
   OnlineOpResult,
+  SpaceMode,
   TagRenameOp,
   TaskDeltaEvent,
   TicketSetField,
@@ -146,7 +149,7 @@ import {
   parseDatabase,
   MILESTONE_FOLDER,
 } from '@kladde/shared';
-import { api, ApiError, restoreTrash, restoreTrashBatch } from '../lib/api';
+import { api, ApiError, restoreTrash, restoreTrashBatch, setAccountOnlineMode, setGroupOnlineMode } from '../lib/api';
 import { changeTask } from '../lib/taskChange';
 import { compareText, getLang, locale, t } from '../lib/i18n';
 import { effectiveMaxCached, getCompleteParents } from '../lib/prefs';
@@ -244,10 +247,14 @@ class Vault {
   /** Running against local standalone desktop server (always reachable even when navigator.onLine is false) */
   standalone = false;
   /**
-   * Online mode (`KLADDE_MODE=online`, from /auth/me): the device holds a catalog of all notes (paths, versions,
-   * access) and the text only of system notes and the notes it opened (`ensureFull`); set before `open`
+   * Online mode (`KLADDE_MODE=online` or per-space override, from /auth/me): true when at least one visible space
+   * (own account or a group) runs in online mode; set before `open`
    */
   online = false;
+  /** Effective online mode of the user's own account space (false when own account is set to offline copy) */
+  ownOnline = false;
+  /** Server-configured default mode (`KLADDE_MODE === 'online'`) */
+  defaultOnline = false;
   /** Server-configured default feature overrides (`DEFAULT_FEATURES` from /auth/me) */
   defaultFeatures: FeatureDefaults = {};
   /** The plugins the account may use (`Me.plugins`); undefined: every plugin of the build */
@@ -266,6 +273,9 @@ class Vault {
   private events: EventSource | null = null;
   private spaceSig: string | null = null;
   private fullIds = new Set<string>();
+  private notesStamp = 0;
+  private fullNotesStamp = 0;
+  private readonly dirtyIds = new Set<string>();
   private prefetched = new Map<string, LocalNote>();
   private prefetchQueue = new Set<string>();
   private prefetchTimer: ReturnType<typeof setTimeout> | null = null;
@@ -284,12 +294,15 @@ class Vault {
   private opOrder = 0;
   private flushingOps: Promise<void> | null = null;
   private flushOpsAgain = false;
+  private rejectedOps = 0;
   private sseOpened = false;
   private catalogSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private indexStamp = 0;
   private indexStampListeners = new Set<() => void>();
+  private pinnedSet = new Set<string>();
   onUnauthorized: () => void = () => {};
   onBeforeFlush: () => void = () => {};
+  onModeInfo: (mode: Pick<Me, 'online' | 'ownOnline' | 'onlineMode' | 'defaultOnline'>) => void = () => {};
 
   subscribe = (l: () => void) => {
     this.listeners.add(l);
@@ -356,11 +369,15 @@ class Vault {
   private setEntry(note: CatalogNote | LocalNote): void {
     const prev = this.notes.get(note.id);
     this.notes.set(note.id, note);
+    this.notesStamp++;
+    if (note.dirty) this.dirtyIds.add(note.id);
+    else this.dirtyIds.delete(note.id);
     if (!note.deleted && isLocalNote(note)) {
+      if (!this.fullIds.has(note.id)) this.fullNotesStamp++;
       this.fullIds.add(note.id);
       this.prefetched.delete(note.id);
-    } else {
-      this.fullIds.delete(note.id);
+    } else if (this.fullIds.delete(note.id)) {
+      this.fullNotesStamp++;
     }
     if (
       !prev ||
@@ -377,16 +394,24 @@ class Vault {
   }
 
   private deleteEntry(id: string): void {
-    if (this.notes.delete(id)) this.titleMetaStamp++;
-    this.fullIds.delete(id);
+    if (this.notes.delete(id)) {
+      this.titleMetaStamp++;
+      this.notesStamp++;
+    }
+    this.dirtyIds.delete(id);
+    if (this.fullIds.delete(id)) this.fullNotesStamp++;
     this.prefetched.delete(id);
   }
 
   private async load(userId: string): Promise<void> {
+    const generation = this.generation;
     const db = await openLocalDb(userId, this.online);
-    if (this.userId !== userId) return;
+    if (generation !== this.generation) {
+      db.close();
+      return;
+    }
     this.db = db;
-    const [storedNotes, snapshot, storedShared, storedGroups, storedCursor, storedSpaceSig, storedOps] = await Promise.all([
+    const [storedNotes, snapshot, storedShared, storedGroups, storedCursor, storedSpaceSig, storedOps, storedPinned] = await Promise.all([
       this.db.getAll('notes'),
       this.online ? this.db.get('catalog', 'snapshot') : Promise.resolve(undefined),
       this.db.get('meta', 'sharedFolders'),
@@ -394,8 +419,10 @@ class Vault {
       this.online ? this.db.get('meta', 'cursor') : Promise.resolve(undefined),
       this.online ? this.db.get('meta', 'spaceSig') : Promise.resolve(undefined),
       this.online ? this.db.getAll('ops') : Promise.resolve([] as QueuedOp[]),
+      this.db.get('meta', 'pinnedFolders'),
     ]);
-    if (this.userId !== userId) return;
+    if (generation !== this.generation) return;
+    this.pinnedSet = new Set(Array.isArray(storedPinned) ? (storedPinned as string[]) : []);
     this.pendingOps = [...storedOps].sort((a, b) => a.order - b.order);
     this.opOrder = this.pendingOps.reduce((m, o) => Math.max(m, o.order), 0);
     if (snapshot?.catalog) {
@@ -426,7 +453,10 @@ class Vault {
     await this.sync();
   }
 
+  private generation = 0;
+
   close() {
+    this.generation++;
     this.opening = null;
     this.userId = '';
     if (this.interval) clearInterval(this.interval);
@@ -448,6 +478,8 @@ class Vault {
     this.indexStampListeners.clear();
     presence.reset();
     this.notes.clear();
+    this.notesStamp++;
+    this.dirtyIds.clear();
     this.fullIds.clear();
     this.prefetched.clear();
     this.prefetchQueue.clear();
@@ -459,11 +491,19 @@ class Vault {
     this.titleMetaStamp++;
     this.pathStamp++;
     this.memCursor = null;
+    this.lastSync = null;
+    this.lastSeq = null;
     this.fetching.clear();
     this.relinks = [];
     this.sharedFolders = [];
     this.groups = [];
+    this.pinnedSet.clear();
+    this.pinnedStamp = -1;
+    this.variableStamp = -1;
+    this.syncing = null;
+    this.again = false;
     this.ready = false;
+    this.db?.close();
     this.db = null;
     this.emit();
     window.removeEventListener('online', this.kick);
@@ -709,7 +749,14 @@ class Vault {
       if (isSchemaPath(server.path) || isVariablesPath(server.path) || isNoteTypePath(server.path) || isHabitsPath(server.path)) {
         specialChanged = true;
       }
-      if (local && isLocalNote(local)) {
+      if (local?.dirty) {
+        if (local.version < server.version) {
+          if (server.partial) toRevalidate.push(server.id);
+          else await this.resolveConflict(local, server);
+        }
+        continue;
+      }
+      if (server.partial && local && isLocalNote(local)) {
         if (local.version < server.version) toRevalidate.push(server.id);
         continue;
       }
@@ -720,10 +767,10 @@ class Vault {
       }
     }
 
+    if (pathChanged) this.pathStamp++;
     if (toStore.length || toRemove.length) {
       await this.storeMany(toStore, toRemove);
     } else if (delta.notes.length || (delta.revoked?.length ?? 0) > 0) {
-      if (pathChanged) this.pathStamp++;
       this.emit();
     }
 
@@ -735,8 +782,12 @@ class Vault {
 
     for (const id of toRevalidate) void this.revalidate(id);
     if (specialChanged) {
-      void this.loadDatabaseFolders();
-      void this.loadVariableNotes();
+      this.pinnedStamp = -1;
+      this.variableStamp = -1;
+    }
+    if (specialChanged || pathChanged) {
+      void this.loadPinnedFolders().catch(() => this.schedule());
+      if (specialChanged) void this.loadVariableNotes().catch(() => this.schedule());
     }
   }
 
@@ -830,12 +881,12 @@ class Vault {
     await this.flushOps();
   }
 
-  private flushOps(): Promise<void> {
+  private flushOps(keepRejected = false): Promise<void> {
     if (this.flushingOps) {
       this.flushOpsAgain = true;
       return this.flushingOps;
     }
-    this.flushingOps = this.runFlushOps().finally(() => {
+    this.flushingOps = this.runFlushOps(keepRejected).finally(() => {
       this.flushingOps = null;
       if (this.flushOpsAgain) {
         this.flushOpsAgain = false;
@@ -845,7 +896,7 @@ class Vault {
     return this.flushingOps;
   }
 
-  private async runFlushOps(): Promise<void> {
+  private async runFlushOps(keepRejected: boolean): Promise<void> {
     while (this.pendingOps.length > 0 && this.db) {
       if (!this.standalone && typeof navigator !== 'undefined' && navigator.onLine === false) {
         this.setState('offline');
@@ -862,16 +913,20 @@ class Vault {
         const opsStore = tx.objectStore('ops');
         const notesStore = tx.objectStore('notes');
         const pendingPromises: Promise<unknown>[] = [];
+        let retained = false;
 
         for (let i = 0; i < batch.length; i++) {
           const q = batch[i];
           const r = results[i];
+          if (!r || (keepRejected && r.status !== 'ok')) {
+            this.rejectedOps++;
+            retained = true;
+            continue;
+          }
           this.pendingOps = this.pendingOps.filter((item) => item.id !== q.id);
           pendingPromises.push(opsStore.delete(q.id));
           const prevTasks = this.opPrevTasks.get(q.id);
           this.opPrevTasks.delete(q.id);
-          if (!r) continue;
-
           if (r.status === 'ok' && r.kind === 'tag.rename') {
             await this.applyTagRenameDeltas(r);
             continue;
@@ -880,24 +935,21 @@ class Vault {
             const local = this.notes.get(r.noteId);
             if (local) {
               if (isLocalNote(local)) {
-                let nextContent = local.content;
-                if (r.content !== undefined) {
-                  if (local.dirty) {
-                    const merged = merge3(local.base ?? local.content, local.content, r.content);
-                    nextContent = merged.clean ? merged.text : r.content;
-                  } else {
-                    nextContent = r.content;
-                  }
+                const merged = local.dirty && r.content !== undefined
+                  ? merge3(local.base ?? local.content, local.content, r.content)
+                  : null;
+                // Keep the old base on overlap so the ordinary push conflict path saves a local copy.
+                if (!merged || merged.clean) {
+                  const updated: LocalNote = withMeta({
+                    ...local,
+                    content: merged?.text ?? r.content ?? local.content,
+                    version: r.version,
+                    updatedAt: local.dirty ? local.updatedAt : r.updatedAt,
+                    ...(local.dirty && r.content !== undefined ? { base: r.content } : {}),
+                  });
+                  this.setEntry(updated);
+                  pendingPromises.push(notesStore.put(updated));
                 }
-                const updated: LocalNote = withMeta({
-                  ...local,
-                  content: nextContent,
-                  version: r.version,
-                  updatedAt: r.updatedAt,
-                  meta: r.meta,
-                });
-                this.setEntry(updated);
-                pendingPromises.push(notesStore.put(updated));
               } else {
                 this.setEntry({ ...local, version: r.version, updatedAt: r.updatedAt, meta: r.meta });
               }
@@ -913,10 +965,12 @@ class Vault {
               this.lastSeq = r.seq;
             }
           } else {
+            this.rejectedOps++;
             if (r.status === 'forbidden') showToast(t('online.opForbidden'), 'warn');
             else if (r.status === 'conflict') showToast(t('online.opConflict'), 'warn');
 
             const local = this.notes.get(r.noteId);
+            if (local?.dirty) continue;
             if (local && r.serverVersion !== undefined && r.serverUpdatedAt !== undefined && r.serverMeta) {
               if (isLocalNote(local) && r.serverContent !== undefined) {
                 const restored: LocalNote = withMeta({
@@ -956,6 +1010,7 @@ class Vault {
         await Promise.all(pendingPromises);
         this.emit();
         this.scheduleCatalogSave();
+        if (retained) break;
       } catch (err) {
         if (err instanceof ApiError && err.status === 401) {
           this.setState('error', t('common.signedOutError'));
@@ -1000,6 +1055,11 @@ class Vault {
     return entry && entry.version === version ? entry.hints : undefined;
   }
 
+  /** Changes when a catalog entry gains or loses its locally stored body. */
+  getFullNotesStamp(): number {
+    return this.fullNotesStamp;
+  }
+
   /** Notes currently held in full on this device (at most `effectiveMaxCached()`) */
   cachedFullNotes(): LocalNote[] {
     const out: LocalNote[] = [];
@@ -1013,7 +1073,7 @@ class Vault {
   /** Top `limit` most recently updated non-hidden notes in O(N) without sorting the entire 100k catalog */
   recentNotes(limit: number, opts?: { includeMemory?: boolean }): CatalogNote[] {
     const includeMemory = !!opts?.includeMemory;
-    if (this.recentCache && this.recentCache.version === this.version && this.recentCache.includeMemory === includeMemory && this.recentCache.limit === limit) {
+    if (this.recentCache && this.recentCache.version === this.notesStamp && this.recentCache.includeMemory === includeMemory && this.recentCache.limit === limit) {
       return this.recentCache.items;
     }
     const top: CatalogNote[] = [];
@@ -1028,7 +1088,7 @@ class Vault {
       if (top.length > limit) top.pop();
       minTime = top[top.length - 1].updatedAt;
     }
-    this.recentCache = { version: this.version, includeMemory, limit, items: top };
+    this.recentCache = { version: this.notesStamp, includeMemory, limit, items: top };
     return top;
   }
 
@@ -1163,11 +1223,13 @@ class Vault {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
     const existing = this.revalidating.get(id);
     if (existing) return existing;
+    const generation = this.generation;
     const p = (async () => {
       try {
         const current = this.notes.get(id);
         if (!current || current.deleted || current.partial || current.version === 0) return;
         const res = await api<FetchNotesResponse>('/sync/notes?links=1', { method: 'POST', json: { ids: [id] } });
+        if (generation !== this.generation) return;
         const server = res.notes.find((n) => n.id === id);
         if (!server) return;
         if (res.links?.[id]) this.linkHintsMap.set(id, { version: server.version, hints: res.links[id] });
@@ -1193,7 +1255,7 @@ class Vault {
       } catch {
         // Background revalidation ignores transient network failures
       } finally {
-        this.revalidating.delete(id);
+        if (generation === this.generation) this.revalidating.delete(id);
       }
     })();
     this.revalidating.set(id, p);
@@ -1202,12 +1264,14 @@ class Vault {
 
   /** Texts from the server, in batches; local edits made meanwhile (a move, a deletion) are kept */
   private async fetchFull(ids: string[], opts: { keep?: boolean } = {}): Promise<void> {
+    const generation = this.generation;
     const query = this.online ? '?links=1' : '';
-    for (let i = 0; i < ids.length; i += FETCH_BATCH) {
+    for (let i = 0; i < ids.length && generation === this.generation; i += FETCH_BATCH) {
       const { notes, links } = await api<FetchNotesResponse>(`/sync/notes${query}`, {
         method: 'POST',
         json: { ids: ids.slice(i, i + FETCH_BATCH) },
       });
+      if (generation !== this.generation) return;
       if (links) {
         for (const [id, hints] of Object.entries(links)) {
           const v = notes.find((n) => n.id === id)?.version;
@@ -1232,9 +1296,14 @@ class Vault {
   /** Writes many notes to memory and IndexedDB in one transaction with one update (#64); catalog entries stay in memory */
   private async storeMany(list: (CatalogNote | LocalNote)[], removed: string[] = []): Promise<void> {
     if (!list.length && !removed.length) return;
-    for (const n of list) this.setEntry(n);
+    let pathChanged = removed.length > 0;
+    for (const n of list) {
+      const previous = this.notes.get(n.id);
+      if (!previous || previous.path !== n.path || previous.deleted !== n.deleted || previous.access !== n.access) pathChanged = true;
+      this.setEntry(n);
+    }
     for (const id of removed) this.deleteEntry(id);
-    this.pathStamp++;
+    if (pathChanged) this.pathStamp++;
     this.emit();
     if (!this.db) return;
     const tx = this.db.transaction('notes', 'readwrite');
@@ -1245,34 +1314,148 @@ class Vault {
     ]);
   }
 
-  /** `pathStamp` of the last look at the database folders (online mode) */
-  private databaseStamp = -1;
+  /** `pathStamp` of the last look at pinned and database folders (online mode) */
+  private pinnedStamp = -1;
+
+  /** Canonical space key for a note (`''` = own, `'g:<id>'` = group, `'u:<owner>'` = shared) */
+  private spaceKeyOf(n: CatalogNote): string {
+    if (n.group) return `g:${n.group}`;
+    if (n.owner) return `u:${n.owner}`;
+    return '';
+  }
+
+  /** Effective online mode for a space (`''`/`'own'`, `'g:<id>'`, or `'u:<owner>'`) */
+  isSpaceOnline(space = ''): boolean {
+    if (!this.online) return false;
+    if (space === '' || space === 'own') return this.ownOnline;
+    if (space.startsWith('g:')) return this.group(space.slice(2))?.online ?? this.online;
+    if (space.startsWith('u:')) return this.sharedFolders.find((folder) => folder.owner === space.slice(2))?.online ?? this.online;
+    return this.online;
+  }
+
+  /** Key in `pinnedSet` for a space + folder */
+  private pinKey(folder: string, space = ''): string {
+    const clean = cleanFolder(folder);
+    const s = space === 'own' ? '' : space;
+    return `${s}|${clean}`;
+  }
+
+  /** All user-pinned offline folder keys (`<space>|<folder>`) */
+  pinnedFolders(): string[] {
+    return [...this.pinnedSet];
+  }
+
+  /** True when a folder (in own space `''` or `g:<groupId>`) is pinned for offline availability */
+  isFolderPinned(folder: string, space = ''): boolean {
+    return this.pinnedSet.has(this.pinKey(folder, space));
+  }
+
+  /** Marks a folder (and its subfolders) as available offline in online mode and fetches its notes */
+  async pinFolder(folder: string, space = ''): Promise<void> {
+    const key = this.pinKey(folder, space);
+    if (this.pinnedSet.has(key)) return;
+    this.pinnedSet.add(key);
+    this.pinnedStamp = -1;
+    if (this.db) await this.db.put('meta', [...this.pinnedSet], 'pinnedFolders');
+    this.emit();
+    if (this.online) await this.loadPinnedFolders().catch(() => {});
+  }
+
+  /** Removes a folder's offline pin and lets normal cache eviction reclaim its non-database notes */
+  async unpinFolder(folder: string, space = ''): Promise<void> {
+    const key = this.pinKey(folder, space);
+    if (!this.pinnedSet.delete(key)) return;
+    this.pinnedStamp = -1;
+    if (this.db) await this.db.put('meta', [...this.pinnedSet], 'pinnedFolders');
+    if (this.online) {
+      const now = Date.now();
+      const demoted: LocalNote[] = [];
+      const databaseFolders = this.databaseFolderSet();
+      for (const id of this.fullIds) {
+        const n = this.notes.get(id);
+        if (n && !n.deleted && isLocalNote(n) && !n.dirty && !n.cachedAt && !this.isProtectedLocal(n, databaseFolders)) {
+          demoted.push({ ...n, cachedAt: now });
+        }
+      }
+      if (demoted.length) await this.storeMany(demoted);
+      await this.evictCached();
+    }
+    this.emit();
+  }
+
+  /** Toggles offline pinning for a folder and returns the new pinned state */
+  async togglePinFolder(folder: string, space = ''): Promise<boolean> {
+    if (this.isFolderPinned(folder, space)) {
+      await this.unpinFolder(folder, space);
+      return false;
+    }
+    await this.pinFolder(folder, space);
+    return true;
+  }
+
+  private matchesUserPin(space: string, folder: string): boolean {
+    if (!this.pinnedSet.size) return false;
+    if (this.pinnedSet.has(`${space}|`)) return true;
+    for (let f = folder; f; ) {
+      if (this.pinnedSet.has(`${space}|${f}`)) return true;
+      const cut = f.lastIndexOf('/');
+      f = cut < 0 ? '' : f.slice(0, cut);
+    }
+    return false;
+  }
+
+  private isProtectedLocal(n: CatalogNote, databaseFolders?: ReturnType<Vault['databaseFolderSet']>): boolean {
+    if (!this.isSpaceOnline(this.spaceKeyOf(n))) return true;
+    if (n.path.startsWith(SYSTEM_PREFIX)) return true;
+    if (isVariablesPath(n.path) || isNoteTypePath(n.path) || isHabitsPath(n.path) || isSchemaPath(n.path)) return true;
+    const space = this.spaceKeyOf(n);
+    const folder = splitPath(n.path).folder;
+    if (this.matchesUserPin(space, folder)) return true;
+    // Also protect database folder notes
+    const dbSpaces = databaseFolders ?? this.databaseFolderSet();
+    if (dbSpaces.folders.has(`${space}|${folder}`)) return true;
+    if (folder.endsWith(`/${MILESTONE_FOLDER}`) && dbSpaces.folders.has(`${space}|${folder.slice(0, -MILESTONE_FOLDER.length - 1)}`)) return true;
+    if (folder !== '' && dbSpaces.deep.size) {
+      for (let f = folder; ; ) {
+        const cut = f.lastIndexOf('/');
+        f = cut < 0 ? '' : f.slice(0, cut);
+        if (dbSpaces.deep.has(`${space}|${f}`)) return true;
+        if (!f) break;
+      }
+    }
+    return false;
+  }
+
+  private databaseFolderSet(): { folders: Set<string>; deep: Set<string> } {
+    const folders = new Set<string>();
+    const deep = new Set<string>();
+    for (const d of this.notes.values()) {
+      if (d.deleted || !isSchemaPath(d.path)) continue;
+      const space = this.spaceKeyOf(d);
+      const folder = splitPath(d.path).folder;
+      const key = `${space}|${folder}`;
+      folders.add(key);
+      if (folder && parseDatabase(this.full(d.id)?.content ?? '')?.subfolders) deep.add(key);
+    }
+    return { folders, deep };
+  }
 
   /**
-   * Online mode: tables and ticket projects need the frontmatter of every row, so the notes of database folders (the
-   * database note, the notes in its folder (with `subfolders: true` also below it) and a project's milestones) are loaded in full and kept, not
-   * counted among the MAX_CACHED opened notes. Looked at again when a path changed.
+   * Online mode: loads and keeps full text for database folders (tables, ticket projects, milestones) and
+   * user-pinned offline folders, not counted among the `MAX_CACHED` opened notes. Looked at again when a path or pin changes.
    */
-  private async loadDatabaseFolders(): Promise<void> {
+  private async loadPinnedFolders(): Promise<void> {
     const stamp = this.pathStamp;
-    if (this.databaseStamp === stamp) return;
-    const spaceOf = (n: CatalogNote) => (n.group ? `g:${n.group}` : n.owner ? `u:${n.owner}` : '');
+    if (this.pinnedStamp === stamp) return;
     const databases = [...this.notes.values()].filter((n) => !n.deleted && isSchemaPath(n.path));
-    if (!databases.length) {
-      this.databaseStamp = stamp;
+    if (!databases.length && !this.pinnedSet.size) {
+      this.pinnedStamp = stamp;
       return;
     }
     // The database notes first: whether a table takes in its subfolders is written in them
     const missing = databases.filter((n) => n.partial).map((n) => n.id);
     if (missing.length) await this.fetchFull(missing, { keep: true });
-    const folders = new Set<string>();
-    const deep = new Set<string>();
-    for (const d of databases) {
-      const key = `${spaceOf(d)}|${splitPath(d.path).folder}`;
-      folders.add(key);
-      // Not for a table over the whole space (at the top with subfolders): that would load every note
-      if (splitPath(d.path).folder && parseDatabase(this.full(d.id)?.content ?? '')?.subfolders) deep.add(key);
-    }
+    const { folders, deep } = this.databaseFolderSet();
     /** A folder inside a database that takes in its subfolders */
     const inDeep = (space: string, folder: string) => {
       if (!deep.size) return false;
@@ -1285,21 +1468,22 @@ class Vault {
     };
     const ids: string[] = [];
     for (const n of this.notes.values()) {
-      if (n.deleted) continue;
+      if (n.deleted || n.path.startsWith(SYSTEM_PREFIX)) continue;
       const folder = splitPath(n.path).folder;
-      const space = spaceOf(n);
+      const space = this.spaceKeyOf(n);
       const inDatabase =
         folders.has(`${space}|${folder}`) ||
         (folder.endsWith(`/${MILESTONE_FOLDER}`) && folders.has(`${space}|${folder.slice(0, -MILESTONE_FOLDER.length - 1)}`)) ||
         (folder !== '' && inDeep(space, folder));
-      if (!inDatabase) continue;
+      const inPin = this.matchesUserPin(space, folder);
+      if (!inDatabase && !inPin) continue;
       if (n.partial) ids.push(n.id);
       // Opened before: no longer one of the opened notes that make room for others
-      else if (n.cachedAt) this.notes.set(n.id, { ...n, cachedAt: undefined });
+      else if (n.cachedAt) this.setEntry({ ...n, cachedAt: undefined });
     }
     // Set only once loaded: when the server cannot be reached, the next sync tries again
     if (ids.length) await this.fetchFull(ids, { keep: true });
-    this.databaseStamp = stamp;
+    this.pinnedStamp = stamp;
   }
 
   /** `pathStamp` of the last look at the variable definitions (online mode) */
@@ -1313,7 +1497,7 @@ class Vault {
     for (const n of this.notes.values()) {
       if (n.deleted || !(isVariablesPath(n.path) || isNoteTypePath(n.path) || isHabitsPath(n.path))) continue;
       if (n.partial) ids.push(n.id);
-      else if (n.cachedAt) this.notes.set(n.id, { ...n, cachedAt: undefined });
+      else if (n.cachedAt) this.setEntry({ ...n, cachedAt: undefined });
     }
     if (ids.length) await this.fetchFull(ids, { keep: true });
     this.variableStamp = stamp;
@@ -1322,15 +1506,18 @@ class Vault {
   /** Keeps the texts of at most `effectiveMaxCached()` opened notes; the ones opened longest ago become catalog entries again */
   private async evictCached(): Promise<void> {
     const limit = effectiveMaxCached();
-    const cached: LocalNote[] = [];
+    if (this.fullIds.size <= limit) return;
+    const candidates: LocalNote[] = [];
     for (const id of this.fullIds) {
       const n = this.notes.get(id);
-      if (n && !n.deleted && isLocalNote(n) && n.cachedAt) cached.push(n);
+      if (n && !n.deleted && isLocalNote(n) && n.cachedAt) candidates.push(n);
     }
-    if (cached.length <= limit) return;
+    if (candidates.length <= limit) return;
+    const databaseFolders = this.databaseFolderSet();
+    const cached = candidates.filter((n) => !this.isProtectedLocal(n, databaseFolders));
     cached.sort((a, b) => (a.cachedAt ?? 0) - (b.cachedAt ?? 0));
     const slim = cached
-      .slice(0, cached.length - limit)
+      .slice(0, Math.max(0, cached.length - limit))
       .filter((n) => !n.dirty && n.id !== this.viewing)
       .map(toCatalogEntry);
     await this.storeMany(slim);
@@ -1354,7 +1541,7 @@ class Vault {
   /** Visible notes (no system notes, no deleted ones) */
   list(): CatalogNote[] {
     // Kept until the next change: many views ask on every render (#64). Callers filter or copy before sorting
-    if (this.listCache?.version !== this.version) this.listCache = { version: this.version, notes: [...this.notes.values()].filter((n) => !n.deleted && !n.path.startsWith(SYSTEM_PREFIX)) };
+    if (this.listCache?.version !== this.notesStamp) this.listCache = { version: this.notesStamp, notes: [...this.notes.values()].filter((n) => !n.deleted && !n.path.startsWith(SYSTEM_PREFIX)) };
     return this.listCache.notes;
   }
   private listCache: { version: number; notes: CatalogNote[] } | null = null;
@@ -1365,9 +1552,7 @@ class Vault {
   }
 
   pendingCount(): number {
-    let n = 0;
-    for (const note of this.notes.values()) if (note.dirty) n++;
-    return n + this.pendingOps.length;
+    return this.dirtyIds.size + this.pendingOps.length;
   }
 
   private foldersNoteId() {
@@ -1771,7 +1956,7 @@ class Vault {
       if (!before || before.deleted || !isLocalNote(before) || before.access === 'read' || before.content === c.content) continue;
       let note: LocalNote = withMeta({ ...before, content: keepRemoteBody(before.content, c.content), updatedAt: now, dirty: true });
       if (note.base === undefined && note.version > 0 && !before.dirty) note = { ...note, base: before.content, basePath: before.path };
-      this.notes.set(note.id, note);
+      this.setEntry(note);
       written.push(note);
     }
     if (!written.length) return 0;
@@ -2727,6 +2912,7 @@ class Vault {
     await this.setFolders([...this.storedFolders().map(swap), target]);
     const icons = this.folderIcons();
     if (Object.keys(icons).some((k) => k === from || k.startsWith(`${from}/`))) await this.setSetting(FOLDER_ICONS_SETTING, renameFolderIcons(icons, from, target));
+    await this.remapPinnedFolder(from, target);
     this.schedule();
     // Folder shares follow the folder (best effort: offline, the notes leave the share until it is set again)
     if (!this.standalone) void api('/folders/renamed', { method: 'POST', json: { from, to: target } }).catch(() => {});
@@ -2741,6 +2927,7 @@ class Vault {
     if (!this.isFolderEmpty(folder) || isReadOnly()) return false;
     await this.setFolders(this.storedFolders().filter((f) => f !== folder && !f.startsWith(`${folder}/`)));
     await this.forgetFolderIcons(folder);
+    await this.dropPinnedFolder(folder);
     if (!this.standalone) void api('/folders/deleted', { method: 'POST', json: { folder } }).catch(() => {});
     return true;
   }
@@ -2785,6 +2972,7 @@ class Vault {
     for (const note of below) await this.put({ ...note, deleted: true, updatedAt: now, dirty: true, trashBatch, trashFolder: folder });
     await this.setFolders(this.storedFolders().filter((f) => f !== folder && !f.startsWith(`${folder}/`)));
     await this.forgetFolderIcons(folder);
+    await this.dropPinnedFolder(folder);
     this.schedule(0);
     if (!this.standalone) void api('/folders/deleted', { method: 'POST', json: { folder } }).catch(() => {});
     return { ids: below.map((n) => n.id), batch: trashBatch };
@@ -2885,9 +3073,9 @@ class Vault {
       if (this.online && this.pendingOps.length > 0) await this.flushOps();
       await this.push();
       const firstPull = this.online ? this.memCursor === null && this.notes.size === 0 : (await this.db.get('meta', 'cursor')) === undefined;
-      await this.pull();
+      if (!(await this.pull())) return;
       if (this.relinks.length) await this.sendRelinks();
-      if (this.online) await this.loadDatabaseFolders();
+      if (this.online) await this.loadPinnedFolders();
       if (this.online) await this.loadVariableNotes();
       if (firstPull && !this.notes.has(this.foldersNoteId())) await this.seed();
       else if (this.notes.has(this.foldersNoteId()) && this.setting(FEATURES_SETTING) === undefined && !isReadOnly()) {
@@ -2929,8 +3117,8 @@ class Vault {
     }
   }
 
-  private async push() {
-    const dirty = [...this.notes.values()].filter((n) => n.dirty);
+  private async push(preserveRejected = false) {
+    const dirty = [...this.dirtyIds].slice(0, 500).map((id) => this.notes.get(id)!);
     if (!dirty.length) return;
     const { results } = await api<PushResponse>('/sync', { method: 'POST', json: { changes: dirty.map(toChange) } });
     const pushed = new Map(dirty.map((n) => [n.id, n]));
@@ -2941,7 +3129,7 @@ class Vault {
       if (r.status === 'ok') {
         const unchanged = current.updatedAt === sent.updatedAt;
         if (current.deleted && unchanged) {
-          this.notes.delete(r.id);
+          this.deleteEntry(r.id);
           this.pathStamp++;
           await this.db!.delete('notes', r.id);
         } else if (unchanged) await this.put({ ...current, version: r.version, dirty: false, ...(r.content !== undefined && isLocalNote(current) ? { content: r.content } : {}) });
@@ -2951,6 +3139,8 @@ class Vault {
         else await this.put({ ...current, version: r.version, dirty: true, basePath: sent.path });
       } else if (r.status === 'conflict') {
         await this.resolveConflict(current, r.server);
+      } else if (preserveRejected) {
+        continue;
       } else if (current.version === 0 && current.access !== 'owner' && !current.deleted) {
         // Creating in a shared folder or group is no longer allowed: the text stays, as an own note in the inbox
         const { owner: _owner, canDelete: _canDelete, group: _group, ...rest } = current;
@@ -3088,15 +3278,32 @@ class Vault {
     if (!this.standalone) void api('/activity/seen', { method: 'POST', json: { noteId: id } }).catch(() => {});
   }
 
-  private async pull(): Promise<void> {
+  private async pull(): Promise<boolean> {
     const since = this.online ? (this.memCursor ?? 0) : (((await this.db!.get('meta', 'cursor')) as number | undefined) ?? 0);
-    const res = await api<PullResponse>(`/sync?since=${since}${this.online ? '&light=1&compact=1' : ''}`);
+    const res = await api<PullResponse>(`/sync?since=${since}&perSpace=1&compact=1${this.online ? '&light=1' : ''}`);
+    const previousOwnOnline = this.ownOnline;
+    const previousGroups = this.groups;
+    const previousShared = this.sharedFolders;
+    if (res.ownOnline !== undefined) this.ownOnline = res.ownOnline;
+    if (res.online !== undefined && Boolean(res.online) !== this.online) {
+      if (this.relinks.length) await this.sendRelinks();
+      if (this.pendingCount() === 0) {
+        const nextOnline = Boolean(res.online);
+        setTimeout(() => {
+          if (this.pendingCount() === 0) void this.rebuildForMode(nextOnline).catch(() => this.schedule());
+        }, 0);
+      }
+      return false;
+    }
     if (this.online && since > 0 && this.spaceSig !== null && res.spaceSig && res.spaceSig !== this.spaceSig) {
-      // Visible spaces changed (group/share added or removed): reload from 0 and let since === 0 reconciliation prune removed entries
+      // Visible spaces changed (group/share added or removed, or per-space mode changed): reload from 0
       this.memCursor = null;
       this.spaceSig = null;
-      await this.pull();
-      return;
+      this.ownOnline = previousOwnOnline;
+      return this.pull();
+    }
+    if (res.online !== undefined) {
+      this.onModeInfo({ online: res.online, ownOnline: res.ownOnline, onlineMode: res.ownOnlineMode, defaultOnline: res.defaultOnline });
     }
     const incoming = res.compact ? [...res.notes, ...decodeCompactCatalog(res.compact)] : res.notes;
     // Online mode: notes whose text is on the device and changed on the server get their new text
@@ -3106,11 +3313,21 @@ class Vault {
     const stored: LocalNote[] = [];
     const removed: string[] = [];
     // Online mode: catalog entries that replace a note stored with its text (only those are in IndexedDB)
-    const dropped = new Set<string>();
+    if (res.groups) this.groups = res.groups;
+    if (res.sharedFolders) this.sharedFolders = res.sharedFolders;
+    const databaseFolders = since === 0 && this.fullIds.size ? this.databaseFolderSet() : undefined;
     for (const server of incoming) {
       const local = this.notes.get(server.id);
       if (server.partial && local && isLocalNote(local)) {
-        if (local.version < server.version) wanted.push(server.id);
+        const wasOffline = local.group
+          ? previousGroups.find((group) => group.id === local.group)?.online === false
+          : local.owner
+            ? !(previousShared.find((folder) => folder.owner === local.owner)?.online ?? !!local.cachedAt)
+            : !previousOwnOnline;
+        if (since === 0 && wasOffline && !local.dirty && local.id !== this.viewing && !this.isProtectedLocal(local, databaseFolders)) {
+          this.setEntry(catalogFromSynced(server));
+          removed.push(server.id);
+        } else if (local.version < server.version) wanted.push(server.id);
         else if (local.dirty || local.version === server.version) {
           // The text on the device is current: take only the catalog's news (release state, access)
           if (local.version === server.version && !local.dirty) {
@@ -3133,14 +3350,12 @@ class Vault {
       } else if (server.partial) {
         // Online mode: catalog entries stay in memory + persistent catalog store
         this.setEntry(catalogFromSynced(server));
-        if (local && !local.partial) dropped.add(server.id);
       } else {
         const note = fromSynced(server);
         this.setEntry(note);
         stored.push(note);
       }
     }
-    removed.push(...dropped);
     for (const id of res.revoked) {
       this.deleteEntry(id);
       this.pathStamp++;
@@ -3171,16 +3386,12 @@ class Vault {
         }
       }
     }
-    if (res.sharedFolders) this.sharedFolders = res.sharedFolders;
-    if (res.groups) this.groups = res.groups;
     const nextSpaceSig = res.spaceSig ?? this.spaceSig;
     const catalogDirty =
       this.online &&
       (incoming.length > 0 ||
         removed.length > 0 ||
         res.revoked.length > 0 ||
-        !!res.sharedFolders ||
-        !!res.groups ||
         res.cursor !== since ||
         nextSpaceSig !== this.spaceSig);
 
@@ -3233,6 +3444,7 @@ class Vault {
       this.newsLoaded = true;
       this.refreshNews();
     }
+    return true;
   }
   private newsLoaded = false;
 
@@ -3288,6 +3500,164 @@ class Vault {
     const { folder, name } = splitPath(server.deleted ? local.path : server.path);
     const stamp = new Date().toLocaleString(locale(getLang()), { dateStyle: 'short', timeStyle: 'short' }).replace(/[/:]/g, '-');
     await this.insert(server.access === 'owner' ? folder : INBOX_FOLDER, t('vault.conflictCopy', { name, stamp }), local.content);
+  }
+
+  private async remapPinnedFolder(from: string, to: string, space = ''): Promise<void> {
+    if (!this.pinnedSet.size) return;
+    const prefix = `${space}|`;
+    let changed = false;
+    const next = new Set<string>();
+    for (const k of this.pinnedSet) {
+      if (!k.startsWith(prefix)) {
+        next.add(k);
+        continue;
+      }
+      const f = k.slice(prefix.length);
+      if (f === from || f.startsWith(`${from}/`)) {
+        next.add(`${prefix}${to}${f.slice(from.length)}`);
+        changed = true;
+      } else {
+        next.add(k);
+      }
+    }
+    if (!changed) return;
+    this.pinnedSet = next;
+    this.pinnedStamp = -1;
+    if (this.db) await this.db.put('meta', [...this.pinnedSet], 'pinnedFolders');
+  }
+
+  private async dropPinnedFolder(folder: string, space = ''): Promise<void> {
+    if (!this.pinnedSet.size) return;
+    const prefix = `${space}|`;
+    let changed = false;
+    for (const k of [...this.pinnedSet]) {
+      if (!k.startsWith(prefix)) continue;
+      const f = k.slice(prefix.length);
+      if (f === folder || f.startsWith(`${folder}/`)) {
+        this.pinnedSet.delete(k);
+        changed = true;
+      }
+    }
+    if (!changed) return;
+    this.pinnedStamp = -1;
+    if (this.db) await this.db.put('meta', [...this.pinnedSet], 'pinnedFolders');
+  }
+
+  /** Pushes all dirty notes, queued online ops, and pending relinks before a mode switch; throws if offline or incomplete */
+  async flushBeforeModeSwitch(): Promise<void> {
+    this.onBeforeFlush();
+    if (!this.standalone && typeof navigator !== 'undefined' && !navigator.onLine) {
+      throw new Error(t('settings.spaceModeSwitchOfflineError'));
+    }
+    const rejectedOps = this.rejectedOps;
+    while (this.syncing) await this.syncing;
+    if (this.flushingOps) await this.flushingOps;
+    for (let round = 0; round < 2 && (this.pendingCount() > 0 || this.relinks.length > 0); round++) {
+      if (this.online && this.pendingOps.length > 0) await this.flushOps(true);
+      if (this.pendingCount() > this.pendingOps.length) await this.push(true);
+      if (this.relinks.length) await this.sendRelinks();
+    }
+    if (this.pendingCount() > 0 || this.relinks.length > 0 || rejectedOps !== this.rejectedOps) {
+      throw new Error(t('settings.spaceModePendingError'));
+    }
+  }
+
+  /** Closes the vault, clears cached local stores (keeping uploads and pinnedFolders), and re-opens in `nextOnline` mode */
+  private rebuildingMode: Promise<void> | null = null;
+
+  rebuildForMode(nextOnline: boolean): Promise<void> {
+    this.rebuildingMode ??= this.reopenForMode(nextOnline).finally(() => {
+      this.rebuildingMode = null;
+    });
+    return this.rebuildingMode;
+  }
+
+  private async reopenForMode(nextOnline: boolean): Promise<void> {
+    const userId = this.userId;
+    if (!userId) {
+      this.online = nextOnline;
+      return;
+    }
+    while (this.syncing) await this.syncing;
+    this.onBeforeFlush();
+    if (this.pendingCount() || this.relinks.length) throw new Error(t('settings.spaceModePendingError'));
+    const preservedPins = [...this.pinnedSet];
+    const previousOnline = this.online;
+    this.close();
+    const generation = this.generation;
+    if (previousOnline !== nextOnline) {
+      const source = await openLocalDb(userId, previousOnline);
+      try {
+        const queuedUploads = await source.getAll('uploads');
+        if (queuedUploads.length) {
+          const target = await openLocalDb(userId, nextOnline);
+          try {
+            const tx = target.transaction('uploads', 'readwrite');
+            await Promise.all([...queuedUploads.map((upload) => tx.store.put(upload)), tx.done]);
+          } finally {
+            target.close();
+          }
+          const tx = source.transaction('uploads', 'readwrite');
+          await Promise.all([...queuedUploads.map((upload) => tx.store.delete(upload.id)), tx.done]);
+        }
+      } finally {
+        source.close();
+      }
+    }
+    if (this.generation !== generation) return;
+    onlineTasks.reset();
+    onlineGraph.reset();
+    onlineQueries.reset();
+    const clearDb = async (dbOnline: boolean) => {
+      const db = await openLocalDb(userId, dbOnline);
+      try {
+        const tx = db.transaction(['notes', 'catalog', 'ops', 'meta'], 'readwrite');
+        const [notes, queued] = await Promise.all([tx.objectStore('notes').getAll(), tx.objectStore('ops').count()]);
+        if (queued || notes.some((note) => note.dirty)) {
+          await tx.done;
+          return;
+        }
+        await Promise.all([
+          tx.objectStore('notes').clear(),
+          tx.objectStore('catalog').clear(),
+          tx.objectStore('ops').clear(),
+          tx.objectStore('meta').delete('cursor'),
+          tx.objectStore('meta').delete('spaceSig'),
+          tx.objectStore('meta').delete('sharedFolders'),
+          tx.objectStore('meta').delete('groups'),
+          tx.objectStore('meta').put(preservedPins, 'pinnedFolders'),
+          tx.done,
+        ]);
+      } finally {
+        db.close();
+      }
+    };
+    await clearDb(false);
+    await clearDb(true);
+    if (this.generation !== generation) return;
+    this.online = nextOnline;
+    await this.open(userId);
+  }
+
+  /** Switches the user's own account sync mode after pushing all pending edits/ops, then rebuilds IndexedDB */
+  async switchAccountMode(mode: SpaceMode | null, onMe?: (me: Me) => void): Promise<Me> {
+    await this.flushBeforeModeSwitch();
+    const updated = await setAccountOnlineMode(mode);
+    this.ownOnline = updated.ownOnline ?? !!updated.online;
+    await this.rebuildForMode(!!updated.online);
+    onMe?.(updated);
+    return updated;
+  }
+
+  /** Switches a group's sync mode (owner only) after pushing all pending edits/ops, then rebuilds IndexedDB */
+  async switchGroupMode(groupId: string, mode: SpaceMode | null, onMe?: (me: Me) => void): Promise<GroupDetails> {
+    await this.flushBeforeModeSwitch();
+    const details = await setGroupOnlineMode(groupId, mode);
+    const freshMe = await api<Me>('/auth/me');
+    this.ownOnline = freshMe.ownOnline ?? !!freshMe.online;
+    await this.rebuildForMode(!!freshMe.online);
+    onMe?.(freshMe);
+    return details;
   }
 }
 

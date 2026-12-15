@@ -1,3 +1,4 @@
+import { SpaceModeControl } from './SpaceModeControl';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { startRegistration } from '@simplewebauthn/browser';
 import {
@@ -256,6 +257,8 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
   const path = usePath();
   const [link, setLink] = useState<{ code: string; expiresAt: number } | null>(null);
   const [error, setError] = useState('');
+  const [modeBusy, setModeBusy] = useState(false);
+  const [modeError, setModeError] = useState('');
   const linkUrl = link ? `${location.origin}/link/${link.code}` : '';
 
   // The overview: the navigation as a list, where it is not in the side panel
@@ -313,6 +316,28 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
         {section === 'account' && (
           <>
             <ProfileSection me={me} onMe={onMe} />
+            {!me.standalone && !DEMO && (
+              <SettingRow title={tl(lang, 'settings.spaceModeTitle')} desc={tl(lang, 'settings.spaceModeDesc')}>
+                <SpaceModeControl
+                  testId="data-account-online-mode"
+                  value={me.onlineMode ?? null}
+                  defaultOnline={!!me.defaultOnline}
+                  busy={modeBusy}
+                  error={modeError}
+                  onChange={async (mode) => {
+                    setModeBusy(true);
+                    setModeError('');
+                    try {
+                      await vault.switchAccountMode(mode, onMe);
+                    } catch (e) {
+                      setModeError((e as Error).message);
+                    } finally {
+                      setModeBusy(false);
+                    }
+                  }}
+                />
+              </SettingRow>
+            )}
             {!me.standalone && (
               <section data-security-section>
                 <GroupLabel>{tl(lang, 'settings.securityTitle')}</GroupLabel>
@@ -577,7 +602,7 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
                         last: vault.lastSync ? tl(lang, 'settings.syncLast', { time: new Date(vault.lastSync).toLocaleTimeString(loc, { timeStyle: 'short' }) }) : '',
                       })}
                   <br />
-                  {me.standalone ? tl(lang, 'settings.standaloneNote') : tl(lang, 'settings.syncOfflineNote')}
+                  {me.standalone ? tl(lang, 'settings.standaloneNote') : tl(lang, vault.online ? 'settings.syncOnlineNote' : 'settings.syncOfflineNote')}
                 </>
               }
             >
@@ -607,6 +632,37 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
                     void vault.applyCacheLimit();
                   }}
                 />
+              </SettingRow>
+            )}
+            {me.online && vault.pinnedFolders().length > 0 && (
+              <SettingRow title={tl(lang, 'settings.pinnedFoldersTitle')} desc={tl(lang, 'settings.pinnedFoldersDesc')} stacked>
+                <ul className="w-full divide-y divide-line rounded-md border border-line2 bg-sunken">
+                  {vault.pinnedFolders().map((key) => {
+                    const sep = key.indexOf('|');
+                    const space = sep >= 0 ? key.slice(0, sep) : '';
+                    const folder = sep >= 0 ? key.slice(sep + 1) : key;
+                    const spaceLabel = space.startsWith('g:')
+                      ? vault.group(space.slice(2))?.name ?? space.slice(2)
+                      : space.startsWith('u:')
+                        ? space.slice(2)
+                        : tl(lang, 'settings.pinnedFoldersOwn');
+                    return (
+                      <li key={key} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                        <span className="min-w-0 truncate">
+                          <span className="text-muted">{spaceLabel} / </span>
+                          <span className="font-medium text-text">{folder || tl(lang, 'settings.pinnedFoldersRoot')}</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="btn-text shrink-0 text-xs"
+                          onClick={() => void vault.unpinFolder(folder, space)}
+                        >
+                          {tl(lang, 'nav.unpinOffline')}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
               </SettingRow>
             )}
             <SettingRow title={tl(lang, 'settings.filesTitle')} desc={tl(lang, 'settings.filesDesc')}>

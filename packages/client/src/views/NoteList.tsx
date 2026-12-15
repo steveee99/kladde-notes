@@ -1,6 +1,6 @@
 import { toastDeleted } from '../lib/undoDelete';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Activity as ActivityIcon, Archive, ArchiveRestore, ArrowDownAZ, CheckBoxBlank, CheckSquare, ChevronRight, Clock, CornerLeftUp, Folder, FolderInput, FolderPlus, Hash, Kanban, LayoutGrid, List, Plus, SelectCheck, Star, Table2, Trash2, Users, Variables } from '../lib/icons';
+import { Activity as ActivityIcon, Archive, ArchiveRestore, ArrowDownAZ, CheckBoxBlank, CheckSquare, ChevronRight, Clock, CornerLeftUp, Download, Folder, FolderInput, FolderPlus, Hash, Kanban, LayoutGrid, List, Plus, SelectCheck, Star, Table2, Trash2, Users, Variables } from '../lib/icons';
 import { PageBody, PageHeader } from './PageHeader';
 import { INBOX_FOLDER, ISSUES_FOLDER, archiveTarget, findDatabaseNote, databaseFileName, inferPropertyKeys, isDatabasePath, isHiddenPath, newDatabaseContent, projectTitleOfMeta, resolveVariables, restoreTarget, splitPath } from '@kladde/shared';
 import type { SharedFolder } from '@kladde/shared';
@@ -20,7 +20,7 @@ import { MoveNoteSheet } from './MoveNoteSheet';
 import { showToast } from '../lib/toast';
 import { DatabaseView } from './DatabaseView';
 import { MakeProjectSheet, ProjectView } from './ProjectView';
-import { useItemMenu, type MenuAction } from './ContextMenu';
+import { MenuButton, useItemMenu, type MenuAction } from './ContextMenu';
 import { isReadOnly } from '../lib/readOnly';
 import { projectAt } from '../data/tickets';
 import { variablesOfNote } from '../data/variables';
@@ -541,6 +541,17 @@ function SharedFolderSection({ shared, notes }: { shared: SharedFolder; notes: C
             <ActivityIcon size={16} /> <span className="hidden sm:inline">{t('activity.title')}</span>
           </button>
         )}
+        {vault.isSpaceOnline(`u:${shared.owner}`) && (
+          <MenuButton
+            label={t('list.folderMenu')}
+            actions={[{
+              icon: Download,
+              label: vault.isFolderPinned(shared.folder, `u:${shared.owner}`) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+              onSelect: () => void vault.togglePinFolder(shared.folder, `u:${shared.owner}`),
+              attrs: { 'data-pin-offline': '' },
+            }]}
+          />
+        )}
         {shared.canCreate && (
           <button className={`edit-only btn-ghost shrink-0 phone:!px-2.5 ${vault.features().activity.enabled ? '' : 'ml-auto'}`} onClick={() => openDialog({ kind: 'note', shared })}>
             <Plus size={16} /> <span className="hidden sm:inline">{t('nav.newNote')}</span>
@@ -669,6 +680,12 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
     mode === 'folder' && folder && !readOnly && !dbNote && features.database.enabled && !protectedFolders.has(folder) && { icon: Table2, label: t('db.makeBtn'), title: t('db.makeTitle'), onSelect: makeDatabase, attrs: { 'data-make-database': '' } },
     mode !== 'shared' && !readOnly && !dbNote && notes.length > 0 && !selection.value.active && { icon: SelectCheck, label: t('bulk.start'), title: t('bulk.startTitle'), onSelect: selection.start, attrs: { 'data-select-notes': '' } },
     mode !== 'shared' && { icon: Variables, label: t('vars.label'), title: t('vars.menu'), onSelect: () => openDialog({ kind: 'variables', space: 'own', folder: folder ?? '' }), attrs: { 'data-open-variables': '' } },
+    mode === 'folder' && folder && vault.isSpaceOnline('own') && {
+      icon: Download,
+      label: vault.isFolderPinned(folder) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+      onSelect: () => void vault.togglePinFolder(folder),
+      attrs: { 'data-pin-offline': '' },
+    },
     mode === 'folder' && folder && features.activity.enabled && !vault.standalone && !DEMO && {
       icon: ActivityIcon,
       label: t('activity.title'),

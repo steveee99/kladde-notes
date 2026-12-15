@@ -180,7 +180,7 @@ export function HomeView() {
   const todayStr = toDateString(new Date());
   const inboxCount = own.filter((n) => splitPath(n.path).folder === INBOX_FOLDER).length;
   // Database notes (`_database-<uuid>.md`) are folder settings, no notes to go back to
-  const recent = [...notes].filter((n) => !isHiddenPath(n.path)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6);
+  const recent = vault.recentNotes(6, { includeMemory: true });
   const openCount = tasks.filter((tk) => bucketOf(tk) === 'overdue' || bucketOf(tk) === 'today').length;
   const openCountText = openCount === 0 ? t('home.allDoneToday') : openCount === 1 ? t('home.openTodaySingle') : t('home.openTodayPlural', { n: openCount });
   const inboxChipText = inboxCount === 1 ? t('home.inboxSingle') : t('home.inboxPlural', { n: inboxCount });

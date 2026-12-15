@@ -15,11 +15,19 @@ const dbPath = path.join(dataDir, 'kladde.sqlite');
 
 const { openDatabase } = await import(pathToFileURL(path.join(root, 'packages/server/dist/db.js')).href);
 const { UserStore } = await import(pathToFileURL(path.join(root, 'packages/server/dist/UserStore.js')).href);
+const dataKey = crypto.randomBytes(32).toString('base64');
 const db = openDatabase(dbPath);
 const users = new UserStore(db);
 for (const name of E2E_USERS) {
   const user = users.createUser(name);
   await users.setPassword(user.id, E2E_PASSWORD);
+  const benchServer = (process.env.BENCH_ONLINE === '1') === (process.env.KLADDE_MODE === 'online');
+  if (name === 'perf' && process.env.KLADDE_PERF === '1' && benchServer) {
+    const { generateVault } = await import('./fixtures/largeVault.mjs');
+    const { seedBenchmark } = await import('./fixtures/seedBenchmark.mjs');
+    const notes = Number(process.env.BENCH_NOTES ?? 5000);
+    seedBenchmark(db, dataKey, user.id, generateVault({ notes, links: notes * 4, tasks: notes * 2 }));
+  }
 }
 db.close();
 
@@ -35,7 +43,7 @@ Object.assign(process.env, {
   // The example plugin (when the build contains it) is open to the test accounts
   PLUGIN_ACCESS_DEFAULT: 'everyone',
   DB_PATH: dbPath,
-  DATA_KEY: crypto.randomBytes(32).toString('base64'),
+  DATA_KEY: dataKey,
   PORT: process.env.E2E_PORT ?? '3102',
   BACKUP_KEEP: '0',
   TRASH_RETENTION_DAYS: '30',

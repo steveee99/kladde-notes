@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { hideToast, holdToast, showToast, useToast } from '../lib/toast';
 import { useVirtualWindow } from '../lib/virtual';
 import {
@@ -51,6 +51,7 @@ import {
   Route,
   ArrowUp,
   ArrowDown,
+  Download,
 } from '../lib/icons';
 import {
   isExcalidrawNote,
@@ -662,6 +663,16 @@ function FlatFolderRow({
         ...(iconsEnabled ? [{ icon: Mood, label: t('icons.setFolder'), onSelect: () => setPickingIcon(true) }] : []),
         ...(!vault.standalone ? [{ icon: Share2, label: t('nav.shareFolder'), onSelect: () => setSharing(true) }] : []),
         { icon: Variables, label: t('vars.menu'), onSelect: () => openDialog({ kind: 'variables', space: 'own', folder: node.path }) },
+        ...(vault.isSpaceOnline('own')
+          ? [
+              {
+                icon: Download,
+                label: vault.isFolderPinned(node.path) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+                onSelect: () => void vault.togglePinFolder(node.path),
+                attrs: { 'data-pin-offline': '' },
+              },
+            ]
+          : []),
         ...(confluenceConnected && !empty ? [{ icon: Cloud, label: t('confluence.menu'), onSelect: () => setConfluenceOpen(true) }] : []),
         ...(empty ? [{ icon: Trash2, label: t('nav.deleteEmptyFolder'), danger: true, onSelect: () => void vault.deleteFolder(node.path) }] : []),
       ];
@@ -735,7 +746,12 @@ function FlatFolderRow({
               <span className="truncate">{displayName}</span>
             )}
           </div>
-          <span className={`flex shrink-0 ${folderMenu.button && !folderMenu.open ? 'group-hover:hidden group-focus-within:hidden [@media(hover:none)]:hidden' : ''} ${folderMenu.open ? 'hidden' : ''}`}>
+          <span className={`flex shrink-0 items-center gap-1 ${folderMenu.button && !folderMenu.open ? 'group-hover:hidden group-focus-within:hidden [@media(hover:none)]:hidden' : ''} ${folderMenu.open ? 'hidden' : ''}`}>
+            {vault.isSpaceOnline('own') && vault.isFolderPinned(node.path) && (
+              <span title={t('nav.pinnedOfflineBadge')} aria-label={t('nav.pinnedOfflineBadge')} data-folder-pinned-offline>
+                <Download size={12} className="shrink-0 text-primary" />
+              </span>
+            )}
             <NavBadge tone="plain" count={notesCount} />
           </span>
           {folderMenu.button && <span className={`flex shrink-0 ${folderMenu.open ? '' : 'hidden group-hover:flex group-focus-within:flex [@media(hover:none)]:flex'}`}>{folderMenu.button}</span>}
@@ -991,6 +1007,16 @@ function FlatGroupFolderRow({
     ...(favorites ? [{ icon: Star, label: fav ? t('groups.unfavorite') : t('groups.favorite'), onSelect: () => void vault.toggleFavoriteGroupFolder(groupId, node.path).catch(() => undefined) }] : []),
     ...(iconsEnabled && !locked ? [{ icon: Mood, label: t('icons.setFolder'), onSelect: () => setPickingIcon(true) }] : []),
     { icon: Variables, label: t('vars.menu'), onSelect: () => openDialog({ kind: 'variables', space: `group:${groupId}`, folder: node.path }) },
+    ...(vault.isSpaceOnline(`g:${groupId}`)
+      ? [
+          {
+            icon: Download,
+            label: vault.isFolderPinned(node.path, `g:${groupId}`) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+            onSelect: () => void vault.togglePinFolder(node.path, `g:${groupId}`),
+            attrs: { 'data-pin-offline': '' },
+          },
+        ]
+      : []),
   ];
   const menu = useItemMenu(actions, t('nav.folderActions', { name: node.name }));
   return (
@@ -1021,6 +1047,11 @@ function FlatGroupFolderRow({
           {icon ? <ItemIcon icon={icon} /> : open && hasChildren ? <FolderOpen size={15} className="shrink-0" /> : <Folder size={15} className="shrink-0" />}
           <span className="truncate">{node.name}</span>
         </button>
+        {vault.isSpaceOnline(`g:${groupId}`) && vault.isFolderPinned(node.path, `g:${groupId}`) && (
+          <span className="shrink-0" title={t('nav.pinnedOfflineBadge')} aria-label={t('nav.pinnedOfflineBadge')} data-folder-pinned-offline>
+            <Download size={12} className="text-primary" />
+          </span>
+        )}
         {pickingIcon && (
           <IconPickerDialog
             title={t('icons.folderTitle', { name: node.name })}
@@ -1239,7 +1270,8 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
   const rootDrop = useDropTarget('');
   const path = usePath();
   const folders = vault.folders();
-  const notes = vault.list().filter((n) => !isHiddenPath(n.path));
+  const allNotes = vault.list();
+  const notes = useMemo(() => allNotes.filter((n) => !isHiddenPath(n.path)), [allNotes]);
   const features = vault.features();
   const roleConfig = vault.roleConfig();
   const activeNoteId = path.startsWith('/n/') ? decodeURIComponent(path.slice(3)) : null;
@@ -1305,8 +1337,7 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
   const treePrefs = useTreePrefs();
   const notesByFolder = useMemo(
     () => filterTree(groupByFolder(notes, lang), treePrefs),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [version, loc, treePrefs]
+    [notes, lang, treePrefs]
   );
   const rootNotes = notesByFolder.get('') ?? [];
   const treeRoots = useMemo(() => buildTree(folders), [folders]);
@@ -1407,7 +1438,7 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
   };
 
   // Group notes (#58) have their own place: the groups
-  const shared = notes.filter((n) => n.access !== 'owner' && !n.group).length;
+  const shared = useMemo(() => notes.filter((n) => n.access !== 'owner' && !n.group).length, [notes]);
   const inboxCount = (notesByFolder.get(INBOX_FOLDER) ?? []).length;
 
   const favoriteNotes = features.favorites.enabled
@@ -1452,8 +1483,8 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
       </button>
     );
   };
-  const ownNotes = notes.filter((n) => n.access === 'owner').length;
-  const urgentTasks = urgentTaskCount(version);
+  const ownNotes = useMemo(() => notes.filter((n) => n.access === 'owner').length, [notes]);
+  const urgentTasks = urgentTaskCount(useDeferredValue(version));
 
   return (
     <div

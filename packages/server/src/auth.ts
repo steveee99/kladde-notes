@@ -7,7 +7,7 @@ import {
   verifyRegistrationResponse,
   type AuthenticatorTransportFuture,
 } from '@simplewebauthn/server';
-import type { FeatureDefaults, LoginMethod, Me } from '@kladde/shared';
+import type { FeatureDefaults, LoginMethod, Me, SpaceMode } from '@kladde/shared';
 import type { AvatarStore } from './AvatarStore.js';
 import { AccountError, UserRecord, UserStore, checkPassword, hashPassword } from './UserStore.js';
 import { AuditLog } from './security/AuditLog.js';
@@ -39,6 +39,8 @@ export interface AuthOptions {
   transcription?: boolean;
   /** Online mode (`KLADDE_MODE=online`, shown to the client in /auth/me) */
   online?: boolean;
+  /** Per-user effective mode resolver (account + group spaces) */
+  spaceModeFor?: (userId: string) => { online: boolean; ownOnline: boolean; onlineMode: SpaceMode | null; defaultOnline: boolean };
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) */
   defaultFeatures?: FeatureDefaults;
   /** Only with plugins in the build: the ids of the plugins a person may use */
@@ -172,6 +174,12 @@ export function authRouter(opts: AuthOptions): express.Router {
   const me = (record: UserRecord): Me => {
     // Read again: the request's record is from before a password or passkey change
     const user = users.getUser(record.id) ?? record;
+    const mode = opts.spaceModeFor?.(user.id) ?? {
+      online: !!opts.online,
+      ownOnline: !!opts.online,
+      onlineMode: user.onlineMode,
+      defaultOnline: !!opts.online,
+    };
     return {
       id: user.id,
       username: user.username,
@@ -185,7 +193,10 @@ export function authRouter(opts: AuthOptions): express.Router {
       externalLogins: users.externalLoginsOf(user.id),
       ...(restricted ? { loginMethods: [...methods] } : {}),
       transcription: !!opts.transcription,
-      ...(opts.online ? { online: true } : {}),
+      ...(mode.online ? { online: true } : {}),
+      ownOnline: mode.ownOnline,
+      onlineMode: mode.onlineMode,
+      defaultOnline: mode.defaultOnline,
       ...(opts.defaultFeatures && Object.keys(opts.defaultFeatures).length ? { defaultFeatures: opts.defaultFeatures } : {}),
       ...(opts.pluginsFor ? { plugins: opts.pluginsFor(user.id) } : {}),
     };

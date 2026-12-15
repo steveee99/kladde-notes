@@ -1,7 +1,7 @@
 import type { JobLog } from './admin/JobLog.js';
 import express, { Request, Response } from 'express';
 import zlib from 'zlib';
-import { APP_VERSION, extractMentions, isAccent, isReleaseBump, isValidTag, normalizeTag, trimSlashes, type CommentThreadList } from '@kladde/shared';
+import { APP_VERSION, extractMentions, isAccent, isReleaseBump, isSpaceMode, isValidTag, normalizeTag, trimSlashes, type CommentThreadList, type SpaceMode } from '@kladde/shared';
 import type { ActivityList, NotePerson, MyStorage, AttachmentInfo, AttachmentSearchResponse, CursorAnnounce, DailySettings, DeleteFilesResponse, Me, PresenceAnnounce, PushChange, TrashConflict, TrashList } from '@kladde/shared';
 import { Presence } from './Presence.js';
 import type { SpaceIndexes } from './online/SpaceIndex.js';
@@ -292,16 +292,17 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
     res.json({ ok: presence.cursor(req.user!.id, clientId, body.noteId, pos) });
   });
 
-  // `light=1` (online mode): notes without their text, as a catalog; the device fetches texts with POST /sync/notes
+  // `light=1` / `perSpace=1`: notes in online spaces come without their text, as a catalog; the device fetches texts with POST /sync/notes
   router.get('/sync', (req, res) => {
     const light = req.query.light === '1';
-    const compact = light && req.query.compact === '1';
+    const perSpace = req.query.perSpace === '1';
+    const compact = (light || perSpace) && req.query.compact === '1';
     const since = Math.max(0, Number(req.query.since) || 0);
-    const pulled = notes.pull(req.user!.id, since, { light, compact });
-    if (light) sendJson(req, res, pulled);
+    const pulled = notes.pull(req.user!.id, since, { light, compact, perSpace });
+    if (light || perSpace) sendJson(req, res, pulled);
     else res.json(pulled);
     // A device that just loaded its catalog soon asks for search and backlinks: build the indexes meanwhile
-    if (light && since === 0 && opts.spaces) {
+    if (since === 0 && opts.spaces && notes.hasOnlineSpace(req.user!.id)) {
       const spaces = opts.spaces;
       const userId = req.user!.id;
       res.on('finish', () => setTimeout(() => void spaces.warm(userId), 50).unref());
@@ -318,7 +319,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
 
   // Online mode: the search overlay and the backlinks of a note, answered from the server's indexes
   router.get('/online/search', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
     const building = opts.spaces.prepare(req.user!.id);
     if (building) return res.status(202).json(building);
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 400) : '';
@@ -330,7 +331,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   });
 
   router.get('/online/semantic', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
     const building = opts.spaces.prepare(req.user!.id);
     if (building) return res.status(202).json(building);
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 400) : '';
@@ -343,7 +344,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   });
 
   router.get('/online/backlinks/:id', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
     const building = opts.spaces.prepareForNote(req.user!.id, req.params.id);
     if (building) return res.status(202).json(building);
     const rawDepth = Number(req.query.depth);
@@ -354,7 +355,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   });
 
   router.get('/online/tasks', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
     const building = opts.spaces.prepare(req.user!.id);
     if (building) return res.status(202).json(building);
     const since = Number(req.query.since);
@@ -363,7 +364,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   });
 
   router.get('/online/graph', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
     const building = opts.spaces.prepare(req.user!.id);
     if (building) return res.status(202).json(building);
     const have = typeof req.query.have === 'string' ? req.query.have.slice(0, 64) : '';
@@ -371,7 +372,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   });
 
   router.post('/online/query', express.json({ limit: '64kb' }), (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
     const building = opts.spaces.prepare(req.user!.id);
     if (building) return res.status(202).json(building);
     const { src, daily, have, cursor, limit } = (req.body ?? {}) as { src?: unknown; daily?: unknown; have?: unknown; cursor?: unknown; limit?: unknown };
@@ -394,7 +395,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   });
 
   router.post('/online/tags/rename', express.json({ limit: '16kb' }), (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
     const { from, to } = (req.body ?? {}) as { from?: unknown; to?: unknown };
     if (typeof from !== 'string' || typeof to !== 'string' || from.length > 200 || to.length > 200) {
       return res.status(400).json({ error: 'Ungültige Anfrage.' });
@@ -411,7 +412,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
     '/online/ops',
     express.json({ limit: '64kb' }),
     handle((req, res) => {
-      if (!opts.spaces) {
+      if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) {
         res.status(404).json({ error: 'Nur im Online-Modus.' });
         return;
       }
@@ -794,6 +795,25 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
       }
     });
 
+    // Per-group sync mode override (null = inherit server KLADDE_MODE, 'online', 'offline')
+    router.put('/groups/:id/online-mode', express.json({ limit: '1kb' }), (req, res) => {
+      try {
+        const raw = (req.body as { mode?: unknown } | undefined)?.mode;
+        if (raw !== null && !isSpaceMode(raw)) return res.status(400).json({ error: 'Ungültiger Modus.' });
+        const mode: SpaceMode | null = raw;
+        const details = groups.setOnlineMode(req.user!.id, req.params.id, mode);
+        if (opts.spaces && details.online) {
+          const spaces = opts.spaces;
+          const uid = req.user!.id;
+          setImmediate(() => void spaces.warm(uid));
+        }
+        live.notify(groups.memberIds(req.params.id));
+        res.json(details);
+      } catch (err) {
+        groupError(res, err);
+      }
+    });
+
     router.put('/groups/:id/members', (req, res) => {
       try {
         const target = memberTarget(req.body?.username);
@@ -852,6 +872,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
           const used = groupFiles(groupId);
           for (const f of files.listByOwner(groupId)) files.delete(groupId, f.id);
           const members = notes.deleteGroup(userId, groupId);
+          opts.spaces?.drop(groupId);
           // Attachments members uploaded into group notes: gone too, unless their uploader still uses them elsewhere
           const owners = new Set([...used].map((id) => files.meta(id)?.ownerId).filter((o): o is string => !!o));
           for (const owner of owners) dropUnusedAttachments(notes, files, owner, contents);
@@ -1237,6 +1258,32 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
         return;
       }
       users.setAccent(req.user!.id, accent);
+      res.json(toMe(users.getUser(req.user!.id) ?? req.user!));
+    })
+  );
+
+  // Per-account sync mode override (null = inherit server KLADDE_MODE, 'online', 'offline')
+  router.put(
+    '/me/online-mode',
+    express.json({ limit: '1kb' }),
+    handle((req, res) => {
+      if (standalone) {
+        res.status(404).json({ error: 'Im Standalone-Modus nicht verfügbar.' });
+        return;
+      }
+      const raw = (req.body as { mode?: unknown } | undefined)?.mode;
+      if (raw !== null && !isSpaceMode(raw)) {
+        res.status(400).json({ error: 'Ungültiger Modus.' });
+        return;
+      }
+      const mode: SpaceMode | null = raw;
+      users.setOnlineMode(req.user!.id, mode);
+      if (opts.spaces && notes.hasOnlineSpace(req.user!.id)) {
+        const spaces = opts.spaces;
+        const uid = req.user!.id;
+        setImmediate(() => void spaces.warm(uid));
+      }
+      live.notify([req.user!.id, ...notes.shareRecipients(req.user!.id)]);
       res.json(toMe(users.getUser(req.user!.id) ?? req.user!));
     })
   );

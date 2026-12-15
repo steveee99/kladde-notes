@@ -472,7 +472,13 @@ export class SpaceIndexes {
         return;
       }
       this.jobsById.delete(msg.jobId);
-      if (this.jobsByOwner.get(msg.ownerId)?.jobId === msg.jobId) this.jobsByOwner.delete(msg.ownerId);
+      if (this.jobsByOwner.get(msg.ownerId)?.jobId !== msg.jobId) {
+        this.snapshots?.drop(msg.ownerId);
+        if (this.jobsById.size === 0) w.unref();
+        job.resolve();
+        return;
+      }
+      this.jobsByOwner.delete(msg.ownerId);
 
       if (msg.type === 'error') {
         job.reject(new Error(msg.error));
@@ -856,6 +862,8 @@ export class SpaceIndexes {
     const warmVisible: { space: Space; only?: Set<string> }[] = [];
     for (const v of this.store.visibleSpaces(userId)) {
       const space = this.spaces.get(v.ownerId);
+      // A partial set of hints would make links into the omitted space look unresolved.
+      if (space && space.notes.size > 10_000) return undefined;
       if (space && space.notes.size > 0) warmVisible.push({ space, only: v.only });
     }
     if (!warmVisible.length) return undefined;
@@ -902,6 +910,13 @@ export class SpaceIndexes {
 
   hasLoaded(ownerId: string): boolean {
     return this.spaces.has(ownerId) || this.jobsByOwner.has(ownerId);
+  }
+
+  /** Removes a space from memory and deletes its encrypted snapshot file (e.g. when a group is deleted) */
+  drop(ownerId: string): void {
+    this.jobsByOwner.delete(ownerId);
+    this.spaces.delete(ownerId);
+    this.snapshots?.drop(ownerId);
   }
 
   /** Returns the current graph stamp when every visible space of `userId` is already loaded and up to date */

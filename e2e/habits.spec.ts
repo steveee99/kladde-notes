@@ -2,7 +2,7 @@ import { test, expect, enableFeature, serverNotes, uid } from './helpers';
 
 // Habit tracker (#134, opt-in)
 
-test('set up a habit, check it off today and on an earlier day, and take a check-in back', async ({ page }) => {
+test('set up a habit, check it off today and on an earlier day, and take a check-in back', async ({ isolatedPage: page }) => {
   await enableFeature(page, 'habits');
   await page.goto('/habits');
   const name = `Laufen ${uid()}`;

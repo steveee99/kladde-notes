@@ -145,7 +145,7 @@ export interface MetricsSources {
   ocr: boolean;
   transcription: boolean;
   lastBackupAt: () => number | null;
-  online?: () => { spacesLoaded: number; spaceBytes: number };
+  online?: () => { spacesLoaded: number; spaceBytes: number } | null;
 }
 
 function fileSize(file: string): number {
@@ -237,10 +237,12 @@ export function renderMetrics(src: MetricsSources, now = Date.now()): string {
   if (lastBackup !== null) metric('kladde_last_backup_timestamp_seconds', 'gauge', 'Time of the newest backup (Unix seconds).', [[{}, Math.floor(lastBackup / 1000)]]);
   if (src.online) {
     const o = src.online();
-    metric('kladde_online_spaces_loaded', 'gauge', 'Loaded space indexes in online mode.', [[{}, o.spacesLoaded]]);
-    metric('kladde_online_space_bytes', 'gauge', 'Estimated memory used by loaded online space indexes in bytes.', [[{}, o.spaceBytes]]);
-    renderHistogram(out, 'kladde_online_space_build_seconds', 'Duration of online space index builds and refreshes in seconds.', m.onlineSpaceBuild.counts);
-    renderHistogram(out, 'kladde_online_request_seconds', 'Duration of online-mode HTTP requests by route.', m.onlineRequests.counts, 'route');
+    if (o) {
+      metric('kladde_online_spaces_loaded', 'gauge', 'Loaded space indexes in online mode.', [[{}, o.spacesLoaded]]);
+      metric('kladde_online_space_bytes', 'gauge', 'Estimated memory used by loaded online space indexes in bytes.', [[{}, o.spaceBytes]]);
+      renderHistogram(out, 'kladde_online_space_build_seconds', 'Duration of online space index builds and refreshes in seconds.', m.onlineSpaceBuild.counts);
+      renderHistogram(out, 'kladde_online_request_seconds', 'Duration of online-mode HTTP requests by route.', m.onlineRequests.counts, 'route');
+    }
   }
   return `${out.join('\n')}\n`;
 }

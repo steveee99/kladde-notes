@@ -255,7 +255,9 @@ async function main(): Promise<void> {
         const cutoff = Date.now() - 7 * 24 * 60 * 60 * 1000;
         const recent = (
           db.prepare('SELECT DISTINCT user_id FROM sessions WHERE last_used_at > ? ORDER BY last_used_at DESC LIMIT 50').all(cutoff) as { user_id: string }[]
-        ).map((r) => r.user_id);
+        )
+          .map((r) => r.user_id)
+          .filter((id) => notes.hasOnlineSpace(id));
         if (recent.length) void spaces.warmStartup(recent);
       } catch (err) {
         console.error('Online space warm-up failed:', err);

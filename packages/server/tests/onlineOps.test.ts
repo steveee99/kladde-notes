@@ -148,13 +148,25 @@ describe('POST /api/online/ops & delta SSE', () => {
     const offBase = `http://127.0.0.1:${(offSrv.address() as AddressInfo).port}`;
     const u = off.users.createUser('offuser');
     const c = `kladde_session=${off.users.createSession(u.id)}`;
-    const res = await fetch(`${offBase}/api/online/ops`, {
+    const headers = { Cookie: c, 'Content-Type': 'application/json', Origin: offBase };
+    const operation = () => fetch(`${offBase}/api/online/ops`, {
       method: 'POST',
-      headers: { Cookie: c, 'Content-Type': 'application/json', Origin: offBase },
+      headers,
       body: JSON.stringify({ kind: 'task.toggle', noteId: 'note-1234', line: 0, text: 'x' }),
     });
-    expect(res.status).toBe(404);
-    offSrv.close();
+    try {
+      expect((await operation()).status).toBe(404);
+      const mode = await fetch(`${offBase}/api/me/online-mode`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ mode: 'online' }),
+      });
+      expect(mode.status).toBe(200);
+      expect((await operation()).status).toBe(200);
+    } finally {
+      await off.spaces?.close();
+      offSrv.close();
+    }
   });
 
   it('handles task.toggle with line-shift fallback and conflict detection', async () => {

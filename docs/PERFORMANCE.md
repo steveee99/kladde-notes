@@ -108,7 +108,7 @@ tree, the task page and the graph.
 
 ## Online mode at 100,000 notes (Unreleased)
 
-`KLADDE_MODE=online` (experimental): a device keeps a catalog of the notes (path, version, access; no text, in memory
+Early baseline for `KLADDE_MODE=online`: a device keeps a catalog of the notes (path, version, access; no text, in memory
 only) and the text of system notes and the notes it opened (at most 300, in its own IndexedDB `kladde-online-<user>`).
 `GET /api/sync?light=1` sends the catalog (the server caches the decrypted paths by `seq`), `POST /api/sync/notes`
 the texts, path changes and deletions go out with `keepContent`, and `POST /api/sync/relink` rewrites the links after
@@ -255,6 +255,64 @@ Shared logic (`npm run bench -- --notes 10000 --links 40000 --tasks 20000`, medi
 | Compact catalog decode (10k notes) | 15.8 ms | lossless round-trip |
 | Auto-link Aho–Corasick build (10k titles) | 23.2 ms | once per `pathStamp` in worker / `SpaceIndex` |
 | Auto-link Aho–Corasick scan (note body) | 0.1 ms | vs 3.2 ms legacy global RegExp build+scan |
+
+## Online mode, Phases 4–6 (Unreleased)
+
+Small edits go through typed operations with an IndexedDB queue. Access-filtered SSE delivers note, catalog and task
+deltas plus index stamps. Full pulls still reconcile the catalog after a reconnect or a change to the visible spaces.
+
+Accounts and groups can override `KLADDE_MODE`. A mixed-mode device stores full copies of its offline spaces alongside
+the online catalog. Device-local folder pins keep selected online folder trees in full. Changing modes flushes local edits
+and queued operations before rebuilding the device's active store. See [Online mode](ONLINE.md) for setup and limits.
+
+The browser benchmark checks the roadmap thresholds with
+`BENCH_ONLINE=1 BENCH_NOTES=100000 BENCH_SLO_FAIL=1 npm run bench:e2e`.
+Run `npm run bench:online -- --notes 100000 --users 10` for concurrent HTTP load on one group. Both use the same
+encrypted synthetic fixture with 100,000 notes, 200,000 tasks and 400,000 links. Fixture creation is outside the timings.
+
+### Browser SLO run at 100,000 notes
+
+Each column records one measurement per step on the same runner. The latest strict run used a fresh database
+and ran separately from the other test suites and the HTTP load benchmark. It met the two-word search threshold.
+The earlier isolated run also met the cached-open threshold, which varied between runs.
+
+| Step | With concurrent load (ms) | Earlier isolated (ms) | Latest isolated (ms) | Limit (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Warm start until the folder tree is filled | 8,012 | 2,708 | 2,174 | < 800 |
+| First sync until home is shown | 109,781 | 15,620 | 13,360 | < 5,000 |
+| Open an uncached note until its text shows | 3,910 | 2,256 | 1,495 | < 500 |
+| Open a cached note until its text shows | 2,328 | 249 | 1,787 | < 300 |
+| Two-word search results | 305 | 86 | 108 | < 300 |
+| Task page until the first task | 5,018 | 1,618 | 808 | < 400 |
+| Task operation until confirmed | 9,718 | 5,945 | 4,152 | < 150 |
+
+The latest run downloaded the catalog (29.9 MB decoded JSON) in 4,628 ms and finished drawing the graph in
+7,626 ms. The slowest recorded key-to-paint event was 40 ms. Strict mode exited with six SLO violations.
+
+### Concurrent HTTP load at 100,000 notes
+
+One group, ten concurrent users and three rounds per user on Linux with Node 24.22.3 and an Intel Core i5-8259U.
+The load generator and HTTP server share a process, so CPU and process memory include the harness and worker.
+Indexed request timings include retries during index refreshes. The benchmark ran separately from the browser and unit tests.
+
+| Request | p50 (ms) | p95 (ms) | Max (ms) |
+| --- | ---: | ---: | ---: |
+| Compact sync (initial and delta pulls) | 44 | 27,219 | 28,015 |
+| Fetch note text | 6 | 202 | 277 |
+| Two-word search | 996 | 1,907 | 1,911 |
+| Backlinks | 1,313 | 2,055 | 2,055 |
+| Task feed (initial and delta pulls) | 1,350 | 9,631 | 9,883 |
+| Task operation | 77 | 832 | 914 |
+| Query page | 914 | 1,870 | 1,870 |
+
+The cold build, including the snapshot write, took **14,214 ms** wall time and **1,864 ms CPU per 10,000 notes**.
+The slowest health request took **164 ms** against the 50 ms probe target. Snapshot restore and replay of one subsequent edit
+took **6,211 ms**. The encrypted snapshot occupied **55.1 MB** on disk.
+
+After the load, the index estimate was **249 MiB**, process RSS was **2,529 MiB**, and the main V8 heap used **774 MiB**.
+That is **252.9 MiB RSS** and **77.4 MiB heap per 10,000 notes**. The mixed request load used **105,673 ms** of process CPU in
+**45,757 ms** wall time, or **10,567 ms CPU per 10,000 notes**. Snapshot restore and main-process heap exceeded the
+roadmap targets of 1 second and 400 MB, respectively.
 
 ## Not done
 

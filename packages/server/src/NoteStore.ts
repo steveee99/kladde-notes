@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { CatalogMeta, encodeCompactCatalog, noteMeta, GroupInfo, GroupMoveRequest, GroupRole, canWriteInGroup, groupMovePath, NoteRelease, NoteReleaseInfo, ReleaseBump, NoteVersion, NoteVersionInfo, FolderPermissions, FolderShares, NoteAccess, NoteShare, NoteShares, PublicNote, type PublicSiteNote, isHiddenPath, isValidTag, keepRemoteBody, normalizeTag, PullResponse, PushChange, PushResult, renameTag, SharedFolder, SYSTEM_PREFIX, SyncedNote, TrashEntry, MAX_NOTE_BYTES, MAX_EMBED_DEPTH, LinkIndex, PublicEmbed, cleanPath, cleanReleaseNote, assignTicketNumber, canTransition, isSchemaPath, isTicketContent, parseProject, runAutomations, setTicketFields, hasVariables, isVariablesPath, isNoteTypePath, noteTypesOf, findNoteType, customTypeOf, writeNoteType, propertyPosition, type NoteType, usedVariables, variableDefinitions, variableScope, type VariableDefinitions, type VariableScope, subtaskProgress, ticketEvents, ticketMeta, workflowStatus, type ProjectConfig, contentHash, embedsOf, extractMeta, numberedTicketId, parseGroupFeatures, fillReleasePlaceholders, formatSemVer, nextVersion, parseSemVer, publicRemoteContent, remoteNoteOf, type RemoteSource, type RemoteSnapshot, splitPath, renameWikiLinks, applyOnlineOpContent, extractOnlineTaskNote, hasTaskLineHint, parseDatabase, type DbProperty, type OnlineOp, type OnlineOpNoteDelta, type OnlineOpResult, type TagRenameOp } from '@kladde/shared';
+import { CatalogMeta, encodeCompactCatalog, noteMeta, GroupInfo, GroupMoveRequest, GroupRole, canWriteInGroup, groupMovePath, NoteRelease, NoteReleaseInfo, ReleaseBump, NoteVersion, NoteVersionInfo, FolderPermissions, FolderShares, NoteAccess, NoteShare, NoteShares, PublicNote, type PublicSiteNote, isHiddenPath, isSpaceMode, isValidTag, keepRemoteBody, normalizeTag, PullResponse, PushChange, PushResult, renameTag, SharedFolder, type SpaceMode, SYSTEM_PREFIX, SyncedNote, TrashEntry, MAX_NOTE_BYTES, MAX_EMBED_DEPTH, LinkIndex, PublicEmbed, cleanPath, cleanReleaseNote, assignTicketNumber, canTransition, isSchemaPath, isTicketContent, parseProject, runAutomations, setTicketFields, hasVariables, isVariablesPath, isNoteTypePath, noteTypesOf, findNoteType, customTypeOf, writeNoteType, propertyPosition, type NoteType, usedVariables, variableDefinitions, variableScope, type VariableDefinitions, type VariableScope, subtaskProgress, ticketEvents, ticketMeta, workflowStatus, type ProjectConfig, contentHash, embedsOf, extractMeta, numberedTicketId, parseGroupFeatures, fillReleasePlaceholders, formatSemVer, nextVersion, parseSemVer, publicRemoteContent, remoteNoteOf, type RemoteSource, type RemoteSnapshot, splitPath, renameWikiLinks, applyOnlineOpContent, extractOnlineTaskNote, hasTaskLineHint, parseDatabase, type DbProperty, type OnlineOp, type OnlineOpNoteDelta, type OnlineOpResult, type TagRenameOp } from '@kladde/shared';
 import { DataCipher, randomToken } from './crypto.js';
 import { transaction } from './db.js';
 
@@ -159,11 +159,16 @@ export interface NoteChangeEvent {
  * Every change gets the next value of a global sequence, so a client asks for "everything after N".
  */
 export class NoteStore {
+  private readonly defaultOnline: boolean;
+
   constructor(
     private readonly db: DatabaseSync,
     private readonly cipher: DataCipher,
-    private readonly onChange: (event: NoteChangeEvent) => void = () => {}
-  ) {}
+    private readonly onChange: (event: NoteChangeEvent) => void = () => {},
+    opts?: { defaultOnline?: boolean }
+  ) {
+    this.defaultOnline = Boolean(opts?.defaultOnline);
+  }
 
   private nextSeq(): number {
     const row = this.db.prepare("UPDATE counters SET value = value + 1 WHERE name = 'seq' RETURNING value").get() as { value: number };
@@ -246,15 +251,66 @@ export class NoteStore {
     return (this.db.prepare('SELECT username FROM users WHERE id = ?').get(userId) as { username: string } | undefined)?.username ?? null;
   }
 
+  /** Per-space sync mode override (`null` = inherit server `KLADDE_MODE`) */
+  spaceMode(ownerId: string): SpaceMode | null {
+    const row = this.db.prepare('SELECT online_mode FROM users WHERE id = ?').get(ownerId) as { online_mode: string | null } | undefined;
+    return row && isSpaceMode(row.online_mode) ? row.online_mode : null;
+  }
+
+  /** Effective mode of a single space (account or group), falling back to `KLADDE_MODE` */
+  isSpaceOnline(ownerId: string): boolean {
+    const mode = this.spaceMode(ownerId);
+    return mode ? mode === 'online' : this.defaultOnline;
+  }
+
+  /** True when the user's own space or at least one of their groups is in online mode */
+  hasOnlineSpace(userId: string): boolean {
+    if (this.isSpaceOnline(userId)) return true;
+    return this.groupsOf(userId).some((g) => !!g.online);
+  }
+
+  /** True when `KLADDE_MODE=online` or at least one user/group explicitly uses online mode */
+  anyOnlineSpace(): boolean {
+    if (this.defaultOnline) return true;
+    return Boolean(this.db.prepare("SELECT 1 FROM users WHERE online_mode = 'online' LIMIT 1").get());
+  }
+
+  /** Effective mode summary for `/auth/me` and `/api/sync` */
+  userModeInfo(userId: string): { online: boolean; ownOnline: boolean; onlineMode: SpaceMode | null; defaultOnline: boolean } {
+    const onlineMode = this.spaceMode(userId);
+    const ownOnline = onlineMode ? onlineMode === 'online' : this.defaultOnline;
+    const online = ownOnline || this.groupsOf(userId).some((g) => !!g.online);
+    return { online, ownOnline, onlineMode, defaultOnline: this.defaultOnline };
+  }
+
+  /** People who receive this account's notes or shared folders. */
+  shareRecipients(ownerId: string): string[] {
+    const rows = this.db.prepare(
+      'SELECT shares.user_id FROM notes JOIN shares ON shares.note_id = notes.id WHERE notes.owner_id = ? UNION SELECT user_id FROM folder_shares WHERE owner_id = ?'
+    ).all(ownerId, ownerId) as { user_id: string }[];
+    return rows.map(({ user_id }) => user_id);
+  }
+
   /** Groups the user is a member of, by name */
   groupsOf(userId: string): GroupInfo[] {
     const rows = this.db
       .prepare(
-        'SELECT users.id, users.username, users.group_features, users.avatar_id, group_members.role FROM group_members JOIN users ON users.id = group_members.group_id WHERE group_members.user_id = ?'
+        'SELECT users.id, users.username, users.group_features, users.avatar_id, users.online_mode, group_members.role FROM group_members JOIN users ON users.id = group_members.group_id WHERE group_members.user_id = ?'
       )
-      .all(userId) as { id: string; username: string; group_features: string | null; avatar_id: string | null; role: GroupRole }[];
+      .all(userId) as { id: string; username: string; group_features: string | null; avatar_id: string | null; online_mode: string | null; role: GroupRole }[];
     return rows
-      .map((r) => ({ id: r.id, name: r.username, role: r.role, features: parseGroupFeatures(r.group_features), ...(r.avatar_id ? { logoUrl: `/api/avatars/${r.avatar_id}` } : {}) }))
+      .map((r) => {
+        const onlineMode: SpaceMode | null = isSpaceMode(r.online_mode) ? r.online_mode : null;
+        return {
+          id: r.id,
+          name: r.username,
+          role: r.role,
+          features: parseGroupFeatures(r.group_features),
+          ...(r.avatar_id ? { logoUrl: `/api/avatars/${r.avatar_id}` } : {}),
+          onlineMode,
+          online: onlineMode ? onlineMode === 'online' : this.defaultOnline,
+        };
+      })
       .sort((a, b) => a.name.localeCompare(b.name, 'de') || a.id.localeCompare(b.id));
   }
 
@@ -597,19 +653,20 @@ export class NoteStore {
    * When this changes between pulls, the client drops its persistent catalog and reloads from `since=0`.
    */
   spaceSig(userId: string): string {
+    const ownOnline = this.isSpaceOnline(userId) ? 1 : 0;
     const groups = this.groupsOf(userId)
-      .map((g) => `${g.id}:${g.role}:${g.name}`)
+      .map((g) => `${g.id}:${g.role}:${g.name}:${g.online ? 1 : 0}`)
       .sort();
-    const folders = this.sharedWith(userId)
-      .map((f) => `${f.owner}:${f.folder}:${f.canWrite ? 1 : 0}:${f.canCreate ? 1 : 0}:${f.canDelete ? 1 : 0}`)
+    const folders = this.sharedWith(userId, true)
+      .map((f) => `${f.owner}:${f.folder}:${f.canWrite ? 1 : 0}:${f.canCreate ? 1 : 0}:${f.canDelete ? 1 : 0}:${f.online ? 1 : 0}`)
       .sort();
     const direct = (
       this.db
-        .prepare('SELECT note_id, can_write FROM shares WHERE user_id = ? AND folder_share_id IS NULL ORDER BY note_id')
-        .all(userId) as { note_id: string; can_write: number }[]
-    ).map((r) => `${r.note_id}:${r.can_write}`);
+        .prepare('SELECT shares.note_id, shares.can_write, users.online_mode FROM shares JOIN notes ON notes.id = shares.note_id JOIN users ON users.id = notes.owner_id WHERE shares.user_id = ? AND shares.folder_share_id IS NULL ORDER BY shares.note_id')
+        .all(userId) as { note_id: string; can_write: number; online_mode: SpaceMode | null }[]
+    ).map((r) => `${r.note_id}:${r.can_write}:${r.online_mode ?? this.defaultOnline}`);
     return createHash('sha256')
-      .update(JSON.stringify({ g: groups, f: folders, d: direct }))
+      .update(JSON.stringify({ o: ownOnline, g: groups, f: folders, d: direct }))
       .digest('base64url')
       .slice(0, 16);
   }
@@ -617,17 +674,28 @@ export class NoteStore {
   /**
    * Changes since `since`. `light` (online mode): notes come as catalog entries without their text (`partial`), only
    * system notes (settings, folders, templates) keep it; the device fetches a note's text with `fetchNotes`.
+   * With `perSpace: true`, each space (own account, group, shared) uses its own `online_mode` (or `KLADDE_MODE`).
    * With `compact: true`, partial and deleted entries are packed into `compact` (`OnlineCompactCatalog`).
    */
-  pull(userId: string, since: number, opts: { light?: boolean; compact?: boolean } = {}): PullResponse {
-    const res = this.pullAll(userId, since, !!opts.light);
-    if (!opts.light) return res;
+  pull(userId: string, since: number, opts: { light?: boolean; compact?: boolean; perSpace?: boolean } = {}): PullResponse {
+    if (!opts.light && !opts.perSpace) return this.pullAll(userId, since, false, false);
     const spaceSig = this.spaceSig(userId);
-    const lightNotes = res.notes.map((n) => (n.deleted || n.path.startsWith(SYSTEM_PREFIX) ? n : lightEntry(n)));
-    if (!opts.compact) return { ...res, notes: lightNotes, spaceSig };
+    const modeInfo = opts.perSpace ? this.userModeInfo(userId) : null;
+    const res = this.pullAll(userId, since, !!opts.light, !!opts.perSpace, modeInfo?.online);
+    const notes = res.notes;
+    const extra = modeInfo
+      ? {
+          spaceSig,
+          online: modeInfo.online,
+          ownOnline: modeInfo.ownOnline,
+          ownOnlineMode: modeInfo.onlineMode,
+          defaultOnline: modeInfo.defaultOnline,
+        }
+      : { spaceSig };
+    if (!opts.compact) return { ...res, notes, ...extra };
     const kept: SyncedNote[] = [];
     const compactable: SyncedNote[] = [];
-    for (const n of lightNotes) {
+    for (const n of notes) {
       if ((n.partial || n.deleted) && !n.releases?.length && !n.releaseHash && !n.showsRelease) {
         compactable.push(n);
       } else {
@@ -638,7 +706,7 @@ export class NoteStore {
       ...res,
       notes: kept,
       compact: encodeCompactCatalog(compactable),
-      spaceSig,
+      ...extra,
     };
   }
 
@@ -846,10 +914,22 @@ export class NoteStore {
 
   // ------------------------------------------------------------------ online mode: spaces for the server's indexes
 
+  private spaceStateCursor = -1;
+  private readonly spaceStates = new Map<string, { maxSeq: number; count: number }>();
+
   /** Highest seq and number of live notes of a space (a user's or a group's notes): the index refreshes when they move */
   spaceState(ownerId: string): { maxSeq: number; count: number } {
+    const cursor = this.currentSeq();
+    if (cursor !== this.spaceStateCursor) {
+      this.spaceStates.clear();
+      this.spaceStateCursor = cursor;
+    }
+    const cached = this.spaceStates.get(ownerId);
+    if (cached) return cached;
     const r = this.db.prepare('SELECT MAX(seq) AS maxSeq, SUM(deleted = 0) AS count FROM notes WHERE owner_id = ?').get(ownerId) as { maxSeq: number | null; count: number | null };
-    return { maxSeq: r.maxSeq ?? 0, count: r.count ?? 0 };
+    const state = { maxSeq: r.maxSeq ?? 0, count: r.count ?? 0 };
+    this.spaceStates.set(ownerId, state);
+    return state;
   }
 
   /** The notes of a space changed after `since` (deleted ones without text), decrypted for the server's index */
@@ -975,8 +1055,8 @@ export class NoteStore {
   }
 
   /** A note as a catalog entry (light pull): path, version, access and metadata without decrypting the note payload */
-  private catalogEntry(row: NoteRow, access: NoteAccess, owner?: string, ownerAvatar?: string | null): SyncedNote {
-    if (row.deleted || !row.meta || this.versioningOn(row.id)) {
+  private catalogEntry(row: NoteRow, access: NoteAccess, owner?: string, ownerAvatar?: string | null, versioned?: boolean): SyncedNote {
+    if (row.deleted || !row.meta || (versioned ?? this.versioningOn(row.id))) {
       const full = this.toSynced(row, access, owner, ownerAvatar);
       if (!row.deleted && !full.path.startsWith(SYSTEM_PREFIX)) {
         full.meta = noteMeta(full.path, full.content, { updatedAt: full.updatedAt });
@@ -1038,8 +1118,30 @@ export class NoteStore {
     return this.backfillPromise;
   }
 
-  private pullAll(userId: string, since: number, light: boolean): PullResponse {
-    const synced = light ? this.catalogEntry.bind(this) : this.toSynced.bind(this);
+  private pullAll(userId: string, since: number, light: boolean, perSpace = false, userHasOnline = light): PullResponse {
+    const versioned = light || userHasOnline
+      ? new Set((this.db.prepare('SELECT note_id FROM note_versioning WHERE enabled = 1').all() as { note_id: string }[]).map((r) => r.note_id))
+      : new Set<string>();
+    const onlineEntry = (row: NoteRow, access: NoteAccess, owner?: string, ownerAvatar?: string | null): SyncedNote => {
+      const n = this.catalogEntry(row, access, owner, ownerAvatar, versioned.has(row.id));
+      return n.partial || n.deleted || n.path.startsWith(SYSTEM_PREFIX) ? n : lightEntry(n);
+    };
+    const fullEntry = this.toSynced.bind(this);
+    const spaceModeCache = new Map<string, boolean>();
+    const spaceOnline = (ownerId: string): boolean => {
+      if (!perSpace) return light;
+      let v = spaceModeCache.get(ownerId);
+      if (v === undefined) {
+        v = this.isSpaceOnline(ownerId);
+        spaceModeCache.set(ownerId, v);
+      }
+      return v;
+    };
+    const syncedFor = (ownerId: string, isShared = false) => {
+      const isOnline = perSpace ? (isShared ? userHasOnline && spaceOnline(ownerId) : spaceOnline(ownerId)) : light;
+      return isOnline ? onlineEntry : fullEntry;
+    };
+    const ownSynced = syncedFor(userId);
     const cursor = this.currentSeq();
     const own = this.db.prepare('SELECT * FROM notes WHERE owner_id = ? AND seq > ? ORDER BY seq').all(userId, since) as unknown as NoteRow[];
     const shared = this.db
@@ -1064,31 +1166,32 @@ export class NoteStore {
     const sentIds = new Set([...shared.map((s) => s.id), ...grouped.map((g) => g.id)]);
     return {
       notes: [
-        ...own.map((r) => synced(r, 'owner')),
-        ...shared.map((r) => ({ ...synced(r, r.can_write ? 'write' : 'read', r.owner_name, r.owner_avatar), ...(r.can_delete ? { canDelete: true } : {}) })),
+        ...own.map((r) => ownSynced(r, 'owner')),
+        ...shared.map((r) => ({ ...syncedFor(r.owner_id, true)(r, r.can_write ? 'write' : 'read', r.owner_name, r.owner_avatar), ...(r.can_delete ? { canDelete: true } : {}) })),
         ...grouped.map((r) => {
           const writer = canWriteInGroup(r.group_role);
-          return { ...synced(r, writer ? 'write' : 'read', r.group_name), group: r.owner_id, ...(writer ? { canDelete: true } : {}) };
+          return { ...syncedFor(r.owner_id)(r, writer ? 'write' : 'read', r.group_name), group: r.owner_id, ...(writer ? { canDelete: true } : {}) };
         }),
       ],
       revoked: revoked.map((r) => r.note_id).filter((id) => !sentIds.has(id) && !this.canSee(id, userId)),
       cursor,
-      sharedFolders: this.sharedWith(userId),
+      sharedFolders: this.sharedWith(userId, perSpace),
       groups: this.groupsOf(userId),
     };
   }
 
   /** Folders other users share with `userId` */
-  sharedWith(userId: string): SharedFolder[] {
+  sharedWith(userId: string, includeMode = false): SharedFolder[] {
     const rows = this.db
       .prepare(
-        `SELECT folder_shares.*, users.username AS owner_name, users.avatar_id AS owner_avatar FROM folder_shares JOIN users ON users.id = folder_shares.owner_id
+        `SELECT folder_shares.*, users.username AS owner_name, users.avatar_id AS owner_avatar, users.online_mode FROM folder_shares JOIN users ON users.id = folder_shares.owner_id
          WHERE folder_shares.user_id = ? AND users.banned_at IS NULL`
       )
-      .all(userId) as { id: string; can_write: number; can_create: number; can_delete: number; payload: Uint8Array; owner_name: string; owner_avatar: string | null }[];
+      .all(userId) as { id: string; can_write: number; can_create: number; can_delete: number; payload: Uint8Array; owner_name: string; owner_avatar: string | null; online_mode: SpaceMode | null }[];
     return rows
       .map((r) => ({
         owner: r.owner_name,
+        ...(includeMode ? { online: r.online_mode ? r.online_mode === 'online' : this.defaultOnline } : {}),
         ...(r.owner_avatar ? { ownerAvatar: `/api/avatars/${r.owner_avatar}` } : {}),
         folder: this.cipher.decryptJson<{ folder: string }>(r.payload, `folder_share:${r.id}`).folder,
         canWrite: !!r.can_write,

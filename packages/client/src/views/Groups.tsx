@@ -5,8 +5,8 @@
  */
 import { toastDeleted } from '../lib/undoDelete';
 import { useCallback, useEffect, useState } from 'react';
-import { GROUP_ROLES, ISSUES_FOLDER, canWriteInGroup, findDatabaseNote, isHiddenPath, splitPath, type GroupDetails, type GroupInfo, type GroupRole } from '@kladde/shared';
-import { Activity as ActivityIcon, ArrowLeft, ChevronRight, CornerLeftUp, Folder, FolderInput, FolderPlus, Kanban, Loader2, Plus, Settings, Star, Trash2, Upload, Users, Variables } from '../lib/icons';
+import { GROUP_ROLES, ISSUES_FOLDER, canWriteInGroup, findDatabaseNote, isHiddenPath, splitPath, type GroupDetails, type GroupInfo, type GroupRole, type Me } from '@kladde/shared';
+import { Activity as ActivityIcon, ArrowLeft, ChevronRight, CornerLeftUp, Download, Folder, FolderInput, FolderPlus, Kanban, Loader2, Plus, Settings, Star, Trash2, Upload, Users, Variables } from '../lib/icons';
 import { projectAt } from '../data/tickets';
 import { MakeProjectSheet, ProjectView } from './ProjectView';
 import { MenuButton, type MenuAction } from './ContextMenu';
@@ -25,6 +25,7 @@ import { Sheet } from './Dialogs';
 import { Dropdown } from './Dropdown';
 import { NoteCollection } from './NoteList';
 import { PageBody, PageHeader } from './PageHeader';
+import { SpaceModeControl } from './SpaceModeControl';
 
 export const groupRoleLabel = (role: GroupRole) => t(`groups.role.${role}` as I18nKey);
 const roleHint = (role: GroupRole) => t(`groups.roleHint.${role}` as I18nKey);
@@ -167,6 +168,12 @@ export function GroupView({ groupId, folder = '' }: { groupId: string; folder?: 
               { icon: Variables, label: t('vars.label'), title: t('vars.menu'), onSelect: () => openDialog({ kind: 'variables', space: `group:${groupId}`, folder }), attrs: { 'data-open-variables': '' } },
               vault.features().activity.enabled && { icon: ActivityIcon, label: t('activity.title'), onSelect: () => navigate(activityPath({ group: groupId })), attrs: { 'data-open-activity': '' } },
               { icon: Settings, label: t('groups.manage'), onSelect: () => navigate(groupManagePath(groupId)) },
+              vault.isSpaceOnline(`g:${groupId}`) && {
+                icon: Download,
+                label: vault.isFolderPinned(folder, `g:${groupId}`) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+                onSelect: () => void vault.togglePinFolder(folder, `g:${groupId}`),
+                attrs: { 'data-pin-offline': '' },
+              },
               writer && !!folder && !isReadOnly() && {
                 icon: Trash2,
                 label: t('list.deleteFolderBtn'),
@@ -251,7 +258,7 @@ export function GroupView({ groupId, folder = '' }: { groupId: string; folder?: 
 export const groupManagePath = (groupId: string) => `/groups/${encodeURIComponent(groupId)}`;
 
 /** `/groups/<id>`: name, members (as a table, for large groups), figures, leaving and deleting a group */
-export function GroupManageView({ groupId }: { groupId: string }) {
+export function GroupManageView({ groupId, onMe }: { groupId: string; onMe?: (me: Me) => void }) {
   useVault();
   useLang();
   const me = vault.group(groupId);
@@ -406,6 +413,27 @@ export function GroupManageView({ groupId }: { groupId: string }) {
               disabled={!owner || busy}
               label={t('groups.featureTickets')}
               onChange={(on) => void run(() => api(`/groups/${encodeURIComponent(groupId)}/features`, { method: 'PUT', json: { tickets: on } }))}
+            />
+          </div>
+        </section>
+
+        <section className="card p-4 anim-fade-up" data-group-online-mode>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <h2 className="mb-1 text-title-m">{t('groups.spaceModeTitle')}</h2>
+              <p className="text-body-m text-muted">{owner ? t('groups.spaceModeDesc') : t('groups.spaceModeMemberHint')}</p>
+            </div>
+            <SpaceModeControl
+              value={details.onlineMode ?? null}
+              defaultOnline={vault.defaultOnline}
+              disabled={!owner}
+              busy={busy}
+              onChange={(mode) => {
+                void run(async () => {
+                  const res = await vault.switchGroupMode(groupId, mode, onMe);
+                  return res;
+                });
+              }}
             />
           </div>
         </section>

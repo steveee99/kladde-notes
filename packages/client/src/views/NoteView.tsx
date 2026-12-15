@@ -1390,7 +1390,8 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
   const isProjectHome = !!note && note.access === 'owner' && isFolderProjectHome(note.path, rc);
   const displayName = note ? projectTitleOf(note.path, note.content, rc) : '';
   const hasNote = !!note;
-  useAnnouncePresence(hasNote ? id : null);
+  // A new local note becomes visible to the presence endpoint after its first push.
+  useAnnouncePresence(note && note.version > 0 ? id : null);
 
   useEffect(() => setTitle(displayName), [displayName]);
   useEffect(() => {

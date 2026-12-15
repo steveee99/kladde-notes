@@ -353,4 +353,116 @@ describe('vault in online mode', () => {
     expect(a.vault.pendingCount()).toBe(0);
     expect(a.vault.full(noteId)?.content).toBe('# Conflict\n\nAll done.\n');
   });
+
+  it('pins and unpins folders for offline availability and protects pinned notes from eviction', async () => {
+    const pinned1 = id();
+    const pinnedSub = id();
+    const unpinned = id();
+    s.serverPush([
+      { id: pinned1, path: 'Daily/2026-12-15.md', content: '# Today\nPinned body' },
+      { id: pinnedSub, path: 'Daily/Sub/Log.md', content: '# Sub\nSubfolder body' },
+      { id: unpinned, path: 'Archive/Old.md', content: '# Old\nUnpinned body' },
+    ]);
+    const a = await s.device();
+    expect(a.vault.isPartial(pinned1)).toBe(true);
+    expect(a.vault.isPartial(pinnedSub)).toBe(true);
+    expect(a.vault.isPartial(unpinned)).toBe(true);
+
+    await a.vault.pinFolder('Daily');
+    expect(a.vault.isFolderPinned('Daily')).toBe(true);
+    expect(a.vault.full(pinned1)?.content).toBe('# Today\nPinned body');
+    expect(a.vault.full(pinnedSub)?.content).toBe('# Sub\nSubfolder body');
+    expect(a.vault.isPartial(unpinned)).toBe(true);
+
+    // Survives restart while offline
+    a.vault.close();
+    s.setOffline(true);
+    const restarted = await s.device(a.idb);
+    expect(restarted.vault.isFolderPinned('Daily')).toBe(true);
+    expect(restarted.vault.full(pinned1)?.content).toBe('# Today\nPinned body');
+    expect(restarted.vault.full(pinnedSub)?.content).toBe('# Sub\nSubfolder body');
+
+    s.setOffline(false);
+    await restarted.vault.unpinFolder('Daily');
+    expect(restarted.vault.isFolderPinned('Daily')).toBe(false);
+  });
+
+  it('keeps a full offline copy of own notes when a group uses online mode', async () => {
+    const ownId = id();
+    const groupId = id();
+    s.ctx.users.setOnlineMode(s.user.id, 'offline');
+    s.serverPush([{ id: ownId, path: 'Own/Copy.md', content: 'Full offline body' }]);
+    const created = await fetch('/api/groups', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Online team' }),
+    });
+    expect(created.ok).toBe(true);
+    const group: { id: string } = await created.json();
+    const now = Date.now();
+    s.ctx.notes.push(s.user.id, [{
+      id: groupId, group: group.id, path: 'Team/Catalog.md', content: 'On demand body',
+      baseVersion: 0, deleted: false, createdAt: now, updatedAt: now,
+    }]);
+
+    const a = await s.device();
+    expect(a.vault.online).toBe(true);
+    expect(a.vault.isSpaceOnline('own')).toBe(false);
+    expect(a.vault.isSpaceOnline(`g:${group.id}`)).toBe(true);
+    expect(a.vault.full(ownId)?.content).toBe('Full offline body');
+    expect(a.vault.isPartial(groupId)).toBe(true);
+    await a.vault.pinFolder('Team', `g:${group.id}`);
+    expect(a.vault.full(groupId)?.content).toBe('On demand body');
+  });
+
+  it('keeps a rejected operation queued when a mode switch aborts', async () => {
+    const noteId = id();
+    s.serverPush([{ id: noteId, path: 'Notes/Tasks.md', content: '- [ ] Review the draft\n' }]);
+    const a = await s.device();
+    await a.vault.ensureFull(noteId);
+    s.setOffline(true);
+    await a.vault.toggleTask(noteId, 0, 'Review the draft');
+    s.serverPush([{ id: noteId, path: 'Notes/Tasks.md', content: 'The task was removed on the server.\n' }]);
+    s.setOffline(false);
+
+    await expect(a.vault.switchAccountMode('offline')).rejects.toThrow();
+    expect(a.vault.online).toBe(true);
+    expect(a.vault.pendingCount()).toBe(1);
+    expect(s.ctx.users.getUser(s.user.id)?.onlineMode).toBeNull();
+  });
+
+  it('pushes pending edits before switching between online and offline mode without data loss', async () => {
+    const noteId = id();
+    s.serverPush([{ id: noteId, path: 'Notes/Switch.md', content: 'Initial text' }]);
+    const a = await s.device();
+    await a.vault.pinFolder('Notes');
+    await a.vault.ensureFull(noteId);
+    const upload = { id: id(), name: 'draft.txt', blob: new Blob(['Draft']), mime: 'text/plain', size: 5, createdAt: Date.now() };
+    await a.vault.localDb()!.db.put('uploads', upload);
+
+    // Offline edit while in online mode
+    s.setOffline(true);
+    await a.vault.update(noteId, { content: 'Edited while offline' });
+    await expect(a.vault.switchAccountMode('offline')).rejects.toThrow();
+    expect(a.vault.online).toBe(true);
+
+    // Reconnect and switch online -> offline: pending edit is pushed first and all notes are loaded in full
+    s.setOffline(false);
+    const meOff = await a.vault.switchAccountMode('offline');
+    expect(!!meOff.online).toBe(false);
+    expect(a.vault.online).toBe(false);
+    expect(s.serverNote(noteId)?.content).toBe('Edited while offline');
+    expect(a.vault.full(noteId)?.content).toBe('Edited while offline');
+    expect((await a.vault.localDb()!.db.get('uploads', upload.id))?.name).toBe(upload.name);
+
+    // Edit in offline mode, then switch back offline -> online: edit is pushed and pinned folder survives
+    await a.vault.update(noteId, { content: 'Edited in offline mode' });
+    const meOn = await a.vault.switchAccountMode('online');
+    expect(meOn.online).toBe(true);
+    expect(a.vault.online).toBe(true);
+    expect(s.serverNote(noteId)?.content).toBe('Edited in offline mode');
+    expect(a.vault.isFolderPinned('Notes')).toBe(true);
+    expect(a.vault.full(noteId)?.content).toBe('Edited in offline mode');
+    expect((await a.vault.localDb()!.db.get('uploads', upload.id))?.name).toBe(upload.name);
+  });
 });

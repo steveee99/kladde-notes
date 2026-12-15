@@ -1,11 +1,12 @@
 import { test as base, expect, type APIRequestContext, type Browser, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { E2E_PASSWORD } from './accounts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** Stored session of a test account (written by auth.setup.ts) */
-export const authFile = (user: string, online = false) => path.join(here, '.auth', `${user}${online ? '.online' : ''}.json`);
+export const authFile = (user: string, online = false) => path.join(here, '.auth', process.env.E2E_PORT ?? '', `${user}${online ? '.online' : ''}.json`);
 
 export const isOnlineProject = (testInfo: TestInfo): boolean =>
   testInfo.project.name === 'online' || (testInfo.project.name === 'perf' && process.env.BENCH_ONLINE === '1');
@@ -16,12 +17,31 @@ export const uid = () => Math.random().toString(36).slice(2, 8);
 interface Fixtures {
   /** Opens a second, independent browser (own IndexedDB) signed in as `user`, with the project's device settings */
   openAs: (user: string) => Promise<Page>;
+  isolatedPage: Page;
 }
 
 export const test = base.extend<Fixtures>({
   // eslint-disable-next-line no-empty-pattern
   storageState: async ({}, use, testInfo) => {
     await use(authFile('anna', isOnlineProject(testInfo)));
+  },
+  isolatedPage: async ({ browser }, use, testInfo) => {
+    const admin = await newContextAs(browser, testInfo, 'anna');
+    const context = await newContextAs(browser, testInfo);
+    try {
+      const invite = await admin.request.post('/api/admin/invites', { data: { note: 'Isolated browser test' } });
+      expect(invite.ok()).toBe(true);
+      const { code } = (await invite.json()) as { code: string };
+      const registration = await context.request.post('/api/auth/password/register', {
+        data: { username: `e2e_${uid()}`, password: E2E_PASSWORD, inviteCode: code },
+      });
+      expect(registration.ok()).toBe(true);
+      await context.addInitScript(() => localStorage.setItem('kladde_lang', 'en'));
+      await use(await context.newPage());
+    } finally {
+      await admin.close();
+      await context.close();
+    }
   },
   openAs: async ({ browser }, use, testInfo) => {
     const contexts: BrowserContext[] = [];
@@ -36,7 +56,7 @@ export const test = base.extend<Fixtures>({
 
 export { expect };
 
-export async function newContextAs(browser: Browser, testInfo: TestInfo, user: string): Promise<BrowserContext> {
+export async function newContextAs(browser: Browser, testInfo: TestInfo, user?: string): Promise<BrowserContext> {
   const { viewport, hasTouch, isMobile, locale, timezoneId, baseURL } = testInfo.project.use;
   return browser.newContext({
     viewport,
@@ -45,7 +65,7 @@ export async function newContextAs(browser: Browser, testInfo: TestInfo, user: s
     locale,
     timezoneId,
     baseURL,
-    storageState: authFile(user, isOnlineProject(testInfo)),
+    storageState: user ? authFile(user, isOnlineProject(testInfo)) : undefined,
   });
 }
 
@@ -153,7 +173,7 @@ export interface ServerNote {
 
 /** What the server has for the signed-in account of this request context */
 export async function serverNotes(request: APIRequestContext): Promise<ServerNote[]> {
-  const res = await request.get('/api/sync?since=0');
+  const res = await request.get('/api/sync?since=0', { maxRetries: 2 });
   expect(res.ok()).toBe(true);
   return ((await res.json()) as { notes: ServerNote[] }).notes.filter((n) => !n.deleted);
 }

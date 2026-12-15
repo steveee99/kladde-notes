@@ -20,26 +20,36 @@ class OnlineTaskStore {
   /** `vault.lastSync` of the last question (undefined: ask on the next call) */
   private askedFor: number | null | undefined = undefined;
   private running = false;
+  private generation = 0;
   private again = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  /** Clears all cached online tasks and cursors (e.g. on mode switch) */
+  reset(): void {
+    this.generation++;
+    this.running = false;
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.notes.clear();
+    this.stamp++;
+    this.cursor = 0;
+    this.sig = '';
+    this.user = '';
+    this.askedFor = undefined;
+    this.building = false;
+    this.progress = null;
+    this.again = false;
+  }
 
   /** Asks the server for the tasks changed since the last answer, once per sync; the views update when they come */
   want(): void {
     if (!vault.online) return;
     const user = vault.localDb()?.userId ?? '';
     if (user !== this.user) {
-      if (this.retryTimer) {
-        clearTimeout(this.retryTimer);
-        this.retryTimer = null;
-      }
-      this.notes.clear();
-      this.stamp++;
-      this.cursor = 0;
-      this.sig = '';
+      this.reset();
       this.user = user;
-      this.askedFor = undefined;
-      this.building = false;
-      this.progress = null;
     }
     // After the first sync: the catalog (paths) comes first, the tasks need it
     if (!user || vault.lastSync === null || vault.lastSync === this.askedFor) return;
@@ -49,9 +59,10 @@ class OnlineTaskStore {
     }
     this.askedFor = vault.lastSync;
     this.running = true;
+    const generation = this.generation;
     api<OnlineTasks | OnlineBuildingResponse>(`/online/tasks?since=${this.cursor}&sig=${encodeURIComponent(this.sig)}`)
       .then((res) => {
-        if (user !== this.user) return;
+        if (generation !== this.generation) return;
         if (isBuilding(res)) {
           this.building = true;
           this.progress = res.progress;
@@ -81,6 +92,7 @@ class OnlineTaskStore {
         }
       })
       .catch(() => {
+        if (generation !== this.generation) return;
         // Not reachable: asked again with the next sync
         if (this.building) {
           this.building = false;
@@ -89,6 +101,7 @@ class OnlineTaskStore {
         }
       })
       .finally(() => {
+        if (generation !== this.generation) return;
         this.running = false;
         if (this.again) {
           this.again = false;
