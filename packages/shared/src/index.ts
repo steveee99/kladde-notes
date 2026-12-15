@@ -10,6 +10,7 @@ export * from './planner.js';
 export * from './mentions.js';
 export * from './comments.js';
 export * from './links.js';
+export * from './ahoCorasick.js';
 export * from './templates.js';
 export * from './review.js';
 export * from './util.js';

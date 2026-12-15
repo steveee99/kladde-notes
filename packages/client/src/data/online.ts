@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { OnlineBuildingResponse } from '@kladde/shared';
+import type { GraphEdge, GraphNode, OnlineBuildingResponse } from '@kladde/shared';
 import { api } from '../lib/api';
 import { vault } from './vault';
 
@@ -7,6 +7,8 @@ import { vault } from './vault';
 export interface OnlineLinks {
   backlinks: string[];
   mentions: string[];
+  outgoingCount?: number;
+  localGraph?: { nodes: GraphNode[]; edges: GraphEdge[] };
   building?: boolean;
   progress?: number;
 }
@@ -48,32 +50,33 @@ export async function pollOnline<T>(
  * The server's backlinks and mentions of `id`, asked again after every sync (others may have linked it meanwhile);
  * null outside online mode and until the first answer
  */
-export function useOnlineBacklinks(id: string, enabled: boolean): OnlineLinks | null {
-  const [links, setLinks] = useState<{ id: string; value: OnlineLinks } | null>(null);
+export function useOnlineBacklinks(id: string, enabled: boolean, depth = 0): OnlineLinks | null {
+  const [links, setLinks] = useState<{ id: string; depth: number; value: OnlineLinks } | null>(null);
   const stamp = vault.lastSync;
   useEffect(() => {
     if (!enabled || !vault.online) return;
     const ctrl = new AbortController();
     let live = true;
+    const q = depth > 0 ? `?depth=${depth}` : '';
     pollOnline(
-      () => api<OnlineLinks | OnlineBuildingResponse>(`/online/backlinks/${encodeURIComponent(id)}`),
+      () => api<OnlineLinks | OnlineBuildingResponse>(`/online/backlinks/${encodeURIComponent(id)}${q}`),
       (progress) => {
         if (live) {
           setLinks((prev) =>
             prev?.id === id && !prev.value.building
-              ? { id, value: { ...prev.value, building: true, progress } }
-              : { id, value: { backlinks: [], mentions: [], building: true, progress } }
+              ? { id, depth, value: { ...prev.value, building: true, progress } }
+              : { id, depth, value: { backlinks: [], mentions: [], building: true, progress } }
           );
         }
       },
       ctrl.signal
     )
-      .then((value) => live && setLinks({ id, value: { ...value, building: false } }))
+      .then((value) => live && setLinks({ id, depth, value: { ...value, building: false } }))
       .catch(() => {});
     return () => {
       live = false;
       ctrl.abort();
     };
-  }, [id, enabled, stamp]);
-  return links?.id === id ? links.value : null;
+  }, [id, enabled, stamp, depth]);
+  return links?.id === id && links.depth === depth ? links.value : null;
 }

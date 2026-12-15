@@ -228,8 +228,37 @@ In the browser (`npm run bench:e2e` with `BENCH_NOTES=100000`, page reloaded bef
 Online, most of the time before the canvas is the app starting next to it after the reload (100,000 catalog entries,
 the first sync); the request itself takes about 0.6 s on the server. Moving to the graph inside the app skips that.
 
+## Online mode, Phase 3: persistent compact catalog, async links, and virtualization (Unreleased)
+
+- **Persistent compact catalog** (`shared/catalog.ts`, `client/data/db.ts` v3): `GET /api/sync?light=1&compact=1` packs
+  catalog entries as tuples with a folder prefix tree and interned string table (`OnlineCompactCatalog`) alongside a
+  `spaceSig` signature. The client stores the snapshot and cursor in IndexedDB `catalog`, renders the folder tree
+  immediately on warm start, and pulls only deltas until `spaceSig` changes.
+- **Async link resolution & auto-linking** (`shared/ahoCorasick.ts`, `client/editor/autoLink.worker.ts`,
+  `POST /api/sync/notes?links=1`): opening a note no longer builds a 100k-title `LinkIndex` or `RegExp` on the main
+  thread. Note text renders at once, while `POST /api/sync/notes?links=1` supplies pre-resolved wikilinks and
+  auto-link hints from warm `SpaceIndexes` and a Web Worker Aho–Corasick automaton handles local/offline/fallback
+  matching off the main thread.
+- **Prefetching, adaptive `MAX_CACHED`, stale-while-revalidate**: link/row hover, open-note neighbors, open/pinned
+  tabs, and recent daily notes prefetch into an in-memory cache without writing unopened bodies to IndexedDB `notes`;
+  `MAX_CACHED` adapts to `navigator.deviceMemory` and is configurable in Settings; cached notes open immediately and
+  refresh via `merge3` in the background.
+- **Virtualization & server-only `SearchDialog`**: the folder tree (`Shell.tsx`) and note list/cards/table
+  (`NoteList.tsx`) virtualize via `useVirtualWindow` when > 80 / > 60 rows; `SearchDialog` queries `/api/online/search`
+  without scanning the catalog locally.
+
+Shared logic (`npm run bench -- --notes 10000 --links 40000 --tasks 20000`, median of 7 runs, Node v24.22.3):
+
+| Step | Time / Size | Notes |
+| --- | ---: | --- |
+| Compact catalog encode (10k notes) | 16.9 ms | 576.8 KB gzip (was 755 KB) |
+| Compact catalog decode (10k notes) | 15.8 ms | lossless round-trip |
+| Auto-link Aho–Corasick build (10k titles) | 23.2 ms | once per `pathStamp` in worker / `SpaceIndex` |
+| Auto-link Aho–Corasick scan (note body) | 0.1 ms | vs 3.2 ms legacy global RegExp build+scan |
+
 ## Not done
 
-- No Web Worker: with the incremental indexes the remaining work per keystroke is a few milliseconds, which does not
-  justify moving the vault to a worker and syncing state across.
-- The note list and folder tree are not virtualized; they stay usable at 5,000 notes but render every row.
+- No full-vault Web Worker: with the incremental indexes and the dedicated `autoLink.worker.ts`, the remaining work per
+  keystroke is a few milliseconds, which does not justify moving the whole vault to a worker and syncing state across.
+- Folder trees and note lists (`Shell.tsx`, `NoteList.tsx`) are now virtualized; task lists and Kanban columns still
+  paginate at 100 rows.

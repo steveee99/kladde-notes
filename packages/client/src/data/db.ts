@@ -1,5 +1,5 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
-import type { CatalogMeta, RemoteSnapshot, SyncedNote } from '@kladde/shared';
+import type { CatalogMeta, GroupInfo, OnlineCompactCatalog, RemoteSnapshot, SharedFolder, SyncedNote } from '@kladde/shared';
 
 /**
  * A note as seen in the catalog (online mode or offline): holds path, version, access and compact `meta`,
@@ -35,20 +35,29 @@ export interface PendingUpload {
   error?: string;
 }
 
+export interface PersistedCatalog {
+  catalog: OnlineCompactCatalog;
+  cursor: number;
+  spaceSig: string | null;
+  sharedFolders: SharedFolder[];
+  groups: GroupInfo[];
+}
+
 interface Schema extends DBSchema {
   notes: { key: string; value: LocalNote };
   meta: { key: string; value: unknown };
   uploads: { key: string; value: PendingUpload };
+  catalog: { key: string; value: PersistedCatalog };
 }
 
 let dbPromise: Promise<IDBPDatabase<Schema>> | null = null;
 
 /**
  * One database per account, so two accounts on one device never mix. In online mode a separate one, which holds only
- * the notes the device has the text of (opened ones, unsaved edits), not the offline copy of the whole vault.
+ * the notes the device has the text of (opened ones, unsaved edits) plus a compact `catalog` snapshot.
  */
 export function openLocalDb(userId: string, online = false): Promise<IDBPDatabase<Schema>> {
-  dbPromise = openDB<Schema>(online ? `kladde-online-${userId}` : `kladde-${userId}`, 2, {
+  dbPromise = openDB<Schema>(online ? `kladde-online-${userId}` : `kladde-${userId}`, 3, {
     upgrade(db, oldVersion) {
       if (oldVersion < 1) {
         db.createObjectStore('notes', { keyPath: 'id' });
@@ -56,6 +65,8 @@ export function openLocalDb(userId: string, online = false): Promise<IDBPDatabas
       }
       // 2: attachments waiting for a connection
       if (oldVersion < 2) db.createObjectStore('uploads', { keyPath: 'id' });
+      // 3: persistent compact catalog snapshot for instant warm start in online mode
+      if (oldVersion < 3) db.createObjectStore('catalog');
     },
   });
   return dbPromise;

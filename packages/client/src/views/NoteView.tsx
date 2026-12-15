@@ -1248,8 +1248,9 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
       vault.markSeen(id);
     };
   }, [id]);
+  const graphDepth = useLocalGraphDepth();
   // Asked once the text is here: the text matters first, the server may still be building its index
-  const onlineLinks = useOnlineBacklinks(id, vault.online && !!note && note.version > 0);
+  const onlineLinks = useOnlineBacklinks(id, vault.online && !!note && note.version > 0, graphDepth);
   // Online mode: the device has only the catalog entry; the text loads when the note opens
   const partial = !!entry?.partial;
   const [fetchFailed, setFetchFailed] = useState(false);
@@ -1263,6 +1264,25 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
       live = false;
     };
   }, [id, partial, fetchTry]);
+  // Stale-while-revalidate when opening a cached note in online mode
+  useEffect(() => {
+    if (!vault.online || partial || !note || note.version === 0) return;
+    void vault.revalidate(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, partial]);
+  // Prefetch outgoing links and backlinks of the open note
+  useEffect(() => {
+    if (!vault.online || !note) return;
+    const neighborIds: string[] = [];
+    for (const target of extractMeta(note.path, note.content).links.slice(0, 10)) {
+      const hit = vault.findByTitle(target);
+      if (hit) neighborIds.push(hit.id);
+    }
+    if (onlineLinks?.backlinks) {
+      for (const bl of onlineLinks.backlinks.slice(0, 10)) neighborIds.push(bl);
+    }
+    if (neighborIds.length) vault.prefetch(neighborIds);
+  }, [id, note?.version, note?.path, note?.content, onlineLinks?.backlinks]);
   useEffect(() => {
     if (!fetchFailed) return;
     const retry = () => setFetchTry((n) => n + 1);
@@ -1351,7 +1371,6 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
   const splitOpen = panel.open;
   const sourceMode = useSourceMode();
   const splitTab = panel.tab;
-  const graphDepth = useLocalGraphDepth();
   const focusMode = useFocusMode();
   // Bumped (debounced) on every edit or selection change in the editor, for the live word count
   const [statsTick, setStatsTick] = useState(0);
@@ -1506,9 +1525,9 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
     if (statsTimer.current) clearTimeout(statsTimer.current);
     statsTimer.current = setTimeout(() => setStatsTick((n) => n + 1), 150);
   };
-  const index = vault.links();
+  const index = vault.online ? null : vault.links();
   // Online mode: the device has only some texts, so the server knows who links here
-  const allBacklinks = (onlineLinks ? onlineLinks.backlinks : index.backlinks(id)).map((b) => vault.get(b)!).filter(Boolean);
+  const allBacklinks = (vault.online ? (onlineLinks?.backlinks ?? []) : index!.backlinks(id)).map((b) => vault.get(b)!).filter(Boolean);
   // Links from the AI memory (#94) get their own section under the user's own notes
   const inMemory = vault.isMemoryNote(note);
   // Tickets that document their work here get their own section instead of plain backlinks
@@ -1525,8 +1544,8 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
   const ticketIds = new Set(ticketLinks.map((tk) => tk.note.id));
   const backlinks = (inMemory ? allBacklinks : allBacklinks.filter((b) => !vault.isMemoryNote(b))).filter((b) => !ticketIds.has(b.id));
   const memoryBacklinks = inMemory ? [] : allBacklinks.filter((b) => vault.isMemoryNote(b));
-  const mentions = (onlineLinks ? onlineLinks.mentions : index.unlinkedMentions(id)).map((m) => vault.get(m)!).filter((n) => n && n.access !== 'read');
-  const local = index.localGraph(id, graphDepth);
+  const mentions = (vault.online ? (onlineLinks?.mentions ?? []) : index!.unlinkedMentions(id)).map((m) => vault.get(m)!).filter((n) => n && n.access !== 'read');
+  const local = vault.online ? (onlineLinks?.localGraph ?? { nodes: [], edges: [] }) : index!.localGraph(id, graphDepth);
   /** Exports of a versioned note contain its latest release with the placeholders filled in (#53) */
   const exportContent = async (): Promise<string> => {
     const releases = note.releases ?? [];
@@ -1804,7 +1823,7 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
           )}
           {!locked && !focus && (
             <div className="no-print">
-              <ParaBar note={note} />
+              <ParaBar note={note} isOrphan={vault.online ? (onlineLinks ? onlineLinks.backlinks.length === 0 && (onlineLinks.outgoingCount ?? 0) === 0 : false) : undefined} />
             </div>
           )}
           {!focus && vault.isMemoryNote(note) && <MemoryPanel note={note} readOnly={readOnly} />}

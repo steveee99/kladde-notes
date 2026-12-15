@@ -83,10 +83,9 @@ function TicketHeader({ tk, readOnly }: { tk: TicketInfo; readOnly: boolean }) {
   const [child, setChild] = useState<TicketKind | null>(null);
   const milestones = milestonesOf(tk.project);
   const others = ticketsOf(tk.project).sort(byRank);
-  const links = vault.links();
   const docNotes = tk.docIds.map((id) => vault.get(id)).filter((n): n is NonNullable<typeof n> => !!n);
-  const unresolved = tk.meta.docs.filter((d) => !links.resolve(d));
-  const pinned = new Set(tk.meta.docs.map((d) => links.resolve(d)).filter(Boolean));
+  const unresolved = tk.meta.docs.filter((d) => !vault.resolveLink(d));
+  const pinned = new Set(tk.meta.docs.map((d) => vault.resolveLink(d)).filter(Boolean));
   const set = (fields: Parameters<typeof updateTicket>[1]) => void updateTicket(tk, fields);
   const addDoc = (v: string) => {
     if (!v || tk.meta.docs.some((d) => d.toLowerCase() === v.toLowerCase())) return;
@@ -315,11 +314,11 @@ function TicketHeader({ tk, readOnly }: { tk: TicketInfo; readOnly: boolean }) {
             {docNotes.map((n) => (
               <LinkRow
                 key={n.id}
-                title={vault.links().notes.get(n.id)?.title ?? n.path}
+                title={n.meta.title}
                 sub={pinned.has(n.id) ? t('tickets.docPinned') : t('tickets.docLinked')}
                 Icon={FileText}
                 onOpen={() => navigate(`/n/${n.id}`)}
-                onRemove={canEdit && pinned.has(n.id) ? () => set({ docs: tk.meta.docs.filter((d) => links.resolve(d) !== n.id) }) : undefined}
+                onRemove={canEdit && pinned.has(n.id) ? () => set({ docs: tk.meta.docs.filter((d) => vault.resolveLink(d) !== n.id) }) : undefined}
               />
             ))}
             {unresolved.map((d) => (

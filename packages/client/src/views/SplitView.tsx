@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { splitPath } from '@kladde/shared';
+import { projectTitleOfMeta, splitPath } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { ArrowLeft, ArrowRight, FileText, OpenInFull, SwapHoriz, X } from '../lib/icons';
 import { t, useLang } from '../lib/i18n';
@@ -61,7 +61,7 @@ function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId: s
   useVault();
   useLang();
   const note = vault.get(id);
-  const title = note ? (vault.links().notes.get(id)?.title ?? splitPath(note.path).name) : t('split.missing');
+  const title = note ? projectTitleOfMeta(note.path, note.meta, vault.roleConfig()) : t('split.missing');
   const [over, setOver] = useState(false);
   const btn = 'btn-icon h-9 w-9 shrink-0';
   return (

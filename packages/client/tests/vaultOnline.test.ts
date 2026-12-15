@@ -161,7 +161,7 @@ describe('vault in online mode', () => {
     expect(a.vault.isPartial(outside)).toBe(true);
   });
 
-  it('keeps opened texts across a restart, catalog entries only in memory', async () => {
+  it('persists compact catalog across a restart without storing unloaded note texts', async () => {
     const opened = id();
     const other = id();
     s.serverPush([
@@ -175,7 +175,8 @@ describe('vault in online mode', () => {
     s.setOffline(true);
     const again = await s.device(a.idb);
     expect(again.vault.full(opened)?.content).toBe('bleibt auf dem Gerät');
-    expect(again.vault.get(other)).toBeUndefined();
+    expect(again.vault.get(other)).toMatchObject({ path: 'Zu.md', partial: true });
+    expect(again.vault.full(other)).toBeUndefined();
     await expect(again.vault.ensureFull(opened)).resolves.toMatchObject({ content: 'bleibt auf dem Gerät' });
   });
 
@@ -216,5 +217,45 @@ describe('vault in online mode', () => {
     expect(changed).toBe(2);
     expect(a.vault.full(cachedId)?.content).toBe('Cached #newtag');
     expect(a.vault.get(unloadedId)?.meta.tags).toEqual(['newtag/child']);
+  });
+
+  it('revalidates cached notes with merge3 and prefetches into memory without writing IndexedDB', async () => {
+    const cachedId = id();
+    const prefetchedId = id();
+    s.serverPush([
+      { id: cachedId, path: 'Reval.md', content: 'line1\nline2\nline3' },
+      { id: prefetchedId, path: 'Prefetch.md', content: 'Spekulativ geladen' },
+    ]);
+    const a = await s.device();
+    await a.vault.ensureFull(cachedId);
+    // Local dirty edit on line 1 while server edits line 3
+    await a.vault.update(cachedId, { content: 'LINE1\nline2\nline3' });
+    s.serverPush([{ id: cachedId, path: 'Reval.md', content: 'line1\nline2\nLINE3' }]);
+
+    await a.vault.revalidate(cachedId);
+    expect(a.vault.full(cachedId)?.content).toBe('LINE1\nline2\nLINE3');
+    expect(a.vault.get(cachedId)?.dirty).toBe(true);
+
+    // Prefetch loads into memory (`full()`), without writing to IndexedDB `notes` store
+    a.vault.prefetch(prefetchedId);
+    await new Promise((r) => setTimeout(r, 120));
+    expect(a.vault.full(prefetchedId)?.content).toBe('Spekulativ geladen');
+    expect(a.vault.isPartial(prefetchedId)).toBe(true);
+
+    // Promoting via ensureFull does not issue an extra network request
+    const before = s.requests.filter((r) => r === 'POST /api/sync/notes').length;
+    await a.vault.ensureFull(prefetchedId);
+    expect(s.requests.filter((r) => r === 'POST /api/sync/notes').length).toBe(before);
+    expect(a.vault.isPartial(prefetchedId)).toBe(false);
+  });
+
+  it('resolves links via lightweight resolveLink without building LinkIndex', async () => {
+    const targetId = id();
+    s.serverPush([{ id: targetId, path: '1 Projekte/Alpha/Plan.md', content: '---\ntitle: Project Alpha\naliases: [PA]\n---\n' }]);
+    const a = await s.device();
+    expect(a.vault.resolveLink('Project Alpha')).toBe(targetId);
+    expect(a.vault.resolveLink('PA')).toBe(targetId);
+    expect(a.vault.resolveLink('1 Projekte/Alpha/Plan')).toBe(targetId);
+    expect(a.vault.findByTitle('Project Alpha')?.id).toBe(targetId);
   });
 });

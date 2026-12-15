@@ -6,6 +6,7 @@ All user-visible changes to Kladde.
 
 - Changed: In online mode (`KLADDE_MODE=online`), note lists, tags, calendar planner, daily task carry-over, home project cards, weekly review, web-clip/recipe duplicate checks, memory overview, saved search counts, custom note-type property renames, and note search fields now work over all notes (including unloaded catalog entries), and renaming or merging tags runs as a server operation across all matching notes.
 - Changed: Online mode server indexing now runs in a background worker with a client progress bar while building, uses a compact inverted search index shared with semantic search, caps index memory via `ONLINE_INDEX_MAX_MB` LRU eviction, persists `DataCipher`-encrypted space snapshots (`data/online-index/`) with `seq` replay on restart/sign-in, and pages query blocks (`cursor`/`limit`) with infinite scroll and a "Load more" control instead of cutting at 2,000 rows.
+- Changed: Online mode client now persists a compact tuple/prefix-tree catalog in IndexedDB (`catalog` store) for instant warm-start folder trees and delta-only pulls, resolves links and auto-links asynchronously without blocking note opening, prefetches hovered/neighbor/tab/pinned/daily notes into a device-memory-adaptive cache (configurable under Settings → Synchronization), refreshes cached notes stale-while-revalidate via `merge3`, virtualizes long folder trees and note lists, and searches via the server without filtering the catalog locally.
 
 ### Plugin API
 

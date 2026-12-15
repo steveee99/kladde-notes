@@ -18,8 +18,7 @@ export function MemoryPanel({ note, readOnly }: { note: LocalNote; readOnly: boo
   if (isReservedMemoryNote(note.path)) return splitPath(note.path).folder === folder && splitPath(note.path).name.toLowerCase() === 'index' ? <MemoryOverview folder={folder} /> : null;
 
   const meta = memoryMeta(note.content, note.path);
-  const index = vault.links();
-  const problems = checkMemoryNote(note.path, note.content, { resolveLink: (target) => !!index.resolve(target) });
+  const problems = checkMemoryNote(note.path, note.content, { resolveLink: (target) => !!vault.resolveLink(target) });
   const errors = problems.filter((p) => p.level === 'error');
   const me = vault.humanActor();
   const when = (iso: string) => {
@@ -158,7 +157,6 @@ export function MemoryPanel({ note, readOnly }: { note: LocalNote; readOnly: boo
 /** Counts and the notes with problems, shown above the memory's root index */
 function MemoryOverview({ folder }: { folder: string }) {
   const version = useVault();
-  const index = vault.links();
   const entries = vault.list().filter((n) => n.access === 'owner' && !n.group && isMemoryPath(n.path, folder) && !isReservedMemoryNote(n.path));
   useEffect(() => {
     if (!vault.online) return;
@@ -167,7 +165,7 @@ function MemoryOverview({ folder }: { folder: string }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [folder, version]);
   const fullNotes = entries.map((n) => vault.full(n.id)).filter((n): n is NonNullable<ReturnType<typeof vault.full>> => !!n);
-  const o = memoryOverview(fullNotes, folder, { resolveLink: (target) => !!index.resolve(target) });
+  const o = memoryOverview(fullNotes, folder, { resolveLink: (target) => !!vault.resolveLink(target) });
   const bad = o.notes.filter((n) => n.problems.length || n.stale);
   return (
     <section className="no-print mb-3 rounded-2xl bg-surface-container-low p-3 anim-fade-in" data-memory-overview>

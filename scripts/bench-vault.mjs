@@ -4,8 +4,24 @@
 // Options: --notes 5000 --links 20000 --tasks 10000 --runs 7 --json
 import { performance } from 'perf_hooks';
 import { parseArgs } from 'util';
+import { gzipSync } from 'zlib';
 import { generateVault } from '../e2e/fixtures/largeVault.mjs';
-import { LinkIndex, NoteMemo, PARA, parseTasks, projectTitleOf, runQuery, semanticSearch, splitPath, roleOfPath } from '../packages/shared/dist/index.js';
+import {
+  LinkIndex,
+  NoteMemo,
+  PARA,
+  buildAhoCorasick,
+  decodeCompactCatalog,
+  encodeCompactCatalog,
+  findAhoCorasickMatches,
+  noteMeta,
+  parseTasks,
+  projectTitleOf,
+  roleOfPath,
+  runQuery,
+  semanticSearch,
+  splitPath,
+} from '../packages/shared/dist/index.js';
 
 const { values } = parseArgs({
   options: {
@@ -98,6 +114,41 @@ row(
 );
 row('query (open tasks due by tomorrow)', measure(() => runQuery('TASKS WHERE done = false AND due <= tomorrow SORT due', notes)));
 row('query (table of a folder by tag)', measure(() => runQuery('TABLE title, status, updated FROM "1 Projects" WHERE tags contains "garten" SORT updated DESC', notes)));
+
+// Phase 3 benchmarks: compact catalog wire format + Aho-Corasick vs RegExp auto-linking
+const syncedNotes = vault.map((n) => ({
+  id: n.id,
+  path: n.path,
+  content: '',
+  version: 1,
+  createdAt: n.createdAt,
+  updatedAt: n.updatedAt,
+  deleted: false,
+  access: 'owner',
+  canDelete: true,
+  partial: true,
+  meta: noteMeta(n.path, n.content),
+}));
+const compact = encodeCompactCatalog(syncedNotes);
+const compactGzipKb = Math.round((gzipSync(JSON.stringify(compact)).length / 1024) * 10) / 10;
+const rawGzipKb = Math.round((gzipSync(JSON.stringify(syncedNotes)).length / 1024) * 10) / 10;
+row('compact catalog encode', measure(() => encodeCompactCatalog(syncedNotes)), `${compactGzipKb} KB gzip (was ${rawGzipKb} KB)`);
+row('compact catalog decode', measure(() => decodeCompactCatalog(compact)));
+
+const candidates = syncedNotes.map((n) => ({ noteId: n.id, name: n.meta.title || splitPath(n.path).name, target: n.meta.title || splitPath(n.path).name })).filter((c) => c.name.length >= 2);
+const automaton = buildAhoCorasick(candidates);
+const sampleBody = vault[0].content;
+row('auto-link Aho-Corasick build', measure(() => buildAhoCorasick(candidates)), `${candidates.length} titles (worker/server)`);
+row('auto-link Aho-Corasick scan', measure(() => findAhoCorasickMatches(automaton, sampleBody, vault[0].id)));
+const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+row(
+  'auto-link global RegExp build+scan',
+  measure(() => {
+    const re = new RegExp(`(?<![\\p{L}\\p{N}\\[#@/])(${candidates.map((c) => esc(c.name)).join('|')})(?![\\p{L}\\p{N}\\]])`, 'giu');
+    while (re.exec(sampleBody) !== null);
+  }),
+  'legacy main-thread baseline'
+);
 
 const taskCount = collectTasks(vault).length;
 const linkCount = [...index.notes.keys()].reduce((s, id) => s + index.outgoing(id).length, 0);

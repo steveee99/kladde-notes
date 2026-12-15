@@ -1,10 +1,14 @@
 import { useSyncExternalStore } from 'react';
-import type { ActivityNews, CatalogMeta, NotePerson, NotificationItem, NotificationList } from '@kladde/shared';
+import type { ActivityNews, CatalogMeta, FetchNotesResponse, NoteLinkHints, NotePerson, NotificationItem, NotificationList } from '@kladde/shared';
 import { variablesOfFolder } from './variables';
 import {
   HUMAN_ACTOR,
   NoteMemo,
   noteMeta,
+  createDailyDateExtractor,
+  decodeCompactCatalog,
+  encodeCompactCatalog,
+  ZETTEL_ID_PATTERN,
   actorId,
   addVerification,
   adoptedContent,
@@ -48,6 +52,7 @@ import {
   hasInlineVariables,
   isFolderProjectHome,
   isHabitsPath,
+  isHiddenPath,
   isSingleProjectFile,
   initialFeatures,
   normalizeFeatures,
@@ -55,6 +60,7 @@ import {
   parseDate,
   parseFrontmatter,
   projectTitleOf,
+  projectTitleOfMeta,
   resolveDailyNote,
   resolvePeriodicNote,
   fillPeriodicTemplate,
@@ -118,16 +124,19 @@ import {
 import { api, ApiError, restoreTrash, restoreTrashBatch } from '../lib/api';
 import { changeTask } from '../lib/taskChange';
 import { compareText, getLang, locale, t } from '../lib/i18n';
+import { effectiveMaxCached } from '../lib/prefs';
 import { isReadOnly } from '../lib/readOnly';
 import { HOME_LAYOUT_SETTING, normalizeHomeLayout, type HomeLayout } from '../lib/homeLayout';
 import { clientId, presence } from '../lib/presence';
-import { LocalDb, LocalNote, CatalogNote, openLocalDb } from './db';
+import { tabIds } from '../lib/tabs';
+import { LocalDb, LocalNote, CatalogNote, openLocalDb, type PersistedCatalog } from './db';
 import { welcomeNotes } from './welcome';
 
-/** Online mode: texts of opened notes kept on the device; older ones go back to catalog entries */
-const MAX_CACHED = 300;
 /** Notes fetched with their text per request */
 const FETCH_BATCH = 500;
+/** In-memory cap for speculatively prefetched note bodies (never written to IndexedDB `notes` store) */
+const MAX_PREFETCHED = 60;
+const PREFETCH_BATCH = 50;
 
 /** Window event with the server's version (from the live stream's `hello`), heard by `lib/update.ts` */
 export const SERVER_VERSION_EVENT = 'kladde-server-version';
@@ -226,6 +235,22 @@ class Vault {
   private again = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private events: EventSource | null = null;
+  private spaceSig: string | null = null;
+  private fullIds = new Set<string>();
+  private prefetched = new Map<string, LocalNote>();
+  private prefetchQueue = new Set<string>();
+  private prefetchTimer: ReturnType<typeof setTimeout> | null = null;
+  private linkHintsMap = new Map<string, { version: number; hints: NoteLinkHints }>();
+  private revalidating = new Map<string, Promise<void>>();
+  private titleMetaStamp = 0;
+  private linkLookupCache: {
+    pathStamp: number;
+    metaStamp: number;
+    byPath: Map<string, string>;
+    byId: Map<string, string>;
+    byTitle: Map<string, string>;
+  } | null = null;
+  private recentCache: { version: number; includeMemory: boolean; limit: number; items: CatalogNote[] } | null = null;
   onUnauthorized: () => void = () => {};
   onBeforeFlush: () => void = () => {};
 
@@ -284,15 +309,63 @@ class Vault {
     return this.opening;
   }
 
+  private setEntry(note: CatalogNote | LocalNote): void {
+    const prev = this.notes.get(note.id);
+    this.notes.set(note.id, note);
+    if (!note.deleted && isLocalNote(note)) {
+      this.fullIds.add(note.id);
+      this.prefetched.delete(note.id);
+    } else {
+      this.fullIds.delete(note.id);
+    }
+    if (
+      !prev ||
+      prev.path !== note.path ||
+      prev.deleted !== note.deleted ||
+      prev.meta.title !== note.meta.title ||
+      prev.meta.titled !== note.meta.titled ||
+      prev.meta.id !== note.meta.id ||
+      prev.meta.aliases?.length !== note.meta.aliases?.length ||
+      (prev.meta.aliases && note.meta.aliases && prev.meta.aliases.some((a, i) => a !== note.meta.aliases![i]))
+    ) {
+      this.titleMetaStamp++;
+    }
+  }
+
+  private deleteEntry(id: string): void {
+    if (this.notes.delete(id)) this.titleMetaStamp++;
+    this.fullIds.delete(id);
+    this.prefetched.delete(id);
+  }
+
   private async load(userId: string): Promise<void> {
     const db = await openLocalDb(userId, this.online);
     if (this.userId !== userId) return;
     this.db = db;
-    for (const n of await this.db.getAll('notes')) {
-      this.notes.set(n.id, n.meta ? n : withMeta(n));
+    const [storedNotes, snapshot, storedShared, storedGroups, storedCursor, storedSpaceSig] = await Promise.all([
+      this.db.getAll('notes'),
+      this.online ? this.db.get('catalog', 'snapshot') : Promise.resolve(undefined),
+      this.db.get('meta', 'sharedFolders'),
+      this.db.get('meta', 'groups'),
+      this.online ? this.db.get('meta', 'cursor') : Promise.resolve(undefined),
+      this.online ? this.db.get('meta', 'spaceSig') : Promise.resolve(undefined),
+    ]);
+    if (this.userId !== userId) return;
+    if (snapshot?.catalog) {
+      for (const s of decodeCompactCatalog(snapshot.catalog)) {
+        if (!s.deleted) this.setEntry(catalogFromSynced(s));
+      }
     }
-    this.sharedFolders = ((await this.db.get('meta', 'sharedFolders')) as SharedFolder[] | undefined) ?? [];
-    this.groups = ((await this.db.get('meta', 'groups')) as GroupInfo[] | undefined) ?? [];
+    for (const n of storedNotes) {
+      this.setEntry(n.meta ? n : withMeta(n));
+    }
+    this.sharedFolders = (storedShared as SharedFolder[] | undefined) ?? snapshot?.sharedFolders ?? [];
+    this.groups = (storedGroups as GroupInfo[] | undefined) ?? snapshot?.groups ?? [];
+    if (this.online) {
+      const c = typeof storedCursor === 'number' ? storedCursor : snapshot?.cursor;
+      this.memCursor = typeof c === 'number' ? c : null;
+      this.spaceSig = typeof storedSpaceSig === 'string' ? storedSpaceSig : snapshot?.spaceSig ?? null;
+    }
     // Together with the emit below: a render in between would keep an empty folder list for this stamp
     this.pathStamp++;
     this.ready = true;
@@ -310,10 +383,23 @@ class Vault {
     this.opening = null;
     this.userId = '';
     if (this.interval) clearInterval(this.interval);
+    if (this.prefetchTimer) {
+      clearTimeout(this.prefetchTimer);
+      this.prefetchTimer = null;
+    }
     this.events?.close();
     this.events = null;
     presence.reset();
     this.notes.clear();
+    this.fullIds.clear();
+    this.prefetched.clear();
+    this.prefetchQueue.clear();
+    this.linkHintsMap.clear();
+    this.revalidating.clear();
+    this.linkLookupCache = null;
+    this.recentCache = null;
+    this.spaceSig = null;
+    this.titleMetaStamp++;
     this.pathStamp++;
     this.memCursor = null;
     this.fetching.clear();
@@ -421,22 +507,71 @@ class Vault {
   }
 
   /**
-   * The note with its text when already loaded in memory; `undefined` when missing, deleted or still a catalog entry.
-   * Code that needs `content` must use `full(id)` or `ensureFull(id)` rather than `get(id)`.
+   * The note with its text when already loaded in memory (or prefetched); `undefined` when missing, deleted or still
+   * a catalog entry. Code that needs `content` must use `full(id)` or `ensureFull(id)` rather than `get(id)`.
    */
   full(id: string): LocalNote | undefined {
     const n = this.notes.get(id);
-    return n && !n.deleted && isLocalNote(n) ? n : undefined;
+    if (n && !n.deleted && isLocalNote(n)) return n;
+    const pre = this.prefetched.get(id);
+    return pre && !pre.deleted ? pre : undefined;
+  }
+
+  /** Pre-resolved wikilinks and auto-link hints returned by `POST /api/sync/notes?links=1` */
+  linkHints(id: string, version: number): NoteLinkHints | undefined {
+    const entry = this.linkHintsMap.get(id);
+    return entry && entry.version === version ? entry.hints : undefined;
+  }
+
+  /** Notes currently held in full on this device (at most `effectiveMaxCached()`) */
+  cachedFullNotes(): LocalNote[] {
+    const out: LocalNote[] = [];
+    for (const id of this.fullIds) {
+      const n = this.notes.get(id);
+      if (n && !n.deleted && isLocalNote(n)) out.push(n);
+    }
+    return out;
+  }
+
+  /** Top `limit` most recently updated non-hidden notes in O(N) without sorting the entire 100k catalog */
+  recentNotes(limit: number, opts?: { includeMemory?: boolean }): CatalogNote[] {
+    const includeMemory = !!opts?.includeMemory;
+    if (this.recentCache && this.recentCache.version === this.version && this.recentCache.includeMemory === includeMemory && this.recentCache.limit === limit) {
+      return this.recentCache.items;
+    }
+    const top: CatalogNote[] = [];
+    let minTime = -Infinity;
+    for (const n of this.notes.values()) {
+      if (n.deleted || n.path.startsWith(SYSTEM_PREFIX) || isHiddenPath(n.path)) continue;
+      if (!includeMemory && this.isMemoryNote(n)) continue;
+      if (top.length >= limit && n.updatedAt <= minTime) continue;
+      let pos = top.length;
+      while (pos > 0 && top[pos - 1].updatedAt < n.updatedAt) pos--;
+      top.splice(pos, 0, n);
+      if (top.length > limit) top.pop();
+      minTime = top[top.length - 1].updatedAt;
+    }
+    this.recentCache = { version: this.version, includeMemory, limit, items: top };
+    return top;
   }
 
   /**
    * The note with its text: fetched from the server when the device has only its catalog entry, then kept (up to
-   * MAX_CACHED notes). Rejects when the server cannot be reached.
+   * `effectiveMaxCached()` notes). Rejects when the server cannot be reached.
    */
   ensureFull(id: string): Promise<LocalNote | undefined> {
     const note = this.notes.get(id);
     if (!note) return Promise.resolve(undefined);
     if (isLocalNote(note)) return Promise.resolve(note);
+    const pre = this.prefetched.get(id);
+    if (pre && pre.version === note.version) {
+      this.prefetched.delete(id);
+      const promoted: LocalNote = { ...pre, cachedAt: Date.now() };
+      return this.storeMany([promoted]).then(async () => {
+        await this.evictCached();
+        return this.full(id);
+      });
+    }
     const running = this.fetching.get(id);
     if (running) return running;
     const p = this.fetchFull([id])
@@ -458,15 +593,150 @@ class Vault {
     return this.full(id);
   }
 
-  /** Starts loading a note's text in the background (embeds, previews) */
-  prefetch(id: string): void {
-    if (this.notes.get(id)?.partial) void this.ensureFull(id).catch(() => {});
+  /**
+   * Queues speculative background prefetch of note bodies into an in-memory cache (`this.prefetched`).
+   * Never writes unopened notes to IndexedDB `notes` store.
+   */
+  prefetch(ids: string | string[]): void {
+    if (!this.online) return;
+    const list = Array.isArray(ids) ? ids : [ids];
+    let added = false;
+    for (const id of list) {
+      const note = this.notes.get(id);
+      if (!note || !note.partial || note.deleted) continue;
+      const pre = this.prefetched.get(id);
+      if (pre && pre.version === note.version) continue;
+      if (this.fetching.has(id)) continue;
+      this.prefetchQueue.add(id);
+      added = true;
+    }
+    if (added && !this.prefetchTimer) {
+      this.prefetchTimer = setTimeout(() => {
+        this.prefetchTimer = null;
+        void this.flushPrefetch();
+      }, 50);
+    }
+  }
+
+  private async flushPrefetch(): Promise<void> {
+    if (!this.online || !this.prefetchQueue.size) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this.prefetchQueue.clear();
+      return;
+    }
+    const batch = [...this.prefetchQueue].slice(0, PREFETCH_BATCH);
+    for (const id of batch) this.prefetchQueue.delete(id);
+    if (this.prefetchQueue.size && !this.prefetchTimer) {
+      this.prefetchTimer = setTimeout(() => {
+        this.prefetchTimer = null;
+        void this.flushPrefetch();
+      }, 50);
+    }
+    try {
+      const res = await api<FetchNotesResponse>('/sync/notes?links=1', { method: 'POST', json: { ids: batch } });
+      if (res.links) {
+        for (const [id, hints] of Object.entries(res.links)) {
+          const v = res.notes.find((n) => n.id === id)?.version;
+          if (v !== undefined) this.linkHintsMap.set(id, { version: v, hints });
+        }
+      }
+      for (const server of res.notes) {
+        const local = this.notes.get(server.id);
+        if (!local || !local.partial || local.deleted) continue;
+        this.prefetched.delete(server.id);
+        this.prefetched.set(server.id, fromSynced(server));
+        while (this.prefetched.size > MAX_PREFETCHED) {
+          const oldest = this.prefetched.keys().next().value;
+          if (oldest === undefined) break;
+          this.prefetched.delete(oldest);
+        }
+      }
+    } catch {
+      // Speculative prefetch ignores network errors
+    }
+  }
+
+  /** Prefetches open/pinned tabs, favorite notes, and the latest 7 daily notes after sync */
+  private prefetchWarmSet(): void {
+    if (!this.online) return;
+    const ids = new Set<string>();
+    for (const id of tabIds()) ids.add(id);
+    for (const id of this.favoriteIds().slice(0, 20)) ids.add(id);
+    const dailyCfg = this.features().daily;
+    if (dailyCfg.enabled) {
+      const extractDate = createDailyDateExtractor(dailyCfg);
+      const dailies: { id: string; date: string }[] = [];
+      for (const n of this.notes.values()) {
+        if (n.deleted || !n.partial) continue;
+        const d = extractDate(n.path);
+        if (d) dailies.push({ id: n.id, date: d });
+      }
+      dailies.sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+      for (const d of dailies.slice(0, 7)) ids.add(d.id);
+    }
+    if (ids.size) this.prefetch([...ids]);
+  }
+
+  /**
+   * Stale-while-revalidate for a cached note: checks the server version in the background and merges newer
+   * changes via `merge3` (preserving concurrent local edits).
+   */
+  revalidate(id: string): Promise<void> {
+    if (!this.online) return Promise.resolve();
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return Promise.resolve();
+    const existing = this.revalidating.get(id);
+    if (existing) return existing;
+    const p = (async () => {
+      try {
+        const current = this.notes.get(id);
+        if (!current || current.deleted || current.partial || current.version === 0) return;
+        const res = await api<FetchNotesResponse>('/sync/notes?links=1', { method: 'POST', json: { ids: [id] } });
+        const server = res.notes.find((n) => n.id === id);
+        if (!server) return;
+        if (res.links?.[id]) this.linkHintsMap.set(id, { version: server.version, hints: res.links[id] });
+        const latest = this.notes.get(id);
+        if (!latest || latest.deleted || !isLocalNote(latest) || server.version <= latest.version) return;
+        if (!latest.dirty) {
+          await this.storeMany([fromSynced(server, latest.cachedAt ? { cachedAt: latest.cachedAt } : {})]);
+          return;
+        }
+        const merged = merge3(latest.base ?? latest.content, latest.content, server.content);
+        if (merged.clean) {
+          await this.put({
+            ...latest,
+            content: merged.text,
+            version: server.version,
+            base: server.content,
+            basePath: server.path,
+            updatedAt: Math.max(latest.updatedAt, server.updatedAt),
+          });
+        } else {
+          await this.resolveConflict(latest, server);
+        }
+      } catch {
+        // Background revalidation ignores transient network failures
+      } finally {
+        this.revalidating.delete(id);
+      }
+    })();
+    this.revalidating.set(id, p);
+    return p;
   }
 
   /** Texts from the server, in batches; local edits made meanwhile (a move, a deletion) are kept */
   private async fetchFull(ids: string[], opts: { keep?: boolean } = {}): Promise<void> {
+    const query = this.online ? '?links=1' : '';
     for (let i = 0; i < ids.length; i += FETCH_BATCH) {
-      const { notes } = await api<{ notes: SyncedNote[] }>('/sync/notes', { method: 'POST', json: { ids: ids.slice(i, i + FETCH_BATCH) } });
+      const { notes, links } = await api<FetchNotesResponse>(`/sync/notes${query}`, {
+        method: 'POST',
+        json: { ids: ids.slice(i, i + FETCH_BATCH) },
+      });
+      if (links) {
+        for (const [id, hints] of Object.entries(links)) {
+          const v = notes.find((n) => n.id === id)?.version;
+          if (v !== undefined) this.linkHintsMap.set(id, { version: v, hints });
+        }
+      }
       const now = Date.now();
       const full: LocalNote[] = [];
       for (const server of notes) {
@@ -485,7 +755,8 @@ class Vault {
   /** Writes many notes to memory and IndexedDB in one transaction with one update (#64); catalog entries stay in memory */
   private async storeMany(list: (CatalogNote | LocalNote)[], removed: string[] = []): Promise<void> {
     if (!list.length && !removed.length) return;
-    for (const n of list) this.notes.set(n.id, n);
+    for (const n of list) this.setEntry(n);
+    for (const id of removed) this.deleteEntry(id);
     this.pathStamp++;
     this.emit();
     if (!this.db) return;
@@ -571,16 +842,26 @@ class Vault {
     this.variableStamp = stamp;
   }
 
-  /** Keeps the texts of at most MAX_CACHED opened notes; the ones opened longest ago become catalog entries again */
+  /** Keeps the texts of at most `effectiveMaxCached()` opened notes; the ones opened longest ago become catalog entries again */
   private async evictCached(): Promise<void> {
-    const cached = [...this.notes.values()].filter((n): n is LocalNote => isLocalNote(n) && !!n.cachedAt);
-    if (cached.length <= MAX_CACHED) return;
+    const limit = effectiveMaxCached();
+    const cached: LocalNote[] = [];
+    for (const id of this.fullIds) {
+      const n = this.notes.get(id);
+      if (n && !n.deleted && isLocalNote(n) && n.cachedAt) cached.push(n);
+    }
+    if (cached.length <= limit) return;
     cached.sort((a, b) => (a.cachedAt ?? 0) - (b.cachedAt ?? 0));
     const slim = cached
-      .slice(0, cached.length - MAX_CACHED)
+      .slice(0, cached.length - limit)
       .filter((n) => !n.dirty && n.id !== this.viewing)
       .map(toCatalogEntry);
     await this.storeMany(slim);
+  }
+
+  /** Re-applies the `MAX_CACHED` limit after the per-device setting changes */
+  async applyCacheLimit(): Promise<void> {
+    if (this.online) await this.evictCached();
   }
 
   /** Sends the renames whose links the server rewrites (online mode); kept for the next sync when that fails */
@@ -669,8 +950,51 @@ class Vault {
   /** Bumped when a note is added, removed, moved or renamed */
   private pathStamp = 0;
 
+  /**
+   * Resolves a wikilink target (`title`, `alias`, `id`, Zettel prefix, or `Folder/Title`) from catalog metadata
+   * without building a 100k-note `LinkIndex` on the main thread.
+   */
+  resolveLink(target: string): string | null {
+    const raw = target.trim();
+    if (!raw) return null;
+    if (!this.linkLookupCache || this.linkLookupCache.pathStamp !== this.pathStamp || this.linkLookupCache.metaStamp !== this.titleMetaStamp) {
+      const byPath = new Map<string, string>();
+      const byId = new Map<string, string>();
+      const byTitle = new Map<string, string>();
+      const config = this.roleConfig();
+      for (const n of this.list()) {
+        if (isHiddenPath(n.path)) continue;
+        const pathNoExt = n.path.replace(/\.md$/i, '').toLowerCase();
+        if (!byPath.has(pathNoExt)) byPath.set(pathNoExt, n.id);
+        const { name } = splitPath(n.path);
+        const nameLower = name.toLowerCase();
+        if (!byTitle.has(nameLower)) byTitle.set(nameLower, n.id);
+        const display = projectTitleOfMeta(n.path, n.meta, config).trim().toLowerCase();
+        if (display && !byTitle.has(display)) byTitle.set(display, n.id);
+        const zettel = ZETTEL_ID_PATTERN.exec(name)?.[1];
+        const metaId = (n.meta.id || zettel || '').trim().toLowerCase();
+        if (metaId && !byId.has(metaId)) byId.set(metaId, n.id);
+        if (n.meta.aliases) {
+          for (const alias of n.meta.aliases) {
+            const a = alias.trim().toLowerCase();
+            if (a && !byTitle.has(a)) byTitle.set(a, n.id);
+          }
+        }
+      }
+      this.linkLookupCache = { pathStamp: this.pathStamp, metaStamp: this.titleMetaStamp, byPath, byId, byTitle };
+    }
+    const key = raw.replace(/#.*$/, '').replace(/\|.*$/, '').trim().replace(/\.md$/i, '').toLowerCase();
+    if (!key) return null;
+    return (
+      this.linkLookupCache.byPath.get(key) ??
+      this.linkLookupCache.byId.get(key) ??
+      this.linkLookupCache.byTitle.get(key) ??
+      null
+    );
+  }
+
   findByTitle(title: string): CatalogNote | undefined {
-    const id = this.links().resolve(title);
+    const id = this.online ? this.resolveLink(title) : this.links().resolve(title);
     if (id) return this.get(id);
     const t = title.trim().toLowerCase();
     return this.list().find((n) => splitPath(n.path).name.toLowerCase() === t || n.path.toLowerCase() === `${t}.md`);
@@ -697,7 +1021,7 @@ class Vault {
           : { ...note, basePath: before.path };
       }
     }
-    this.notes.set(note.id, note);
+    this.setEntry(note);
     this.emit();
     if (note.partial && !note.dirty) await this.db?.delete('notes', note.id);
     else await this.db?.put('notes', isLocalNote(note) ? note : ({ ...note, content: '' } as LocalNote));
@@ -2018,6 +2342,7 @@ class Vault {
       if (this.pendingCount() > 0) await this.push();
       this.lastSync = Date.now();
       this.setState('idle');
+      if (this.online) this.prefetchWarmSet();
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         this.setState('error', t('common.signedOutError'));
@@ -2209,9 +2534,21 @@ class Vault {
     if (!this.standalone) void api('/activity/seen', { method: 'POST', json: { noteId: id } }).catch(() => {});
   }
 
-  private async pull() {
+  private async pull(): Promise<void> {
     const since = this.online ? (this.memCursor ?? 0) : (((await this.db!.get('meta', 'cursor')) as number | undefined) ?? 0);
-    const res = await api<PullResponse>(`/sync?since=${since}${this.online ? '&light=1' : ''}`);
+    const res = await api<PullResponse>(`/sync?since=${since}${this.online ? '&light=1&compact=1' : ''}`);
+    if (this.online && since > 0 && this.spaceSig !== null && res.spaceSig && res.spaceSig !== this.spaceSig) {
+      // Visible spaces changed (group/share added or removed): clear non-dirty catalog entries and reload from 0
+      for (const [id, n] of [...this.notes]) {
+        if (!n.dirty && n.partial) this.deleteEntry(id);
+      }
+      this.memCursor = null;
+      this.spaceSig = null;
+      this.pathStamp++;
+      await this.pull();
+      return;
+    }
+    const incoming = res.compact ? [...res.notes, ...decodeCompactCatalog(res.compact)] : res.notes;
     // Online mode: notes whose text is on the device and changed on the server get their new text
     const wanted: string[] = [];
     // Notes taken as they are go into memory right away and to IndexedDB in one transaction with one update of the
@@ -2220,7 +2557,7 @@ class Vault {
     const removed: string[] = [];
     // Online mode: catalog entries that replace a note stored with its text (only those are in IndexedDB)
     const dropped = new Set<string>();
-    for (const server of res.notes) {
+    for (const server of incoming) {
       const local = this.notes.get(server.id);
       if (server.partial && local && isLocalNote(local)) {
         if (local.version < server.version) wanted.push(server.id);
@@ -2228,7 +2565,7 @@ class Vault {
           // The text on the device is current: take only the catalog's news (release state, access)
           if (local.version === server.version && !local.dirty) {
             const note: LocalNote = { ...withReleaseState(local, server), access: server.access };
-            this.notes.set(note.id, note);
+            this.setEntry(note);
             stored.push(note);
           }
         }
@@ -2240,22 +2577,22 @@ class Vault {
         if (local.version === server.version && isLocalNote(local)) await this.put(withReleaseState(local, server));
         continue;
       } else if (server.deleted) {
-        this.notes.delete(server.id);
+        this.deleteEntry(server.id);
         this.pathStamp++;
         removed.push(server.id);
       } else if (server.partial) {
-        // Online mode: catalog entries stay in memory
-        this.notes.set(server.id, catalogFromSynced(server));
+        // Online mode: catalog entries stay in memory + persistent catalog store
+        this.setEntry(catalogFromSynced(server));
         if (local && !local.partial) dropped.add(server.id);
       } else {
         const note = fromSynced(server);
-        this.notes.set(note.id, note);
+        this.setEntry(note);
         stored.push(note);
       }
     }
     removed.push(...dropped);
     for (const id of res.revoked) {
-      this.notes.delete(id);
+      this.deleteEntry(id);
       this.pathStamp++;
       removed.push(id);
     }
@@ -2267,30 +2604,70 @@ class Vault {
           if (local?.dirty) await this.resolveConflict(local, server);
           else {
             const note = fromSynced(server, local?.cachedAt ? { cachedAt: local.cachedAt } : {});
-            this.notes.set(note.id, note);
+            this.setEntry(note);
             stored.push(note);
           }
         }
       }
     }
-    if (stored.length || removed.length) {
-      const tx = this.db!.transaction('notes', 'readwrite');
-      await Promise.all([...stored.map((n) => tx.store.put(n)), ...removed.map((id) => tx.store.delete(id)), tx.done]);
+    if (res.sharedFolders) this.sharedFolders = res.sharedFolders;
+    if (res.groups) this.groups = res.groups;
+    const nextSpaceSig = res.spaceSig ?? this.spaceSig;
+    const catalogDirty =
+      this.online &&
+      (incoming.length > 0 ||
+        res.revoked.length > 0 ||
+        !!res.sharedFolders ||
+        !!res.groups ||
+        res.cursor !== since ||
+        nextSpaceSig !== this.spaceSig);
+
+    const storeNames: ('notes' | 'catalog' | 'meta')[] = [];
+    if (stored.length || removed.length) storeNames.push('notes');
+    if (catalogDirty) storeNames.push('catalog');
+    if (res.sharedFolders || res.groups || this.online || res.cursor !== since) storeNames.push('meta');
+
+    if (storeNames.length) {
+      const tx = this.db!.transaction(storeNames, 'readwrite');
+      const ops: Promise<unknown>[] = [];
+      if (stored.length || removed.length) {
+        const notesStore = tx.objectStore('notes');
+        for (const n of stored) ops.push(notesStore.put(n));
+        for (const id of removed) ops.push(notesStore.delete(id));
+      }
+      if (catalogDirty) {
+        const catalogNotes: SyncedNote[] = [];
+        for (const n of this.notes.values()) {
+          if (!n.deleted && !n.path.startsWith(SYSTEM_PREFIX)) catalogNotes.push(toSyncedCatalog(n));
+        }
+        const snapshot: PersistedCatalog = {
+          catalog: encodeCompactCatalog(catalogNotes),
+          cursor: res.cursor,
+          spaceSig: nextSpaceSig,
+          sharedFolders: this.sharedFolders,
+          groups: this.groups,
+        };
+        ops.push(tx.objectStore('catalog').put(snapshot, 'snapshot'));
+      }
+      if (storeNames.includes('meta')) {
+        const metaStore = tx.objectStore('meta');
+        if (res.sharedFolders) ops.push(metaStore.put(res.sharedFolders, 'sharedFolders'));
+        if (res.groups) ops.push(metaStore.put(res.groups, 'groups'));
+        ops.push(metaStore.put(res.cursor, 'cursor'));
+        if (this.online && nextSpaceSig !== null) ops.push(metaStore.put(nextSpaceSig, 'spaceSig'));
+      }
+      ops.push(tx.done);
+      await Promise.all(ops);
     }
-    if (res.sharedFolders) {
-      this.sharedFolders = res.sharedFolders;
-      await this.db!.put('meta', res.sharedFolders, 'sharedFolders');
+
+    if (incoming.length || res.revoked.length) this.pathStamp++;
+    if (this.online) {
+      this.memCursor = res.cursor;
+      this.spaceSig = nextSpaceSig;
     }
-    if (res.groups) {
-      this.groups = res.groups;
-      await this.db!.put('meta', res.groups, 'groups');
-    }
-    if (res.notes.length || res.revoked.length) this.pathStamp++;
-    if (this.online) this.memCursor = res.cursor;
-    else await this.db!.put('meta', res.cursor, 'cursor');
     this.lastSeq = res.cursor;
     this.emit();
-    if (res.notes.length || since === 0 || !this.newsLoaded) {
+    if (incoming.length || since === 0 || !this.newsLoaded) {
       this.newsLoaded = true;
       this.refreshNews();
     }
@@ -2299,7 +2676,7 @@ class Vault {
 
   private async accept(server: SyncedNote) {
     if (server.deleted) {
-      this.notes.delete(server.id);
+      this.deleteEntry(server.id);
       this.pathStamp++;
       await this.db!.delete('notes', server.id);
     } else if (server.partial) {
@@ -2395,6 +2772,26 @@ function toChange(n: CatalogNote | LocalNote): PushChange {
 function toCatalogEntry(n: LocalNote): CatalogNote {
   const { cachedAt: _c, base: _b, basePath: _bp, content: _ct, remoteSnapshot: _rs, ...rest } = n;
   return { ...rest, partial: true };
+}
+
+function toSyncedCatalog(n: CatalogNote | LocalNote): SyncedNote {
+  return {
+    id: n.id,
+    path: n.path,
+    content: '',
+    version: n.version,
+    createdAt: n.createdAt,
+    updatedAt: n.updatedAt,
+    deleted: n.deleted,
+    access: n.access,
+    ...(n.owner !== undefined ? { owner: n.owner } : {}),
+    ...(n.ownerAvatar !== undefined ? { ownerAvatar: n.ownerAvatar } : {}),
+    ...(n.canDelete ? { canDelete: true } : {}),
+    ...(n.group !== undefined ? { group: n.group } : {}),
+    ...(n.versioning ? { versioning: true } : {}),
+    partial: true,
+    meta: n.meta,
+  };
 }
 
 /** What a new note tells the server about where it belongs: a group, or a folder another user shares */

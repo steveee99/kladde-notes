@@ -1151,6 +1151,7 @@ export class AutoLinkWidget extends WidgetType {
   toDOM(view: EditorView) {
     const s = document.createElement('span');
     s.className = 'cm-autolink cm-autolink-widget';
+    s.dataset.autolinkTarget = this.target;
     s.title = tl(this.lang, 'editor.autolinkOpen', { target: this.target });
 
     const text = document.createElement('span');

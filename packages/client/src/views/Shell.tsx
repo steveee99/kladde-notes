@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { hideToast, holdToast, showToast, useToast } from '../lib/toast';
+import { useVirtualWindow } from '../lib/virtual';
 import {
   AlertTriangle,
   Bell,
@@ -491,6 +492,7 @@ function SidebarNoteRow({
         aria-current={active ? 'page' : undefined}
         title={name}
         {...dragSource({ kind: 'note', id: note.id })}
+        onMouseEnter={() => vault.online && vault.prefetch(note.id)}
         onContextMenu={menu.rowProps.onContextMenu}
         onClick={(e) => (split && (e.ctrlKey || e.metaKey) ? openSide() : openNote())}
         onKeyDown={(e) => {
@@ -590,40 +592,43 @@ function SavedSearchRow({ saved, index, total, count, onNavigate }: { saved: Sav
   );
 }
 
-function FolderItem({
+type FlatTreeRow =
+  | { kind: 'folder'; node: TreeNode; depth: number; open: boolean; hasChildren: boolean }
+  | { kind: 'newSubfolder'; parentPath: string; depth: number }
+  | { kind: 'note'; note: CatalogNote; depth: number };
+
+function FlatFolderRow({
   node,
   current,
-  activeFolder,
-  activeNoteId,
-  highlightedNoteId,
-  revealRequest,
-  notesByFolder,
+  notesCount,
   depth,
+  open,
+  hasChildren,
+  onToggle,
+  onSetOpen,
+  onStartNewSubfolder,
   onNavigate,
 }: {
   node: TreeNode;
   current: string;
-  activeFolder: string | null;
-  activeNoteId: string | null;
-  highlightedNoteId: string | null;
-  revealRequest: RevealRequest | null;
-  notesByFolder: Map<string, CatalogNote[]>;
+  notesCount: number;
   depth: number;
+  open: boolean;
+  hasChildren: boolean;
+  onToggle: () => void;
+  onSetOpen: (v: boolean) => void;
+  onStartNewSubfolder: () => void;
   onNavigate?: () => void;
 }) {
   const lang = useLang();
-  const folderNotes = notesByFolder.get(node.path) ?? [];
-  const hasChildren = node.children.length > 0 || folderNotes.length > 0;
-  const containsActive = activeFolder !== null && (activeFolder === node.path || activeFolder.startsWith(`${node.path}/`));
-  const [open, setOpen] = useState(containsActive);
-  const [mode, setMode] = useState<'idle' | 'new' | 'rename'>('idle');
+  const [mode, setMode] = useState<'idle' | 'rename'>('idle');
   const [sharing, setSharing] = useState(false);
   const [confluenceOpen, setConfluenceOpen] = useState(false);
   const confluenceConnected = useConfluenceConnected();
   const [pickingIcon, setPickingIcon] = useState(false);
   const iconsEnabled = vault.features().icons.enabled;
   const icon = vault.folderIcon(node.path);
-  const drop = useDropTarget(node.path, () => setOpen(true));
+  const drop = useDropTarget(node.path, () => onSetOpen(true));
   const active = current === `/f/${encodeURIComponent(node.path)}`;
   const empty = vault.isFolderEmpty(node.path);
   const locked = useReadOnly();
@@ -635,19 +640,8 @@ function FolderItem({
   const paraRole = role && roleConfig[role] === node.path ? role : null;
   const order = depth === 0 ? /^(\d{1,2}) (.+)$/.exec(displayName) : null;
 
-  useEffect(() => {
-    if (containsActive) setOpen(true);
-  }, [current, containsActive]);
-
-  useEffect(() => {
-    if (!revealRequest) return;
-    if (revealRequest.folder === node.path || revealRequest.folder.startsWith(`${node.path}/`)) {
-      setOpen(true);
-    }
-  }, [revealRequest?.nonce, revealRequest?.folder, node.path]);
-
   const openFolder = () => {
-    setOpen(true);
+    onSetOpen(true);
     navigate(`/f/${encodeURIComponent(node.path)}`);
     onNavigate?.();
   };
@@ -656,7 +650,14 @@ function FolderItem({
     ? []
     : [
         { icon: Plus, label: t('nav.newNoteHere'), onSelect: () => newNote(node.path) },
-        { icon: FolderPlus, label: t('list.subfolderAdd'), onSelect: () => (setOpen(true), setMode('new')) },
+        {
+          icon: FolderPlus,
+          label: t('list.subfolderAdd'),
+          onSelect: () => {
+            onSetOpen(true);
+            onStartNewSubfolder();
+          },
+        },
         { icon: Pencil, label: t('nav.renameFolder'), onSelect: () => setMode('rename') },
         ...(iconsEnabled ? [{ icon: Mood, label: t('icons.setFolder'), onSelect: () => setPickingIcon(true) }] : []),
         ...(!vault.standalone ? [{ icon: Share2, label: t('nav.shareFolder'), onSelect: () => setSharing(true) }] : []),
@@ -695,7 +696,7 @@ function FolderItem({
             className={`shrink-0 p-1.5 transition-transform duration-200 ${hasChildren ? '' : 'invisible'} ${open ? 'rotate-90' : ''}`}
             onClick={(e) => {
               e.stopPropagation();
-              setOpen((v) => !v);
+              onToggle();
             }}
             aria-label={`${displayName}: ${open ? t('nav.collapseFolder') : t('nav.expandFolder')}`}
             aria-expanded={hasChildren ? open : undefined}
@@ -735,7 +736,7 @@ function FolderItem({
             )}
           </div>
           <span className={`flex shrink-0 ${folderMenu.button && !folderMenu.open ? 'group-hover:hidden group-focus-within:hidden [@media(hover:none)]:hidden' : ''} ${folderMenu.open ? 'hidden' : ''}`}>
-            <NavBadge tone="plain" count={folderNotes.length} />
+            <NavBadge tone="plain" count={notesCount} />
           </span>
           {folderMenu.button && <span className={`flex shrink-0 ${folderMenu.open ? '' : 'hidden group-hover:flex group-focus-within:flex [@media(hover:none)]:flex'}`}>{folderMenu.button}</span>}
           {folderMenu.menu}
@@ -751,45 +752,6 @@ function FolderItem({
           onPick={(next) => void vault.setFolderIcon(node.path, next).catch(() => undefined)}
           onClose={() => setPickingIcon(false)}
         />
-      )}
-      {open && (hasChildren || mode === 'new') && (
-        <ul className="anim-fade-in">
-          {mode === 'new' && (
-            <li style={{ paddingLeft: (depth + 1) * 14 }} className="pl-6">
-              <FolderNameInput
-                placeholder={t('list.subfolderPlaceholder')}
-                onDone={(name) => {
-                  setMode('idle');
-                  if (name) void vault.addFolder(`${node.path}/${name.replace(/\//g, '-')}`);
-                }}
-              />
-            </li>
-          )}
-          {node.children.map((c) => (
-            <FolderItem
-              key={c.path}
-              node={c}
-              current={current}
-              activeFolder={activeFolder}
-              activeNoteId={activeNoteId}
-              highlightedNoteId={highlightedNoteId}
-              revealRequest={revealRequest}
-              notesByFolder={notesByFolder}
-              depth={depth + 1}
-              onNavigate={onNavigate}
-            />
-          ))}
-          {folderNotes.map((n) => (
-            <SidebarNoteRow
-              key={n.id}
-              note={n}
-              active={activeNoteId === n.id}
-              highlighted={highlightedNoteId === n.id}
-              depth={depth + 1}
-              onNavigate={onNavigate}
-            />
-          ))}
-        </ul>
       )}
     </li>
   );
@@ -1189,6 +1151,7 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
   const [revealRequest, setRevealRequest] = useState<RevealRequest | null>(null);
   const [flashNoteId, setFlashNoteId] = useState<string | null>(null);
   const sidebarRef = useRef<HTMLDivElement>(null);
+  const treeRef = useRef<HTMLUListElement>(null);
   const rootDrop = useDropTarget('');
   const path = usePath();
   const folders = vault.folders();
@@ -1202,11 +1165,112 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
   const settingsActive = path === '/settings' || path.startsWith('/settings/');
   const activeFolder = folderOfRoute(path);
 
+  const [openFolders, setOpenFolders] = useState<Set<string>>(() => {
+    const init = new Set<string>();
+    if (activeFolder) {
+      let cur = '';
+      for (const seg of activeFolder.split('/')) {
+        cur = cur ? `${cur}/${seg}` : seg;
+        init.add(cur);
+      }
+    }
+    return init;
+  });
+  const [creatingInFolder, setCreatingInFolder] = useState<string | null>(null);
+
+  const expandAncestors = useCallback((folder: string) => {
+    if (!folder) return;
+    setOpenFolders((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      let cur = '';
+      for (const seg of folder.split('/')) {
+        cur = cur ? `${cur}/${seg}` : seg;
+        if (!next.has(cur)) {
+          next.add(cur);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (activeFolder) expandAncestors(activeFolder);
+  }, [activeFolder, expandAncestors]);
+
+  const toggleFolder = useCallback((folderPath: string) => {
+    setOpenFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderPath)) next.delete(folderPath);
+      else next.add(folderPath);
+      return next;
+    });
+  }, []);
+
+  const setFolderOpen = useCallback((folderPath: string, open: boolean) => {
+    setOpenFolders((prev) => {
+      if (prev.has(folderPath) === open) return prev;
+      const next = new Set(prev);
+      if (open) next.add(folderPath);
+      else next.delete(folderPath);
+      return next;
+    });
+  }, []);
+
+  const treePrefs = useTreePrefs();
+  const notesByFolder = useMemo(
+    () => filterTree(groupByFolder(notes, lang), treePrefs),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [version, loc, treePrefs]
+  );
+  const rootNotes = notesByFolder.get('') ?? [];
+  const treeRoots = useMemo(() => buildTree(folders), [folders]);
+
+  const flatRows = useMemo(() => {
+    const out: FlatTreeRow[] = [];
+    const walk = (nodes: TreeNode[], depth: number) => {
+      for (const node of nodes) {
+        const folderNotes = notesByFolder.get(node.path) ?? [];
+        const hasChildren = node.children.length > 0 || folderNotes.length > 0;
+        const isOpen = openFolders.has(node.path);
+        out.push({ kind: 'folder', node, depth, open: isOpen, hasChildren });
+        if (isOpen) {
+          if (creatingInFolder === node.path) {
+            out.push({ kind: 'newSubfolder', parentPath: node.path, depth: depth + 1 });
+          }
+          walk(node.children, depth + 1);
+          for (const n of folderNotes) {
+            out.push({ kind: 'note', note: n, depth: depth + 1 });
+          }
+        }
+      }
+    };
+    walk(treeRoots, 0);
+    for (const n of rootNotes) {
+      out.push({ kind: 'note', note: n, depth: 0 });
+    }
+    return out;
+  }, [treeRoots, notesByFolder, openFolders, creatingInFolder, rootNotes]);
+
+  const treeVirtualized = flatRows.length > 80;
+  const treeWin = useVirtualWindow({
+    count: flatRows.length,
+    rowHeight: 32,
+    overscan: 15,
+    scrollRef: treeRef,
+    enabled: treeVirtualized,
+  });
+  const scrollToTreeIndex = treeWin.scrollToIndex;
+
   useEffect(() => {
     if (!revealRequest) return;
+    if (revealRequest.folder) expandAncestors(revealRequest.folder);
     let cancelled = false;
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
+      const idx = flatRows.findIndex((r) => r.kind === 'note' && r.note.id === revealRequest.noteId);
+      if (idx >= 0) scrollToTreeIndex(idx);
       raf2 = requestAnimationFrame(() => {
         if (cancelled) return;
         const container = sidebarRef.current;
@@ -1229,7 +1293,7 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
       cancelAnimationFrame(raf2);
       clearTimeout(timer);
     };
-  }, [revealRequest]);
+  }, [revealRequest, expandAncestors, flatRows, scrollToTreeIndex]);
 
   const focusOpenNote = () => {
     if (!activeNote) return;
@@ -1252,14 +1316,6 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
     setRevealRequest({ folder, noteId: activeNote.id, nonce: Date.now() });
     setFlashNoteId(activeNote.id);
   };
-
-  const treePrefs = useTreePrefs();
-  const notesByFolder = useMemo(
-    () => filterTree(groupByFolder(notes, lang), treePrefs),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [version, loc, treePrefs]
-  );
-  const rootNotes = notesByFolder.get('') ?? [];
 
   // Group notes (#58) have their own place: the groups
   const shared = notes.filter((n) => n.access !== 'owner' && !n.group).length;
@@ -1496,7 +1552,7 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
             </button>
             {!panel && <TreeOptionsMenu />}
           </SectionHeader>
-          <ul className={`shrink-0 ${foldersOpen ? '' : 'hidden'}`}>
+          <ul ref={treeRef} className={`shrink-0 ${foldersOpen ? '' : 'hidden'}`}>
             {newRoot && (
               <li className="px-1">
                 <FolderNameInput
@@ -1508,30 +1564,50 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
                 />
               </li>
             )}
-            {buildTree(folders).map((n) => (
-              <FolderItem
-                key={n.path}
-                node={n}
-                current={path}
-                activeFolder={activeFolder}
-                activeNoteId={activeNoteId}
-                highlightedNoteId={flashNoteId}
-                revealRequest={revealRequest}
-                notesByFolder={notesByFolder}
-                depth={0}
-                onNavigate={onNavigate}
-              />
-            ))}
-            {rootNotes.map((n) => (
-              <SidebarNoteRow
-                key={n.id}
-                note={n}
-                active={activeNoteId === n.id}
-                highlighted={flashNoteId === n.id}
-                depth={0}
-                onNavigate={onNavigate}
-              />
-            ))}
+            {treeWin.topPad > 0 && <li aria-hidden="true" style={{ height: treeWin.topPad }} />}
+            {(treeVirtualized ? flatRows.slice(treeWin.start, treeWin.end) : flatRows).map((row) => {
+              if (row.kind === 'folder') {
+                return (
+                  <FlatFolderRow
+                    key={`f:${row.node.path}`}
+                    node={row.node}
+                    current={path}
+                    notesCount={(notesByFolder.get(row.node.path) ?? []).length}
+                    depth={row.depth}
+                    open={row.open}
+                    hasChildren={row.hasChildren}
+                    onToggle={() => toggleFolder(row.node.path)}
+                    onSetOpen={(v) => setFolderOpen(row.node.path, v)}
+                    onStartNewSubfolder={() => setCreatingInFolder(row.node.path)}
+                    onNavigate={onNavigate}
+                  />
+                );
+              }
+              if (row.kind === 'newSubfolder') {
+                return (
+                  <li key={`new:${row.parentPath}`} style={{ paddingLeft: row.depth * 14 }} className="pl-6">
+                    <FolderNameInput
+                      placeholder={t('list.subfolderPlaceholder')}
+                      onDone={(name) => {
+                        setCreatingInFolder(null);
+                        if (name) void vault.addFolder(`${row.parentPath}/${name.replace(/\//g, '-')}`);
+                      }}
+                    />
+                  </li>
+                );
+              }
+              return (
+                <SidebarNoteRow
+                  key={row.note.id}
+                  note={row.note}
+                  active={activeNoteId === row.note.id}
+                  highlighted={flashNoteId === row.note.id}
+                  depth={row.depth}
+                  onNavigate={onNavigate}
+                />
+              );
+            })}
+            {treeWin.bottomPad > 0 && <li aria-hidden="true" style={{ height: treeWin.bottomPad }} />}
             <li className="edit-only">
               <div {...rootDrop.props} className={`drop-target drop-zone-root rounded-md border border-dashed border-line2 px-3 py-1.5 text-xs text-muted ${rootDrop.over ? 'drop-over' : ''}`}>
                 {t('nav.dropTopLevel')}

@@ -78,10 +78,12 @@ export function NoteTabs() {
     lastActive.current = activeId;
   }, [activeId, version]);
 
-  // Notes that are gone lose their tab once the vault has loaded
+  // Notes that are gone lose their tab once the vault has loaded; prefetch open/pinned tabs in online mode
   useEffect(() => {
-    if (vault.list().length) pruneTabs(hasTab);
-  }, [version]);
+    if (!vault.list().length) return;
+    pruneTabs(hasTab);
+    if (vault.online && ids.length) vault.prefetch(ids);
+  }, [version, ids]);
 
   // The active tab stays in view
   useEffect(() => {

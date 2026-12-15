@@ -7,8 +7,11 @@ import {
   LinkIndex,
   MAX_SEARCH_RESULTS,
   SYSTEM_PREFIX,
+  ZETTEL_ID_PATTERN,
+  buildAhoCorasick,
   dailyDueResolver,
   extractMeta,
+  findAhoCorasickMatches,
   isExcalidrawNote,
   isHiddenPath,
   normalizeText,
@@ -22,8 +25,13 @@ import {
   searchSnippet,
   semanticSearch,
   splitPath,
+  type AhoCorasickAutomaton,
+  type AutoLinkCandidate,
   type DailySettings,
+  type GraphEdge,
+  type GraphNode,
   type LinkNote,
+  type NoteLinkHints,
   type OnlineBuildingResponse,
   type OnlineGraph,
   type OnlineGraphNode,
@@ -33,6 +41,7 @@ import {
   type OnlineTaskTuple,
   type QueryNote,
   type QueryResult,
+  type SyncedNote,
 } from '@kladde/shared';
 import type { DataCipher } from '../crypto.js';
 import type { NoteChangeEvent, NoteStore } from '../NoteStore.js';
@@ -159,6 +168,7 @@ class Space {
   inverted = new InvertedIndex(this.interner);
   private seq = 0;
   private index: LinkIndex | null = null;
+  private automaton: { cursor: number; value: AhoCorasickAutomaton } | null = null;
   private stale = true;
   usedAt = Date.now();
 
@@ -251,6 +261,7 @@ class Space {
       this.inverted = msg.inverted ? InvertedIndex.deserialize(msg.inverted, this.interner) : new InvertedIndex(this.interner);
       this.seq = msg.seq;
       this.index = null;
+      this.automaton = null;
       this.stale = true;
       return;
     }
@@ -376,6 +387,29 @@ class Space {
       this.stale = false;
     }
     return this.index;
+  }
+
+  autoLinkAutomaton(): AhoCorasickAutomaton {
+    if (this.automaton && this.automaton.cursor === this.seq) {
+      return this.automaton.value;
+    }
+    const candidates: AutoLinkCandidate[] = [];
+    for (const n of this.notes.values()) {
+      if (isHiddenPath(n.path)) continue;
+      const { name } = splitPath(n.path);
+      const fmTitle = parseFrontmatter(n.content).data.title;
+      const title = typeof fmTitle === 'string' && fmTitle.trim() ? fmTitle.trim() : name;
+      if (title.length >= 2) {
+        candidates.push({ noteId: n.id, name: title, target: title });
+      }
+      const zettel = ZETTEL_ID_PATTERN.exec(name)?.[1];
+      if (zettel && zettel !== title) {
+        candidates.push({ noteId: n.id, name: zettel, target: title });
+      }
+    }
+    const value = buildAhoCorasick(candidates);
+    this.automaton = { cursor: this.seq, value };
+    return value;
   }
 }
 
@@ -781,7 +815,16 @@ export class SpaceIndexes {
   }
 
   /** Notes linking to `noteId` and notes mentioning its title without a link, among the notes the user may see */
-  backlinks(userId: string, noteId: string): { backlinks: string[]; mentions: string[] } | null {
+  backlinks(
+    userId: string,
+    noteId: string,
+    depth = 0
+  ): {
+    backlinks: string[];
+    mentions: string[];
+    outgoingCount: number;
+    localGraph?: { nodes: GraphNode[]; edges: GraphEdge[] };
+  } | null {
     const home = this.store.spaceOf(userId, noteId);
     if (!home) return null;
     const visible = [...this.visible(userId)];
@@ -789,6 +832,7 @@ export class SpaceIndexes {
     const homeEntry = visible.find((v) => v.space === this.spaces.get(home)) ?? { space: this.space(home), only: new Set([noteId]) };
     const index = homeEntry.space.links();
     const backlinks = index.backlinks(noteId).filter((id) => allowed(homeEntry.only, id));
+    const outgoingCount = index.outgoing(noteId).filter((id) => allowed(homeEntry.only, id)).length;
     const mentions = index
       .unlinkedMentions(noteId)
       .filter((id) => allowed(homeEntry.only, id))
@@ -806,7 +850,53 @@ export class SpaceIndexes {
         }
       }
     }
-    return { backlinks: [...new Set(backlinks)], mentions };
+    let localGraph: { nodes: GraphNode[]; edges: GraphEdge[] } | undefined;
+    if (depth > 0) {
+      const raw = index.localGraph(noteId, Math.min(3, Math.max(1, depth)));
+      const nodes = raw.nodes.filter((n) => allowed(homeEntry.only, n.id));
+      const keep = new Set(nodes.map((n) => n.id));
+      const edges = raw.edges.filter((e) => keep.has(e.source) && keep.has(e.target));
+      localGraph = { nodes, edges };
+    }
+    return { backlinks: [...new Set(backlinks)], mentions, outgoingCount, ...(localGraph ? { localGraph } : {}) };
+  }
+
+  /**
+   * Non-blocking link hints (`resolved` wikilink targets + `autoLinks`) for fetched notes.
+   * Only inspects already-warm `Space`s so `POST /api/sync/notes?links=1` never stalls on a cold build.
+   */
+  linksForNotes(userId: string, notes: SyncedNote[]): Record<string, NoteLinkHints> | undefined {
+    if (!notes.length) return undefined;
+    const warmSpaces = [...this.spaces.values()];
+    if (!warmSpaces.length) return undefined;
+
+    const out: Record<string, NoteLinkHints> = {};
+    for (const note of notes) {
+      if (note.deleted || note.path.startsWith(SYSTEM_PREFIX)) continue;
+      const homeId = this.store.spaceOf(userId, note.id);
+      const homeSpace = homeId ? this.spaces.get(homeId) : undefined;
+      if (!homeSpace || homeSpace.notes.size === 0) continue;
+
+      const homeIndex = homeSpace.links();
+      const rawLinks = extractMeta(note.path, note.content).links;
+      const resolved: Record<string, string | null> = {};
+      for (const target of rawLinks) {
+        if (target in resolved) continue;
+        let hit = homeIndex.resolve(target) ?? null;
+        if (!hit) {
+          for (const other of warmSpaces) {
+            if (other === homeSpace) continue;
+            hit = other.links().resolve(target) ?? null;
+            if (hit) break;
+          }
+        }
+        resolved[target] = hit;
+      }
+
+      const autoLinks = findAhoCorasickMatches(homeSpace.autoLinkAutomaton(), note.content, note.id);
+      out[note.id] = { resolved, autoLinks };
+    }
+    return Object.keys(out).length ? out : undefined;
   }
 
   /** A stamp of what the user sees: changes when a visible space takes a change or the visible notes change */

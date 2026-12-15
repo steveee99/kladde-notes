@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { decodeCompactCatalog, SYSTEM_PREFIX } from '@kladde/shared';
 import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
@@ -392,5 +393,57 @@ describe('SpaceIndexes', () => {
     expect(p2.nextCursor).toBeUndefined();
     const seen = new Set([...p1.hits, ...p2.hits].map((h) => h.id));
     expect(seen.size).toBe(205);
+  });
+
+  it('compact pull encodes catalog with spaceSig and changes spaceSig on share/group changes', () => {
+    const { notes, groups, anna, ben } = setup();
+    notes.push(anna.id, [
+      note('cmp-sys-0001', `${SYSTEM_PREFIX}settings.md`, '{"theme":"dark"}'),
+      note('cmp-note-0001', '1 Projekte/Alpha/Plan.md', '---\ntitle: Alpha Plan\ntags: [work]\n---\nBody'),
+    ]);
+    notes.push(ben.id, [note('cmp-ben-0001', 'Ben/Shared.md', 'Shared body')]);
+
+    const p1 = notes.pull(anna.id, 0, { light: true, compact: true });
+    expect(p1.spaceSig).toBeTruthy();
+    expect(p1.notes.map((n) => n.id)).toEqual(['cmp-sys-0001']);
+    expect(p1.compact).toBeDefined();
+    const decoded1 = decodeCompactCatalog(p1.compact!);
+    expect(decoded1).toHaveLength(1);
+    expect(decoded1[0].id).toBe('cmp-note-0001');
+    expect(decoded1[0].meta?.title).toBe('Alpha Plan');
+    expect(decoded1[0].partial).toBe(true);
+
+    // Sharing a note with anna changes her spaceSig
+    notes.share(ben.id, 'cmp-ben-0001', anna.id, false);
+    const p2 = notes.pull(anna.id, p1.cursor, { light: true, compact: true });
+    expect(p2.spaceSig).not.toBe(p1.spaceSig);
+
+    // Creating a group with anna changes her spaceSig again
+    groups.create(anna.id, 'Team');
+    const p3 = notes.pull(anna.id, p2.cursor, { light: true, compact: true });
+    expect(p3.spaceSig).not.toBe(p2.spaceSig);
+  });
+
+  it('linksForNotes returns resolved links and autoLinks when warm without blocking when cold, and backlinks supports depth', () => {
+    const { notes, spaces, anna } = setup();
+    notes.push(anna.id, [
+      note('lnk-a-0001', 'Alpha.md', 'See [[Beta]] and Gamma here.'),
+      note('lnk-b-0002', 'Beta.md', 'Target Beta'),
+      note('lnk-c-0003', 'Gamma.md', '---\ntitle: Gamma\n---\nTarget Gamma'),
+    ]);
+
+    const fetched = notes.fetchNotes(anna.id, ['lnk-a-0001']);
+    // Cold space: linksForNotes returns undefined without blocking
+    expect(spaces.linksForNotes(anna.id, fetched)).toBeUndefined();
+
+    // Warm space via backlinks(depth=2)
+    const bl = spaces.backlinks(anna.id, 'lnk-b-0002', 2);
+    expect(bl?.backlinks).toEqual(['lnk-a-0001']);
+    expect(bl?.outgoingCount).toBe(0);
+    expect(bl?.localGraph?.nodes.map((n) => n.id).sort()).toEqual(['lnk-a-0001', 'lnk-b-0002']);
+
+    const hints = spaces.linksForNotes(anna.id, fetched);
+    expect(hints?.['lnk-a-0001']?.resolved).toEqual({ Beta: 'lnk-b-0002' });
+    expect(hints?.['lnk-a-0001']?.autoLinks.some((m) => m.target === 'Gamma')).toBe(true);
   });
 });

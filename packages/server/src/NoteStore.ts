@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { CatalogMeta, noteMeta, GroupInfo, GroupMoveRequest, GroupRole, canWriteInGroup, groupMovePath, NoteRelease, NoteReleaseInfo, ReleaseBump, NoteVersion, NoteVersionInfo, FolderPermissions, FolderShares, NoteAccess, NoteShare, NoteShares, PublicNote, type PublicSiteNote, isHiddenPath, isValidTag, keepRemoteBody, normalizeTag, PullResponse, PushChange, PushResult, renameTag, SharedFolder, SYSTEM_PREFIX, SyncedNote, TrashEntry, MAX_NOTE_BYTES, MAX_EMBED_DEPTH, LinkIndex, PublicEmbed, cleanPath, cleanReleaseNote, assignTicketNumber, canTransition, isSchemaPath, isTicketContent, parseProject, runAutomations, setTicketFields, hasVariables, isVariablesPath, isNoteTypePath, noteTypesOf, findNoteType, customTypeOf, writeNoteType, propertyPosition, type NoteType, usedVariables, variableDefinitions, variableScope, type VariableDefinitions, type VariableScope, subtaskProgress, ticketEvents, ticketMeta, workflowStatus, type ProjectConfig, contentHash, embedsOf, extractMeta, numberedTicketId, parseGroupFeatures, fillReleasePlaceholders, formatSemVer, nextVersion, parseSemVer, publicRemoteContent, remoteNoteOf, type RemoteSource, type RemoteSnapshot, splitPath, renameWikiLinks } from '@kladde/shared';
+import { CatalogMeta, encodeCompactCatalog, noteMeta, GroupInfo, GroupMoveRequest, GroupRole, canWriteInGroup, groupMovePath, NoteRelease, NoteReleaseInfo, ReleaseBump, NoteVersion, NoteVersionInfo, FolderPermissions, FolderShares, NoteAccess, NoteShare, NoteShares, PublicNote, type PublicSiteNote, isHiddenPath, isValidTag, keepRemoteBody, normalizeTag, PullResponse, PushChange, PushResult, renameTag, SharedFolder, SYSTEM_PREFIX, SyncedNote, TrashEntry, MAX_NOTE_BYTES, MAX_EMBED_DEPTH, LinkIndex, PublicEmbed, cleanPath, cleanReleaseNote, assignTicketNumber, canTransition, isSchemaPath, isTicketContent, parseProject, runAutomations, setTicketFields, hasVariables, isVariablesPath, isNoteTypePath, noteTypesOf, findNoteType, customTypeOf, writeNoteType, propertyPosition, type NoteType, usedVariables, variableDefinitions, variableScope, type VariableDefinitions, type VariableScope, subtaskProgress, ticketEvents, ticketMeta, workflowStatus, type ProjectConfig, contentHash, embedsOf, extractMeta, numberedTicketId, parseGroupFeatures, fillReleasePlaceholders, formatSemVer, nextVersion, parseSemVer, publicRemoteContent, remoteNoteOf, type RemoteSource, type RemoteSnapshot, splitPath, renameWikiLinks } from '@kladde/shared';
 import { DataCipher, randomToken } from './crypto.js';
 import { transaction } from './db.js';
 
@@ -586,13 +587,53 @@ export class NoteStore {
   }
 
   /**
+   * Signature of the spaces and direct shares visible to `userId`.
+   * When this changes between pulls, the client drops its persistent catalog and reloads from `since=0`.
+   */
+  spaceSig(userId: string): string {
+    const groups = this.groupsOf(userId)
+      .map((g) => `${g.id}:${g.role}:${g.name}`)
+      .sort();
+    const folders = this.sharedWith(userId)
+      .map((f) => `${f.owner}:${f.folder}:${f.canWrite ? 1 : 0}:${f.canCreate ? 1 : 0}:${f.canDelete ? 1 : 0}`)
+      .sort();
+    const direct = (
+      this.db
+        .prepare('SELECT note_id, can_write FROM shares WHERE user_id = ? AND folder_share_id IS NULL ORDER BY note_id')
+        .all(userId) as { note_id: string; can_write: number }[]
+    ).map((r) => `${r.note_id}:${r.can_write}`);
+    return createHash('sha256')
+      .update(JSON.stringify({ g: groups, f: folders, d: direct }))
+      .digest('base64url')
+      .slice(0, 16);
+  }
+
+  /**
    * Changes since `since`. `light` (online mode): notes come as catalog entries without their text (`partial`), only
    * system notes (settings, folders, templates) keep it; the device fetches a note's text with `fetchNotes`.
+   * With `compact: true`, partial and deleted entries are packed into `compact` (`OnlineCompactCatalog`).
    */
-  pull(userId: string, since: number, opts: { light?: boolean } = {}): PullResponse {
+  pull(userId: string, since: number, opts: { light?: boolean; compact?: boolean } = {}): PullResponse {
     const res = this.pullAll(userId, since, !!opts.light);
     if (!opts.light) return res;
-    return { ...res, notes: res.notes.map((n) => (n.deleted || n.path.startsWith(SYSTEM_PREFIX) ? n : lightEntry(n))) };
+    const spaceSig = this.spaceSig(userId);
+    const lightNotes = res.notes.map((n) => (n.deleted || n.path.startsWith(SYSTEM_PREFIX) ? n : lightEntry(n)));
+    if (!opts.compact) return { ...res, notes: lightNotes, spaceSig };
+    const kept: SyncedNote[] = [];
+    const compactable: SyncedNote[] = [];
+    for (const n of lightNotes) {
+      if ((n.partial || n.deleted) && !n.releases?.length && !n.releaseHash && !n.showsRelease) {
+        compactable.push(n);
+      } else {
+        kept.push(n);
+      }
+    }
+    return {
+      ...res,
+      notes: kept,
+      compact: encodeCompactCatalog(compactable),
+      spaceSig,
+    };
   }
 
   /** Full notes the user may see, by id (deleted, unknown and foreign ones are left out) */

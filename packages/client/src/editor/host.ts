@@ -1,4 +1,4 @@
-import type { GitlabCardResponse, QueryResult, RemoteHost, VariableScope } from '@kladde/shared';
+import type { AutoLinkCandidate, GitlabCardResponse, NoteLinkHints, QueryResult, RemoteHost, VariableScope } from '@kladde/shared';
 import type { EmbedNote } from './embedContext';
 import type { TableView } from './datatable';
 import { t } from '../lib/i18n';
@@ -28,8 +28,9 @@ export type GitlabCardState = GitlabCardResponse | { state: 'offline' | 'busy' |
 /** What the editor widgets need from the app (set once by the app, read at render time) */
 export interface EditorHost {
   openWiki(title: string): void;
-  wikiExists(title: string): boolean;
+  wikiExists(title: string, noteId?: string): boolean;
   openNote(id: string): void;
+  prefetchWiki?(title: string): void;
   /** The note an embed `![[target]]` shows (resolved like links), null if the reader has none by that name */
   resolveEmbed(target: string): EmbedNote | null;
   /** The document of a remote note (embeds), prepared for showing */
@@ -67,6 +68,10 @@ export interface EditorHost {
   /** People who can see the note, for @mentions (#69); empty when mentions are off */
   people(noteId: string): { username: string; avatarUrl?: string | null }[];
   autoLinkTargets(excludeId?: string): { name: string; target: string }[];
+  autoLinkCandidates?(): AutoLinkCandidate[];
+  autoLinkIndexStamp?(): number;
+  autoLinkHints?(noteId: string, version?: number): NoteLinkHints | undefined;
+  noteVersion?(noteId: string): number;
   /** Project keys where tickets are on; ticket ids of these keys become status chips */
   ticketKeys(): string[];
   /** A ticket by its id (`KLD-118`), null when unknown */

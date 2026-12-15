@@ -167,21 +167,35 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
 
   const notes = useMemo(() => {
     if (commandMode) return [];
-    const list = vault.list().filter((n) => !isHiddenPath(n.path) && (withMemory || !vault.isMemoryNote(n)));
     const titleOf = (n: LocalNote) => projectTitleOf(n.path, n.content, roleConfig);
     let ranked: CatalogNote[];
-    if (vault.online && terms.length) {
-      // The server's hits, then notes only this device has (not pushed yet) or whose text it holds
-      const allowed = new Set(list);
-      const fromServer = (remoteHits ?? []).map((h) => vault.get(h.id)).filter((n): n is CatalogNote => !!n && allowed.has(n));
-      const seen = new Set(fromServer.map((n) => n.id));
-      const localFull = list.map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n && !seen.has(n.id));
-      ranked = [...fromServer, ...searchNotes(localFull, terms, titleOf, undefined, searchableText)];
-    } else if (terms.length) {
-      const localFull = list.map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n);
-      ranked = searchNotes(localFull, terms, titleOf, undefined, searchableText);
+    if (vault.online) {
+      if (!terms.length) {
+        ranked = vault.recentNotes(RECENT, { includeMemory: withMemory });
+      } else {
+        const cached = vault
+          .cachedFullNotes()
+          .filter((n) => !isHiddenPath(n.path) && (withMemory || !vault.isMemoryNote(n)));
+        if (remoteHits === null) {
+          const recentCached = [...cached].sort((a, b) => (b.cachedAt ?? b.updatedAt) - (a.cachedAt ?? a.updatedAt));
+          ranked = searchNotes(recentCached, terms, titleOf, undefined, searchableText);
+        } else {
+          const fromServer = remoteHits
+            .map((h) => vault.get(h.id))
+            .filter((n): n is CatalogNote => !!n && !isHiddenPath(n.path) && (withMemory || !vault.isMemoryNote(n)));
+          const seen = new Set(fromServer.map((n) => n.id));
+          const dirtyLocal = cached.filter((n) => n.dirty && !seen.has(n.id));
+          ranked = dirtyLocal.length ? [...fromServer, ...searchNotes(dirtyLocal, terms, titleOf, undefined, searchableText)] : fromServer;
+        }
+      }
     } else {
-      ranked = [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+      const list = vault.list().filter((n) => !isHiddenPath(n.path) && (withMemory || !vault.isMemoryNote(n)));
+      if (terms.length) {
+        const localFull = list.map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n);
+        ranked = searchNotes(localFull, terms, titleOf, undefined, searchableText);
+      } else {
+        ranked = [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+      }
     }
     const ordered = memoryOn ? [...ranked.filter((n) => !vault.isMemoryNote(n)), ...ranked.filter((n) => vault.isMemoryNote(n))] : ranked;
     return terms.length ? ordered : ordered.slice(0, RECENT);
@@ -194,9 +208,14 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
 
   const tasks = useMemo(() => {
     if (commandMode || !terms.length) return [];
-    return collectTasks(version)
-      .filter((tk) => !tk.done && terms.every((term) => tk.text.toLowerCase().includes(term)))
-      .slice(0, MAX_TASKS);
+    const out: TaskRow[] = [];
+    for (const tk of collectTasks(version)) {
+      if (!tk.done && terms.every((term) => tk.text.toLowerCase().includes(term))) {
+        out.push(tk);
+        if (out.length >= MAX_TASKS) break;
+      }
+    }
+    return out;
   }, [terms, version, commandMode]);
 
   const matchedCommands = useMemo(() => {

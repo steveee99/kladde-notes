@@ -2,10 +2,11 @@ import { toastDeleted } from '../lib/undoDelete';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { Activity as ActivityIcon, Archive, ArchiveRestore, ArrowDownAZ, CheckBoxBlank, CheckSquare, ChevronRight, Clock, CornerLeftUp, Folder, FolderInput, FolderPlus, Hash, Kanban, LayoutGrid, List, Plus, SelectCheck, Star, Table2, Trash2, Users, Variables } from '../lib/icons';
 import { PageBody, PageHeader } from './PageHeader';
-import { INBOX_FOLDER, ISSUES_FOLDER, archiveTarget, findDatabaseNote, databaseFileName, inferPropertyKeys, isHiddenPath, newDatabaseContent, projectTitleOfMeta, resolveVariables, restoreTarget, splitPath } from '@kladde/shared';
+import { INBOX_FOLDER, ISSUES_FOLDER, archiveTarget, findDatabaseNote, databaseFileName, inferPropertyKeys, isDatabasePath, isHiddenPath, newDatabaseContent, projectTitleOfMeta, resolveVariables, restoreTarget, splitPath } from '@kladde/shared';
 import type { SharedFolder } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import type { CatalogNote, LocalNote } from '../data/db';
+import { useVirtualWindow } from '../lib/virtual';
 import { navigate } from '../lib/router';
 import { newUuid } from '../lib/uuid';
 import { openDialog } from '../lib/dialogs';
@@ -136,6 +137,7 @@ function NoteRow({ note }: { note: CatalogNote }) {
       aria-pressed={sel?.active ? selected : undefined}
       data-note-item={note.id}
       {...(note.access === 'owner' && !sel?.active ? dragSource({ kind: 'note', id: note.id }) : {})}
+      onMouseEnter={() => vault.online && vault.prefetch(note.id)}
       onClick={onClick}
       onKeyDown={(e) => (e.key === 'Enter' || (sel?.active && e.key === ' ')) && onClick(e)}
       className={`flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 transition-colors ${selected ? 'bg-line' : 'hover:bg-surface-container-high/60'}`}
@@ -159,8 +161,12 @@ function NoteTable({ notes }: { notes: CatalogNote[] }) {
   const lang = useLang();
   const sel = useContext(SelectionContext);
   const rc = vault.roleConfig();
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const virtualized = notes.length > 60;
+  const win = useVirtualWindow({ count: notes.length, rowHeight: 41, overscan: 15, scrollRef, enabled: virtualized });
+  const visible = virtualized ? notes.slice(win.start, win.end) : notes;
   return (
-    <div className="card overflow-x-auto scrollbar-thin">
+    <div ref={scrollRef} className="card overflow-x-auto scrollbar-thin">
       <table className="w-full text-sm">
         <thead>
           <tr className="text-left text-title-s text-on-surface-variant">
@@ -172,7 +178,12 @@ function NoteTable({ notes }: { notes: CatalogNote[] }) {
           </tr>
         </thead>
         <tbody>
-          {notes.map((n) => {
+          {win.topPad > 0 && (
+            <tr aria-hidden="true">
+              <td colSpan={5} style={{ height: win.topPad, padding: 0, border: 0 }} />
+            </tr>
+          )}
+          {visible.map((n) => {
             const { folder } = splitPath(n.path);
             const tags = n.meta.tags ?? [];
             const title = projectTitleOfMeta(n.path, n.meta, rc);
@@ -182,6 +193,7 @@ function NoteTable({ notes }: { notes: CatalogNote[] }) {
                 tabIndex={0}
                 data-note-item={n.id}
                 aria-selected={sel?.active ? sel.selected.has(n.id) : undefined}
+                onMouseEnter={() => vault.online && vault.prefetch(n.id)}
                 onClick={(e) => (sel?.onItem(n.id, e) ? undefined : navigate(`/n/${n.id}`))}
                 onKeyDown={(e) => {
                   if (sel?.active && (e.key === ' ' || e.key === 'Enter')) {
@@ -213,30 +225,62 @@ function NoteTable({ notes }: { notes: CatalogNote[] }) {
               </tr>
             );
           })}
+          {win.bottomPad > 0 && (
+            <tr aria-hidden="true">
+              <td colSpan={5} style={{ height: win.bottomPad, padding: 0, border: 0 }} />
+            </tr>
+          )}
         </tbody>
       </table>
     </div>
   );
 }
 
+function useGridColumns(cols: string): number {
+  const [width, setWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  if (width >= 1024 && cols.includes('lg:grid-cols-3')) return 3;
+  if (width >= 640 && cols.includes('sm:grid-cols-2')) return 2;
+  return 1;
+}
+
 /** Notes as cards, rows or a table, depending on the chosen view */
 export function NoteCollection({ notes, cols = 'sm:grid-cols-2 lg:grid-cols-3' }: { notes: CatalogNote[]; cols?: string }) {
   const [mode] = useNoteViewMode();
+  const listRef = useRef<HTMLUListElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const virtualized = notes.length > 60;
+  const colCount = useGridColumns(cols);
+  const listWin = useVirtualWindow({ count: notes.length, rowHeight: 42, overscan: 15, scrollRef: listRef, enabled: mode === 'list' && virtualized });
+  const rowCount = Math.ceil(notes.length / colCount);
+  const gridWin = useVirtualWindow({ count: rowCount, rowHeight: 136, overscan: 6, scrollRef: gridRef, enabled: mode === 'cards' && virtualized });
+
   if (mode === 'table') return <NoteTable notes={notes} />;
   if (mode === 'list') {
+    const visible = virtualized ? notes.slice(listWin.start, listWin.end) : notes;
     return (
-      <ul className="card stagger divide-y divide-outline-variant/60 p-1">
-        {notes.map((n) => (
+      <ul ref={listRef} className={`card ${virtualized ? '' : 'stagger '}divide-y divide-outline-variant/60 p-1`}>
+        {listWin.topPad > 0 && <li aria-hidden="true" style={{ height: listWin.topPad }} />}
+        {visible.map((n) => (
           <NoteRow key={n.id} note={n} />
         ))}
+        {listWin.bottomPad > 0 && <li aria-hidden="true" style={{ height: listWin.bottomPad }} />}
       </ul>
     );
   }
+  const visibleCards = virtualized ? notes.slice(gridWin.start * colCount, gridWin.end * colCount) : notes;
   return (
-    <div className={`stagger grid grid-cols-1 gap-3 ${cols}`}>
-      {notes.map((n) => (
+    <div ref={gridRef} className={`${virtualized ? '' : 'stagger '}grid grid-cols-1 gap-3 ${cols}`}>
+      {gridWin.topPad > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: gridWin.topPad }} />}
+      {visibleCards.map((n) => (
         <NoteCard key={n.id} note={n} />
       ))}
+      {gridWin.bottomPad > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: gridWin.bottomPad }} />}
     </div>
   );
 }
@@ -253,6 +297,7 @@ export function NoteCard({ note }: { note: CatalogNote }) {
       aria-pressed={sel?.active ? selected : undefined}
       data-note-item={note.id}
       {...(note.access === 'owner' && !sel?.active ? dragSource({ kind: 'note', id: note.id }) : {})}
+      onMouseEnter={() => vault.online && vault.prefetch(note.id)}
       onClick={onClick}
       onKeyDown={(e) => (e.key === 'Enter' || (sel?.active && e.key === ' ')) && onClick(e)}
       className={`card group w-full min-w-0 cursor-pointer p-4 text-left transition-all duration-200 ${selected ? 'border-acc-line bg-acc-bg' : 'hover:bg-surface-container'}`}
@@ -289,14 +334,14 @@ function useNoteSelection(order: string[]) {
   const orderRef = useRef(order);
   orderRef.current = order;
   // Notes that left the list (moved, deleted) leave the selection too
-  const key = order.join(',');
   useEffect(() => {
     setSelected((cur) => {
+      if (cur.size === 0) return cur;
       const ids = new Set(orderRef.current);
       const next = new Set([...cur].filter((id) => ids.has(id)));
       return next.size === cur.size ? cur : next;
     });
-  }, [key]);
+  }, [order]);
   const stop = useCallback(() => {
     setActive(false);
     setSelected(new Set());
@@ -538,7 +583,7 @@ function SharedList({ notes }: { notes: CatalogNote[] }) {
 
 /** Notes of one folder (with subfolders), all notes, or the ones shared with me */
 export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | 'all' | 'shared' }) {
-  useVault();
+  const version = useVault();
   const lang = useLang();
   const [sort, setSort] = useState<'updated' | 'title'>('updated');
   const [creating, setCreating] = useState(false);
@@ -546,22 +591,34 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
   const [makingProject, setMakingProject] = useState(false);
   const [makingDb, setMakingDb] = useState(false);
   const rc = vault.roleConfig();
-  let notes = vault.list();
-  // Group notes (#58) live in their group, not among the notes shared with me
-  if (mode === 'shared') notes = notes.filter((n) => n.access !== 'owner' && !n.group);
-  else notes = notes.filter((n) => n.access === 'owner');
-  // The schema note of a database (#76) is edited through the database view, not listed
-  notes = notes.filter((n) => !isHiddenPath(n.path));
-  if (mode === 'folder' && folder !== undefined) notes = notes.filter((n) => splitPath(n.path).folder === folder);
-  notes.sort((a, b) =>
-    sort === 'updated'
-      ? b.updatedAt - a.updatedAt
-      : compareText(projectTitleOfMeta(a.path, a.meta, rc), projectTitleOfMeta(b.path, b.meta, rc), lang) ||
-        compareText(a.path, b.path, lang)
-  );
-  const selection = useNoteSelection(notes.map((n) => n.id));
-  const ownFull = vault.list().filter((n) => n.access === 'owner' && !n.group).map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n);
-  const dbNote = mode === 'folder' && folder ? findDatabaseNote(folder, ownFull) : null;
+  const { notes, order } = useMemo(() => {
+    let list = vault.list();
+    // Group notes (#58) live in their group, not among the notes shared with me
+    if (mode === 'shared') list = list.filter((n) => n.access !== 'owner' && !n.group);
+    else list = list.filter((n) => n.access === 'owner');
+    // The schema note of a database (#76) is edited through the database view, not listed
+    list = list.filter((n) => !isHiddenPath(n.path));
+    if (mode === 'folder' && folder !== undefined) list = list.filter((n) => splitPath(n.path).folder === folder);
+    list.sort((a, b) =>
+      sort === 'updated'
+        ? b.updatedAt - a.updatedAt
+        : compareText(projectTitleOfMeta(a.path, a.meta, rc), projectTitleOfMeta(b.path, b.meta, rc), lang) ||
+          compareText(a.path, b.path, lang)
+    );
+    return { notes: list, order: list.map((n) => n.id) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version, mode, folder, sort, lang]);
+  const selection = useNoteSelection(order);
+  const dbNote = useMemo(() => {
+    if (mode !== 'folder' || !folder) return null;
+    const candidates = vault
+      .list()
+      .filter((n) => n.access === 'owner' && !n.group && isDatabasePath(n.path) && splitPath(n.path).folder === folder)
+      .map((n) => vault.full(n.id))
+      .filter((n): n is LocalNote => !!n);
+    return findDatabaseNote(folder, candidates);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version, mode, folder]);
   // A database that is a project shows board, backlog and roadmap when tickets are on
   const project = dbNote && folder ? projectAt({}, folder) : undefined;
   // Made with "Make project" (tickets in `Issues`): the folder is no project itself, but offers it no more

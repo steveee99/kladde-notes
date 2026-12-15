@@ -4,7 +4,7 @@ import { AccountExportView } from './views/AccountExport';
 import { applyAccentOf } from './lib/accent';
 import { openNoteLink } from './lib/panes';
 import { SplitNoteView } from './views/SplitView';
-import { INBOX_FOLDER, isHiddenPath, Me, projectTitleOfMeta, runQuery, splitPath } from '@kladde/shared';
+import { INBOX_FOLDER, isHiddenPath, Me, projectTitleOfMeta, runQuery, splitPath, ZETTEL_ID_PATTERN, type AutoLinkCandidate } from '@kladde/shared';
 import { api, ApiError, uploadFile } from './lib/api';
 import { match, navigate, usePath } from './lib/router';
 import { loadRemoteEmbed } from './data/remoteNotes';
@@ -91,8 +91,19 @@ Object.assign(editorHost, {
       openNoteLink(note.id);
     }
   },
-  wikiExists: (title: string) => !!vault.findByTitle(title),
+  wikiExists: (title: string, noteId?: string) => {
+    if (noteId) {
+      const n = vault.get(noteId);
+      const hints = n ? vault.linkHints(noteId, n.version) : undefined;
+      if (hints && title in hints.resolved) return !!hints.resolved[title];
+    }
+    return !!vault.findByTitle(title);
+  },
   openNote: (id: string) => openNoteLink(id),
+  prefetchWiki: (title: string) => {
+    const target = vault.findByTitle(title);
+    if (target) vault.prefetch(target.id);
+  },
   linkPreview: () => vault.features().linkPreview.enabled,
   // ```cockpit blocks: a live widget in its own React root, loaded on first use
   mountCockpit: (el: HTMLElement, src: string, doc: string, scope: Parameters<NonNullable<typeof editorHost.mountCockpit>>[3], onConfigure?: () => void) => {
@@ -186,6 +197,25 @@ Object.assign(editorHost, {
   tags: () => vault.tagCounts(),
   people: (noteId: string) => (vault.features().mentions.enabled ? vault.peopleOf(noteId) : []),
   autoLinkTargets: (excludeId?: string) => vault.links().autoLinkTargets(excludeId),
+  autoLinkCandidates: () => {
+    const out: AutoLinkCandidate[] = [];
+    const rc = vault.roleConfig();
+    for (const n of vault.list()) {
+      if (isHiddenPath(n.path)) continue;
+      const { name } = splitPath(n.path);
+      const title = projectTitleOfMeta(n.path, n.meta, rc).trim();
+      if (title.length >= 2) out.push({ noteId: n.id, name: title, target: title });
+      const zettel = ZETTEL_ID_PATTERN.exec(name)?.[1];
+      if (zettel && zettel !== title) out.push({ noteId: n.id, name: zettel, target: title });
+    }
+    return out;
+  },
+  autoLinkIndexStamp: () => vault.getPathStamp(),
+  autoLinkHints: (noteId: string, version?: number) => {
+    const v = version ?? vault.get(noteId)?.version;
+    return v !== undefined ? vault.linkHints(noteId, v) : undefined;
+  },
+  noteVersion: (noteId: string) => vault.get(noteId)?.version ?? 0,
   ticketKeys: () => projectKeys(),
   ticket: (id: string) => {
     const tk = ticketById(id);

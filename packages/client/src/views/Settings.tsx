@@ -19,7 +19,7 @@ import { api, deleteAvatar, setDisplayName, uploadAvatar } from '../lib/api';
 import { useConfluence } from '../lib/confluence';
 import { Lang, locale, setLang, tl, useLang, type I18nKey } from '../lib/i18n';
 import { Dropdown } from './Dropdown';
-import { CODE_COLLAPSE_OPTIONS, setCompleteParents, useCompleteParents, EDITOR_FONT_SIZES, NOTE_WIDTHS, setNoteWidth, useNoteWidth, type NoteWidth, setCodeBlockPrefs, setEditorFontSize, setInboxZero, setLigatures, setPinchZoom, useCodeBlockPrefs, useEditorFontSize, useInboxZero, useLigatures, usePinchZoom } from '../lib/prefs';
+import { adaptiveMaxCached, CODE_COLLAPSE_OPTIONS, MAX_CACHED_OPTIONS, setCompleteParents, setMaxCachedPref, useCompleteParents, useMaxCachedPref, EDITOR_FONT_SIZES, NOTE_WIDTHS, setNoteWidth, useNoteWidth, type NoteWidth, setCodeBlockPrefs, setEditorFontSize, setInboxZero, setLigatures, setPinchZoom, useCodeBlockPrefs, useEditorFontSize, useInboxZero, useLigatures, usePinchZoom } from '../lib/prefs';
 import { setColorSchemeChoice, useColorSchemeChoice } from '../lib/theme';
 import { CODE_THEMES, setCodeTheme, useCodeTheme } from '../lib/codeTheme';
 import { useVault, vault } from '../data/vault';
@@ -249,6 +249,7 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
   const codeBlocks = useCodeBlockPrefs();
   const editorFontSize = useEditorFontSize();
   const noteWidth = useNoteWidth();
+  const maxCached = useMaxCachedPref();
   const colorScheme = useColorSchemeChoice();
   const codeTheme = useCodeTheme();
   const inPanel = useSettingsNavInPanel();
@@ -589,6 +590,23 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
             {me.standalone && me.dataDir && (
               <SettingRow title={tl(lang, 'settings.standaloneDataDir')} stacked>
                 <code className="block rounded-md border border-line2 bg-sunken px-3 py-2 font-mono text-xs break-all text-text">{me.dataDir}</code>
+              </SettingRow>
+            )}
+            {me.online && (
+              <SettingRow title={tl(lang, 'settings.onlineCacheTitle')} desc={tl(lang, 'settings.onlineCacheDesc')}>
+                <Dropdown
+                  className="shrink-0 self-start sm:w-56 sm:self-auto"
+                  aria-label={tl(lang, 'settings.onlineCacheTitle')}
+                  value={maxCached === null ? 'auto' : String(maxCached)}
+                  options={[
+                    { value: 'auto', label: tl(lang, 'settings.onlineCacheAuto', { n: adaptiveMaxCached() }) },
+                    ...MAX_CACHED_OPTIONS.map((n) => ({ value: String(n), label: String(n) })),
+                  ]}
+                  onChange={(v) => {
+                    setMaxCachedPref(v === 'auto' ? null : Number(v));
+                    void vault.applyCacheLimit();
+                  }}
+                />
               </SettingRow>
             )}
             <SettingRow title={tl(lang, 'settings.filesTitle')} desc={tl(lang, 'settings.filesDesc')}>

@@ -1,4 +1,4 @@
-import type { CatalogMeta } from './catalog.js';
+import type { CatalogMeta, OnlineCompactCatalog } from './catalog.js';
 import type { QueryResult } from './query.js';
 import type { RemoteSnapshot } from './remoteNote.js';
 
@@ -76,6 +76,10 @@ export interface SharedFolder extends FolderPermissions {
 
 export interface PullResponse {
   notes: SyncedNote[];
+  /** Compact tuple + folder prefix tree catalog for `light=1&compact=1` */
+  compact?: OnlineCompactCatalog;
+  /** Signature of visible spaces (groups, folder shares, direct shares); changes trigger a full catalog reload */
+  spaceSig?: string;
   /** Ids the user lost access to (share revoked) */
   revoked: string[];
   cursor: number;
@@ -83,6 +87,24 @@ export interface PullResponse {
   sharedFolders?: SharedFolder[];
   /** All groups the user is a member of (always complete, not only changes) */
   groups?: GroupInfo[];
+}
+
+export interface AutoLinkMatch {
+  from: number;
+  to: number;
+  target: string;
+}
+
+export interface NoteLinkHints {
+  /** Pre-resolved wikilink targets (`[[target]]` -> note id or null if unresolved) */
+  resolved: Record<string, string | null>;
+  /** Plain-text mentions of known note titles/Zettel IDs in the note */
+  autoLinks: AutoLinkMatch[];
+}
+
+export interface FetchNotesResponse {
+  notes: SyncedNote[];
+  links?: Record<string, NoteLinkHints>;
 }
 
 /** A member's role in a group (#58): owners manage the group, editors write, readers only read */

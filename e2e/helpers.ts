@@ -70,7 +70,15 @@ export async function clearOnlineTextCache(page: Page): Promise<void> {
             return;
           }
           const tx = db.transaction('notes', 'readwrite');
-          tx.objectStore('notes').clear();
+          const store = tx.objectStore('notes');
+          const cursorReq = store.openCursor();
+          cursorReq.onsuccess = () => {
+            const cur = cursorReq.result;
+            if (!cur) return;
+            const val = cur.value as { path?: string } | undefined;
+            if (!val?.path?.startsWith('.kladde/')) cur.delete();
+            cur.continue();
+          };
           tx.oncomplete = () => {
             db.close();
             resolve();

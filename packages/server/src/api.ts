@@ -104,7 +104,7 @@ function sendJson(req: Request, res: Response, body: unknown): void {
     res.type('application/json').send(json);
     return;
   }
-  zlib.gzip(json, { level: 4 }, (err, zipped) => {
+  zlib.gzip(json, { level: 6 }, (err, zipped) => {
     if (err) return void res.type('application/json').send(json);
     res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }).send(zipped);
   });
@@ -259,8 +259,9 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   // `light=1` (online mode): notes without their text, as a catalog; the device fetches texts with POST /sync/notes
   router.get('/sync', (req, res) => {
     const light = req.query.light === '1';
+    const compact = light && req.query.compact === '1';
     const since = Math.max(0, Number(req.query.since) || 0);
-    const pulled = notes.pull(req.user!.id, since, { light });
+    const pulled = notes.pull(req.user!.id, since, { light, compact });
     if (light) sendJson(req, res, pulled);
     else res.json(pulled);
     // A device that just loaded its catalog soon asks for search and backlinks: build the indexes meanwhile
@@ -274,7 +275,9 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   // Full texts of notes a device holds only as catalog entries (opened, or changed by others while open)
   router.post('/sync/notes', express.json({ limit: '256kb' }), (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? (req.body.ids as unknown[]).filter((id): id is string => typeof id === 'string').slice(0, 500) : [];
-    res.json({ notes: notes.fetchNotes(req.user!.id, ids) });
+    const fetched = notes.fetchNotes(req.user!.id, ids);
+    const links = req.query.links === '1' && opts.spaces ? opts.spaces.linksForNotes(req.user!.id, fetched) : undefined;
+    res.json(links ? { notes: fetched, links } : { notes: fetched });
   });
 
   // Online mode: the search overlay and the backlinks of a note, answered from the server's indexes
@@ -307,7 +310,9 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
     if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
     const building = opts.spaces.prepareForNote(req.user!.id, req.params.id);
     if (building) return res.status(202).json(building);
-    const result = opts.spaces.backlinks(req.user!.id, req.params.id);
+    const rawDepth = Number(req.query.depth);
+    const depth = Number.isFinite(rawDepth) ? Math.min(3, Math.max(0, Math.floor(rawDepth))) : 0;
+    const result = opts.spaces.backlinks(req.user!.id, req.params.id, depth);
     if (!result) return notFound(res);
     res.json(result);
   });

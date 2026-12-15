@@ -2,7 +2,8 @@ import { EditorState, Extension, Facet, Range, StateEffect, StateField, type Tex
 import { Decoration, DecorationSet, EditorView, ViewPlugin, WidgetType } from '@codemirror/view';
 import { ensureSyntaxTree, syntaxTree } from '@codemirror/language';
 import type { SyntaxNode } from '@lezer/common';
-import { findMath, isHighlightedLine, parseCodeInfo, ticketIdPattern, type MathSpan, MENTION_RE, mentionName, CALLOUT_TONES, calloutTypeTitle, escapeRegExp, isKnownCalloutType, parseCalloutLine, extractHeadings, fillReleasePlaceholders, hasReleasePlaceholders, parseEmbedLine, cardLineUrl, parseGitlabUrl, RELEASE_FIELD_RE, releaseFieldValue, releaseHistoryTable, TOC_ANCHOR_RE, VERSION_HISTORY_LINE_RE, findPlaceholders, hasVariables, maskVariables, resolveVariables, resolveVariableUrl, parseTasks, type Task, type NoteHeading, type ReleaseField } from '@kladde/shared';
+import { findMath, isHighlightedLine, parseCodeInfo, ticketIdPattern, type AutoLinkMatch, type MathSpan, MENTION_RE, mentionName, CALLOUT_TONES, calloutTypeTitle, isKnownCalloutType, parseCalloutLine, extractHeadings, fillReleasePlaceholders, hasReleasePlaceholders, parseEmbedLine, cardLineUrl, parseGitlabUrl, RELEASE_FIELD_RE, releaseFieldValue, releaseHistoryTable, TOC_ANCHOR_RE, VERSION_HISTORY_LINE_RE, findPlaceholders, hasVariables, maskVariables, resolveVariables, resolveVariableUrl, parseTasks, type Task, type NoteHeading, type ReleaseField } from '@kladde/shared';
+import { scanAutoLinksAsync } from './autoLink';
 import { getLang, tl } from '../lib/i18n';
 import {
   AutoLinkWidget,
@@ -117,35 +118,28 @@ const codeFoldField = StateField.define<Set<number>>({
   },
 });
 
-interface AutoLinkMatcher {
-  stamp: number;
-  noteId: string;
-  regex: RegExp | null;
-  map: Map<string, string>;
-}
-let cachedMatcher: AutoLinkMatcher | null = null;
+const setAutoLinksEffect = StateEffect.define<{ doc: Text; matches: AutoLinkMatch[] }>();
 
-function getAutoLinkMatcher(noteId: string, stamp: number): { regex: RegExp | null; map: Map<string, string> } {
-  if (cachedMatcher && cachedMatcher.noteId === noteId && cachedMatcher.stamp === stamp) {
-    return cachedMatcher;
-  }
-  const targets = editorHost.autoLinkTargets(noteId);
-  if (!targets.length) {
-    cachedMatcher = { stamp, noteId, regex: null, map: new Map() };
-    return cachedMatcher;
-  }
-  const map = new Map<string, string>();
-  const escaped: string[] = [];
-  for (const t of targets) {
-    const key = t.name.trim().toLowerCase();
-    if (!key || map.has(key)) continue;
-    map.set(key, t.target);
-    escaped.push(escapeRegExp(t.name.trim()));
-  }
-  const regex = escaped.length ? new RegExp(`(?<![\\p{L}\\p{N}\\[#@/])(?:${escaped.join('|')})(?![\\p{L}\\p{N}\\]])`, 'giu') : null;
-  cachedMatcher = { stamp, noteId, regex, map };
-  return cachedMatcher;
-}
+const autoLinkField = StateField.define<{ doc: Text | null; matches: AutoLinkMatch[] }>({
+  create: () => ({ doc: null, matches: [] }),
+  update(value, tr) {
+    for (const e of tr.effects) {
+      if (e.is(setAutoLinksEffect)) return { doc: e.value.doc, matches: e.value.matches };
+    }
+    if (tr.docChanged && value.matches.length) {
+      const mapped: AutoLinkMatch[] = [];
+      for (const m of value.matches) {
+        const from = tr.changes.mapPos(m.from, 1);
+        const to = tr.changes.mapPos(m.to, -1);
+        if (from < to && to - from === m.to - m.from) {
+          mapped.push({ from, to, target: m.target });
+        }
+      }
+      return { doc: tr.state.doc, matches: mapped };
+    }
+    return value;
+  },
+});
 
 const focusField = StateField.define<boolean>({
   create: () => false,
@@ -548,6 +542,15 @@ function build(state: EditorState): DecorationSet {
   // Lazy TOC extraction only when a ##TOC## / [[TOC]] anchor exists on a non-code line
   let tocHeadings: NoteHeading[] | null = null;
 
+  const noteId = state.facet(noteIdFacet);
+  const autoState = state.field(autoLinkField, false);
+  const initialHints =
+    !foreign && autoState?.doc === null
+      ? editorHost.autoLinkHints?.(noteId, editorHost.noteVersion?.(noteId))
+      : undefined;
+  const autoMatches = foreign ? [] : (autoState?.doc !== null ? autoState?.matches : initialHints?.autoLinks) ?? [];
+  let autoIdx = 0;
+
   // Things the Markdown parser does not know: ##TOC##, [[wikilinks]], #tags, due dates and repeat rules
   for (let l = 1; l <= doc.lines; l++) {
     if (codeLines.has(l) || doc.line(l).to <= fmEnd) continue;
@@ -695,23 +698,16 @@ function build(state: EditorState): DecorationSet {
         replace(ln.from + start, ln.from + m.index! + m[0].length);
       }
     }
-    const matcher = foreign ? null : getAutoLinkMatcher(state.facet(noteIdFacet), stamp);
-    if (matcher?.regex) {
-      matcher.regex.lastIndex = 0;
-      for (const m of ln.text.matchAll(matcher.regex)) {
-        const from = ln.from + m.index!;
-        const to = from + m[0].length;
-        if (isProtected(from, to)) continue;
-        const original = m[0];
-        const target = matcher.map.get(original.toLowerCase());
-        if (!target) continue;
-
-        if (lineActive) {
-          decos.push(mark('cm-autolink').range(from, to));
-          decos.push(Decoration.widget({ widget: new MagicLinkMarkerWidget(target, original, to, lang), side: 1 }).range(to));
-        } else {
-          replace(from, to, Decoration.replace({ widget: new AutoLinkWidget(target, original, from, to, lang) }));
-        }
+    while (autoIdx < autoMatches.length && autoMatches[autoIdx].from < ln.from) autoIdx++;
+    while (autoIdx < autoMatches.length && autoMatches[autoIdx].from >= ln.from && autoMatches[autoIdx].to <= ln.to) {
+      const m = autoMatches[autoIdx++];
+      if (isProtected(m.from, m.to)) continue;
+      const original = state.doc.sliceString(m.from, m.to);
+      if (lineActive) {
+        decos.push(mark('cm-autolink').range(m.from, m.to));
+        decos.push(Decoration.widget({ widget: new MagicLinkMarkerWidget(m.target, original, m.to, lang), side: 1 }).range(m.to));
+      } else {
+        replace(m.from, m.to, Decoration.replace({ widget: new AutoLinkWidget(m.target, original, m.from, m.to, lang) }));
       }
     }
     if (ligatures && !lineActive) {
@@ -729,7 +725,7 @@ function build(state: EditorState): DecorationSet {
 const previewField = StateField.define<DecorationSet>({
   create: (state) => build(state),
   update(value, tr) {
-    if (tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refreshEffect) || e.is(focusEffect) || e.is(toggleCalloutEffect) || e.is(toggleCodeFoldEffect)) || syntaxTree(tr.state) !== syntaxTree(tr.startState) || tr.state.readOnly !== tr.startState.readOnly) {
+    if (tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refreshEffect) || e.is(focusEffect) || e.is(toggleCalloutEffect) || e.is(toggleCodeFoldEffect) || e.is(setAutoLinksEffect)) || syntaxTree(tr.state) !== syntaxTree(tr.startState) || tr.state.readOnly !== tr.startState.readOnly) {
       return build(tr.state);
     }
     return value;
@@ -754,14 +750,65 @@ function tasksOfDoc(doc: Text): Map<number, Task> {
   return hit;
 }
 
+const autoLinkPlugin = ViewPlugin.define((view) => {
+  let destroyed = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const run = () => {
+    if (destroyed || view.state.facet(foreignFacet)) return;
+    const noteId = view.state.facet(noteIdFacet);
+    const doc = view.state.doc;
+    const hints = editorHost.autoLinkHints?.(noteId, editorHost.noteVersion?.(noteId));
+    if (hints && view.state.field(autoLinkField, false)?.doc === null) {
+      view.dispatch({ effects: setAutoLinksEffect.of({ doc, matches: hints.autoLinks }) });
+      return;
+    }
+    const stamp = editorHost.autoLinkIndexStamp?.() ?? view.state.field(stampField);
+    const getCandidates = () =>
+      editorHost.autoLinkCandidates?.() ??
+      editorHost.autoLinkTargets(noteId).map((t) => ({ name: t.name, target: t.target }));
+
+    void scanAutoLinksAsync(noteId, doc.toString(), stamp, getCandidates).then((matches) => {
+      if (destroyed || view.state.doc !== doc) return;
+      view.dispatch({ effects: setAutoLinksEffect.of({ doc, matches }) });
+    });
+  };
+
+  const schedule = (delay: number) => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      run();
+    }, delay);
+  };
+
+  schedule(0);
+
+  return {
+    update(u) {
+      if (u.docChanged) schedule(120);
+      else if (u.transactions.some((tr) => tr.effects.some((e) => e.is(refreshEffect)))) schedule(0);
+    },
+    destroy() {
+      destroyed = true;
+      if (timer) clearTimeout(timer);
+    },
+  };
+});
+
 export function livePreview(): Extension {
+  let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastHoverTarget = '';
+
   return [
     remoteHostsWatcher,
     focusField,
     stampField,
+    autoLinkField,
     calloutFoldField,
     codeFoldField,
     previewField,
+    autoLinkPlugin,
     EditorView.domEventHandlers({
       focus: (_e, view) => {
         // After the focus event the selection is final: show the cursor's line as source
@@ -771,6 +818,24 @@ export function livePreview(): Extension {
         setTimeout(() => {
           if (!view.hasFocus) view.dispatch({ effects: focusEffect.of(false) });
         }, 120);
+      },
+      mouseover: (e) => {
+        const el = (e.target as HTMLElement | null)?.closest?.('[data-wiki-target], [data-autolink-target]') as HTMLElement | null;
+        const target = el?.dataset.wikiTarget || el?.dataset.autolinkTarget || '';
+        if (!target || target === lastHoverTarget) return;
+        lastHoverTarget = target;
+        if (hoverTimer) clearTimeout(hoverTimer);
+        hoverTimer = setTimeout(() => {
+          hoverTimer = null;
+          editorHost.prefetchWiki?.(target);
+        }, 60);
+      },
+      mouseout: () => {
+        if (hoverTimer) {
+          clearTimeout(hoverTimer);
+          hoverTimer = null;
+        }
+        lastHoverTarget = '';
       },
     }),
   ];

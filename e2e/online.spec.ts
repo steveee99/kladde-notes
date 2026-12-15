@@ -320,3 +320,67 @@ test('views (NoteList, Tags, DailyCarryOver, Home, Review) work over unloaded ca
   await page.goto('/review');
   await expect(page.getByText(`Project Alpha ${tag}`).first()).toBeVisible({ timeout: 15_000 });
 });
+
+test('Phase 3: warm reload uses persistent catalog delta sync and decorates magic links asynchronously', async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL, viewport: { width: 1280, height: 800 } });
+  const api = context.request;
+  expect((await api.post('/api/auth/password/login', { data: { username: 'cara', password: E2E_PASSWORD } })).ok()).toBe(true);
+  const me = (await (await api.get('/api/auth/me')).json()) as { id: string; online?: boolean };
+  expect(me.online).toBe(true);
+
+  const tag = uid();
+  const now = Date.now();
+  const id = (n: number) => `onlph3${tag.replace(/[^A-Za-z0-9]/g, '')}${n}`.slice(0, 40);
+  const folder = `Phase3 ${tag}`;
+  const targetTitle = `MagicTarget ${tag}`;
+  const notes = [
+    { id: id(1), path: `${folder}/Source ${tag}.md`, content: `Text mentioning ${targetTitle} here.` },
+    { id: id(2), path: `${folder}/${targetTitle}.md`, content: 'Target note body.' },
+  ];
+  const res = await api.post('/api/sync', { data: { changes: notes.map((n) => ({ ...n, baseVersion: 0, deleted: false, createdAt: now, updatedAt: now })) } });
+  expect(res.ok()).toBe(true);
+
+  const page = await context.newPage();
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('kladde_lang', 'en'));
+  await page.reload();
+  await expectSynced(page);
+  await expect(page.getByRole('complementary', { name: 'Folders' }).getByText(folder, { exact: true })).toBeVisible();
+
+  // Warm reload: catalog is persisted in IndexedDB, so the folder tree renders immediately and pull uses since > 0
+  const syncUrls: string[] = [];
+  page.on('request', (req) => {
+    const u = req.url();
+    if (u.includes('/api/sync?') && u.includes('light=1')) syncUrls.push(u);
+  });
+  await page.reload();
+  await expect(page.getByRole('complementary', { name: 'Folders' }).getByText(folder, { exact: true })).toBeVisible({ timeout: 5_000 });
+  await expectSynced(page);
+  expect(syncUrls.some((u) => /since=[1-9]\d*/.test(u) && u.includes('compact=1'))).toBe(true);
+
+  // Hovering a row in NoteList prefetches without writing to IndexedDB `notes` store until opened
+  await page.goto(`/f/${encodeURIComponent(folder)}`);
+  const row = page.getByText(`Source ${tag}`).first();
+  await expect(row).toBeVisible();
+  await row.hover();
+  await page.waitForTimeout(150);
+  const inIdb = await page.evaluate(
+    async ({ dbName, noteId }) =>
+      new Promise<boolean>((resolve) => {
+        const open = indexedDB.open(dbName);
+        open.onsuccess = () => {
+          const req = open.result.transaction('notes').objectStore('notes').get(noteId);
+          req.onsuccess = () => resolve(!!req.result);
+          req.onerror = () => resolve(false);
+        };
+      }),
+    { dbName: `kladde-online-${me.id}`, noteId: notes[0].id }
+  );
+  expect(inIdb).toBe(false);
+
+  // Opening the note renders text immediately and applies async magic-link decoration
+  await page.goto(`/n/${notes[0].id}`);
+  await expect(editor(page)).toContainText(`Text mentioning ${targetTitle} here.`);
+  await expect(editor(page).locator('[data-autolink-target]')).toContainText(targetTitle, { timeout: 10_000 });
+  await context.close();
+});
