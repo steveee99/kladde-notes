@@ -11,6 +11,7 @@ import {
   buildAhoCorasick,
   dailyDueResolver,
   extractMeta,
+  extractOnlineTaskNote,
   findAhoCorasickMatches,
   isExcalidrawNote,
   isHiddenPath,
@@ -18,7 +19,6 @@ import {
   pageQueryResult,
   parseFrontmatter,
   parseQuery,
-  parseTasks,
   pdfNoteOf,
   relatedNotes,
   runQuery,
@@ -119,33 +119,15 @@ function tasksOf(n: IndexedNote, day: string, interner: StringInterner): OnlineT
     return n.taskTitle ? { id: n.id, title: n.taskTitle, tasks: n.tasks } : { id: n.id, tasks: n.tasks };
   }
   n.tasksDay = day;
-  const parsed = parseTasks(n.content);
-  if (!parsed.length) {
+  const extracted = extractOnlineTaskNote(n.id, n.content);
+  if (!extracted.tasks.length) {
     n.tasks = undefined;
     n.taskTitle = undefined;
     return { id: n.id, tasks: [] };
   }
-  const tasks: OnlineTaskTuple[] = parsed.map((t) => {
-    const tuple: OnlineTaskTuple = [
-      t.line,
-      t.status,
-      t.text,
-      t.due ? interner.intern(t.due) : null,
-      t.repeat ? interner.intern(t.repeat) : null,
-      t.time,
-      t.doneDate,
-      interner.intern(t.indent),
-      t.id ?? null,
-      t.after?.join(',') ?? null,
-    ];
-    while (tuple.length > 3 && (tuple[tuple.length - 1] === null || (tuple.length === 8 && tuple[7] === '- '))) {
-      tuple.pop();
-    }
-    return tuple;
-  });
+  const tasks = internTaskTuples(extracted.tasks, interner);
   n.tasks = tasks;
-  const title = parseFrontmatter(n.content).data.title;
-  n.taskTitle = typeof title === 'string' && title ? interner.intern(title) : undefined;
+  n.taskTitle = extracted.title ? interner.intern(extracted.title) : undefined;
   return n.taskTitle ? { id: n.id, title: n.taskTitle, tasks } : { id: n.id, tasks };
 }
 
@@ -417,6 +399,7 @@ export type { OnlineSearchHit };
 
 export interface SpaceIndexesOptions {
   onBuild?: (seconds: number) => void;
+  onSpaceUpdated?: (ownerId: string, seq: number) => void;
   cipher?: DataCipher;
   dataDir?: string;
   dbPath?: string;
@@ -504,6 +487,7 @@ export class SpaceIndexes {
       s.applyWorkerResult(msg);
       this.touchSpace(msg.ownerId, s);
       if (cold || msg.changed > 0) this.opts?.onBuild?.(msg.seconds);
+      if (msg.changed > 0) this.opts?.onSpaceUpdated?.(msg.ownerId, s.cursor);
       this.evict(msg.ownerId);
       if (this.jobsById.size === 0) this.worker?.unref();
       job.resolve();
@@ -914,6 +898,23 @@ export class SpaceIndexes {
       out[note.id] = { resolved, autoLinks };
     }
     return Object.keys(out).length ? out : undefined;
+  }
+
+  hasLoaded(ownerId: string): boolean {
+    return this.spaces.has(ownerId) || this.jobsByOwner.has(ownerId);
+  }
+
+  /** Returns the current graph stamp when every visible space of `userId` is already loaded and up to date */
+  graphStampIfWarm(userId: string): string | null {
+    const visible: { space: Space; only?: Set<string> }[] = [];
+    for (const v of this.store.visibleSpaces(userId)) {
+      const s = this.spaces.get(v.ownerId);
+      if (!s) return null;
+      const state = this.store.spaceState(v.ownerId);
+      if (state.maxSeq > s.cursor || state.count !== s.totalCount) return null;
+      visible.push({ space: s, only: v.only });
+    }
+    return this.stampOf(visible, 'graph');
   }
 
   /** A stamp of what the user sees: changes when a visible space takes a change or the visible notes change */

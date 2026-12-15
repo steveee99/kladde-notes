@@ -1,5 +1,5 @@
 import { openDB, DBSchema, IDBPDatabase } from 'idb';
-import type { CatalogMeta, GroupInfo, OnlineCompactCatalog, RemoteSnapshot, SharedFolder, SyncedNote } from '@kladde/shared';
+import type { CatalogMeta, GroupInfo, OnlineCompactCatalog, OnlineOp, RemoteSnapshot, SharedFolder, SyncedNote } from '@kladde/shared';
 
 /**
  * A note as seen in the catalog (online mode or offline): holds path, version, access and compact `meta`,
@@ -43,11 +43,26 @@ export interface PersistedCatalog {
   groups: GroupInfo[];
 }
 
+export interface QueuedOp {
+  id: string;
+  order: number;
+  op: OnlineOp;
+  createdAt: number;
+  rollback?: {
+    noteId: string;
+    content?: string;
+    meta?: CatalogMeta;
+    version?: number;
+    updatedAt?: number;
+  };
+}
+
 interface Schema extends DBSchema {
   notes: { key: string; value: LocalNote };
   meta: { key: string; value: unknown };
   uploads: { key: string; value: PendingUpload };
   catalog: { key: string; value: PersistedCatalog };
+  ops: { key: string; value: QueuedOp };
 }
 
 let dbPromise: Promise<IDBPDatabase<Schema>> | null = null;
@@ -57,7 +72,7 @@ let dbPromise: Promise<IDBPDatabase<Schema>> | null = null;
  * the notes the device has the text of (opened ones, unsaved edits) plus a compact `catalog` snapshot.
  */
 export function openLocalDb(userId: string, online = false): Promise<IDBPDatabase<Schema>> {
-  dbPromise = openDB<Schema>(online ? `kladde-online-${userId}` : `kladde-${userId}`, 3, {
+  dbPromise = openDB<Schema>(online ? `kladde-online-${userId}` : `kladde-${userId}`, 4, {
     upgrade(db, oldVersion) {
       if (oldVersion < 1) {
         db.createObjectStore('notes', { keyPath: 'id' });
@@ -67,6 +82,8 @@ export function openLocalDb(userId: string, online = false): Promise<IDBPDatabas
       if (oldVersion < 2) db.createObjectStore('uploads', { keyPath: 'id' });
       // 3: persistent compact catalog snapshot for instant warm start in online mode
       if (oldVersion < 3) db.createObjectStore('catalog');
+      // 4: queued online operations for optimistic immediate UI and offline support
+      if (oldVersion < 4) db.createObjectStore('ops', { keyPath: 'id' });
     },
   });
   return dbPromise;

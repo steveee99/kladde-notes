@@ -5,6 +5,7 @@ import { APP_VERSION, extractMentions, isAccent, isReleaseBump, isValidTag, norm
 import type { ActivityList, NotePerson, MyStorage, AttachmentInfo, AttachmentSearchResponse, CursorAnnounce, DailySettings, DeleteFilesResponse, Me, PresenceAnnounce, PushChange, TrashConflict, TrashList } from '@kladde/shared';
 import { Presence } from './Presence.js';
 import type { SpaceIndexes } from './online/SpaceIndex.js';
+import { executeOnlineOps, parseOnlineOpsRequest } from './online/ops.js';
 import { FILE_URL_RE, attachmentUsageMap } from './cliActions.js';
 import { GroupError, GroupStore } from './GroupStore.js';
 import type { ActivityStore } from './ActivityStore.js';
@@ -26,22 +27,47 @@ import { SiteError, type SiteStore } from './sites/SiteStore.js';
 
 /** Open event streams per user: a ping makes every device pull right away */
 export class LiveUpdates {
-  private readonly clients = new Map<string, Set<Response>>();
+  private readonly clients = new Map<string, Set<{ res: Response; clientId: string }>>();
+  private readonly viewing = new Map<string, string>();
   private readonly onConnectionChange: (() => void)[] = [];
 
   onChange(fn: () => void): void {
     this.onConnectionChange.push(fn);
   }
 
-  add(userId: string, res: Response): void {
+  add(userId: string, res: Response, clientId = ''): void {
     let set = this.clients.get(userId);
     if (!set) this.clients.set(userId, (set = new Set()));
-    set.add(res);
+    const entry = { res, clientId };
+    set.add(entry);
     this.onConnectionChange.forEach((fn) => fn());
     res.on('close', () => {
-      set!.delete(res);
+      set!.delete(entry);
+      if (set!.size === 0) this.clients.delete(userId);
+      if (clientId && ![...set!].some((c) => c.clientId === clientId)) {
+        this.viewing.delete(`${userId}:${clientId}`);
+      }
       this.onConnectionChange.forEach((fn) => fn());
     });
+  }
+
+  hasUser(userId: string): boolean {
+    return (this.clients.get(userId)?.size ?? 0) > 0;
+  }
+
+  setViewing(userId: string, clientId: string, noteId: string | null): void {
+    const key = `${userId}:${clientId}`;
+    if (noteId) this.viewing.set(key, noteId);
+    else this.viewing.delete(key);
+  }
+
+  viewingClients(userId: string, noteId: string): string[] {
+    const prefix = `${userId}:`;
+    const out: string[] = [];
+    for (const [key, openId] of this.viewing) {
+      if (openId === noteId && key.startsWith(prefix)) out.push(key.slice(prefix.length));
+    }
+    return out;
   }
 
   notify(userIds: Iterable<string>): void {
@@ -51,7 +77,17 @@ export class LiveUpdates {
   /** Any live event to all open streams of these users */
   send(userIds: Iterable<string>, event: string, data: unknown): void {
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const id of new Set(userIds)) for (const res of this.clients.get(id) ?? []) res.write(frame);
+    for (const id of new Set(userIds)) for (const c of this.clients.get(id) ?? []) c.res.write(frame);
+  }
+
+  /** Sends an event only to specific `clientId` streams of `userId` */
+  sendToClients(userId: string, clientIds: Iterable<string>, event: string, data: unknown): void {
+    const wanted = new Set(clientIds);
+    if (!wanted.size) return;
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const c of this.clients.get(userId) ?? []) {
+      if (c.clientId && wanted.has(c.clientId)) c.res.write(frame);
+    }
   }
 
   /** Users with an open stream and how many devices each has open */
@@ -229,7 +265,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
       // The device/tab is gone: it no longer has a note open
       if (clientId) presence.leave(req.user!.id, clientId);
     });
-    live.add(req.user!.id, res);
+    live.add(req.user!.id, res, clientId);
   });
 
   // Which note a device/tab has open (heartbeat); everybody who may see the note learns who is there
@@ -370,6 +406,25 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
     }
     res.json({ changed: notes.renameTag(req.user!.id, cleanFrom, cleanTo) });
   });
+
+  router.post(
+    '/online/ops',
+    express.json({ limit: '64kb' }),
+    handle((req, res) => {
+      if (!opts.spaces) {
+        res.status(404).json({ error: 'Nur im Online-Modus.' });
+        return;
+      }
+      const parsed = parseOnlineOpsRequest(req.body);
+      if (!parsed) {
+        res.status(400).json({ error: 'Ungültige Anfrage.' });
+        return;
+      }
+      const results = executeOnlineOps(notes, req.user!.id, parsed.ops);
+      if (parsed.single) res.json({ ...results[0], results });
+      else res.json({ results });
+    })
+  );
 
   // Online mode: links to a renamed note are rewritten on the server, in every note the user may edit
   router.post('/sync/relink', express.json({ limit: '16kb' }), (req, res) => {

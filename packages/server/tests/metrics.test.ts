@@ -161,6 +161,13 @@ describe('Prometheus metrics (#92)', () => {
       });
       expect(badRename.status).toBe(400);
 
+      const opsRes = await fetch(`${url}/api/online/ops`, {
+        method: 'POST',
+        headers: { Cookie: cookie, 'Content-Type': 'application/json', Origin: url },
+        body: JSON.stringify({ kind: 'tag.rename', from: 'alpha', to: 'beta' }),
+      });
+      expect(opsRes.status).toBe(200);
+
       const res = await fetch(`${url}/metrics`, { headers: { Authorization: `Bearer ${TOKEN}` } });
       expect(res.status).toBe(200);
       const text = await res.text();
@@ -172,6 +179,7 @@ describe('Prometheus metrics (#92)', () => {
       expect(text).toMatch(/kladde_online_request_seconds_count\{route="online_search"\} [1-9]\d*/);
       expect(text).toContain('kladde_online_request_seconds_count{route="online_backlinks"} 1');
       expect(text).toContain('kladde_online_request_seconds_count{route="online_tags_rename"} 2');
+      expect(text).toContain('kladde_online_request_seconds_count{route="online_ops"} 1');
       expect(text).not.toContain('secret-note-id-123');
       expect(text).not.toContain('Secret Note');
     } finally {

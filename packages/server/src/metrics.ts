@@ -63,6 +63,7 @@ export function onlineRouteGroup(method: string, path: string, light: boolean): 
   if (path === '/api/online/graph') return 'online_graph';
   if (path === '/api/online/query') return 'online_query';
   if (path === '/api/online/tags/rename' && method === 'POST') return 'online_tags_rename';
+  if (path === '/api/online/ops' && method === 'POST') return 'online_ops';
   return null;
 }
 

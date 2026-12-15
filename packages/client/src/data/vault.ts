@@ -1,5 +1,23 @@
 import { useSyncExternalStore } from 'react';
-import type { ActivityNews, CatalogMeta, FetchNotesResponse, NoteLinkHints, NotePerson, NotificationItem, NotificationList } from '@kladde/shared';
+import type {
+  ActivityNews,
+  CatalogDeltaEvent,
+  CatalogMeta,
+  DbProperty,
+  DbValue,
+  FetchNotesResponse,
+  IndexStampEvent,
+  NoteDeltaEvent,
+  NoteLinkHints,
+  NotePerson,
+  NotificationItem,
+  NotificationList,
+  OnlineOp,
+  OnlineOpResult,
+  TagRenameOp,
+  TaskDeltaEvent,
+  TicketSetField,
+} from '@kladde/shared';
 import { variablesOfFolder } from './variables';
 import {
   HUMAN_ACTOR,
@@ -76,6 +94,8 @@ import {
   linkFirstMention,
   renameWikiLinks,
   renameTag,
+  normalizeTag,
+  isValidTag,
   notesByTag,
   restoreTarget,
   setFrontmatter,
@@ -93,11 +113,16 @@ import {
   normalizeDueWords,
   splitPath,
   type TaskStatus,
+  parseTasks,
+  extractOnlineTaskNote,
   takeTaskBlock,
   appendTaskLines,
   setTaskMeta,
+  applyOnlineOpContent,
   merge3,
   newTicketContent,
+  setTicketFields,
+  setCell,
   checklistOf,
   parseProject,
   type Database,
@@ -124,12 +149,16 @@ import {
 import { api, ApiError, restoreTrash, restoreTrashBatch } from '../lib/api';
 import { changeTask } from '../lib/taskChange';
 import { compareText, getLang, locale, t } from '../lib/i18n';
-import { effectiveMaxCached } from '../lib/prefs';
+import { effectiveMaxCached, getCompleteParents } from '../lib/prefs';
 import { isReadOnly } from '../lib/readOnly';
 import { HOME_LAYOUT_SETTING, normalizeHomeLayout, type HomeLayout } from '../lib/homeLayout';
 import { clientId, presence } from '../lib/presence';
 import { tabIds } from '../lib/tabs';
-import { LocalDb, LocalNote, CatalogNote, openLocalDb, type PersistedCatalog } from './db';
+import { showToast } from '../lib/toast';
+import { LocalDb, LocalNote, CatalogNote, openLocalDb, type PersistedCatalog, type QueuedOp } from './db';
+import { onlineTasks } from './onlineTasks';
+import { onlineGraph } from './onlineGraph';
+import { onlineQueries } from './onlineQueries';
 import { welcomeNotes } from './welcome';
 
 /** Notes fetched with their text per request */
@@ -251,6 +280,14 @@ class Vault {
     byTitle: Map<string, string>;
   } | null = null;
   private recentCache: { version: number; includeMemory: boolean; limit: number; items: CatalogNote[] } | null = null;
+  private pendingOps: QueuedOp[] = [];
+  private opOrder = 0;
+  private flushingOps: Promise<void> | null = null;
+  private flushOpsAgain = false;
+  private sseOpened = false;
+  private catalogSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  private indexStamp = 0;
+  private indexStampListeners = new Set<() => void>();
   onUnauthorized: () => void = () => {};
   onBeforeFlush: () => void = () => {};
 
@@ -258,6 +295,13 @@ class Vault {
     this.listeners.add(l);
     return () => this.listeners.delete(l);
   };
+
+  subscribeIndexStamp = (l: () => void) => {
+    this.indexStampListeners.add(l);
+    return () => this.indexStampListeners.delete(l);
+  };
+
+  getIndexStamp = () => this.indexStamp;
 
   getVersion = () => this.version;
 
@@ -342,15 +386,18 @@ class Vault {
     const db = await openLocalDb(userId, this.online);
     if (this.userId !== userId) return;
     this.db = db;
-    const [storedNotes, snapshot, storedShared, storedGroups, storedCursor, storedSpaceSig] = await Promise.all([
+    const [storedNotes, snapshot, storedShared, storedGroups, storedCursor, storedSpaceSig, storedOps] = await Promise.all([
       this.db.getAll('notes'),
       this.online ? this.db.get('catalog', 'snapshot') : Promise.resolve(undefined),
       this.db.get('meta', 'sharedFolders'),
       this.db.get('meta', 'groups'),
       this.online ? this.db.get('meta', 'cursor') : Promise.resolve(undefined),
       this.online ? this.db.get('meta', 'spaceSig') : Promise.resolve(undefined),
+      this.online ? this.db.getAll('ops') : Promise.resolve([] as QueuedOp[]),
     ]);
     if (this.userId !== userId) return;
+    this.pendingOps = [...storedOps].sort((a, b) => a.order - b.order);
+    this.opOrder = this.pendingOps.reduce((m, o) => Math.max(m, o.order), 0);
     if (snapshot?.catalog) {
       for (const s of decodeCompactCatalog(snapshot.catalog)) {
         if (!s.deleted) this.setEntry(catalogFromSynced(s));
@@ -387,8 +434,18 @@ class Vault {
       clearTimeout(this.prefetchTimer);
       this.prefetchTimer = null;
     }
+    if (this.catalogSaveTimer) {
+      clearTimeout(this.catalogSaveTimer);
+      this.catalogSaveTimer = null;
+    }
     this.events?.close();
     this.events = null;
+    this.sseOpened = false;
+    this.pendingOps = [];
+    this.opOrder = 0;
+    this.flushingOps = null;
+    this.flushOpsAgain = false;
+    this.indexStampListeners.clear();
     presence.reset();
     this.notes.clear();
     this.fullIds.clear();
@@ -427,12 +484,31 @@ class Vault {
   private onPageHide = () => this.flushKeepalive();
   kick = () => void this.sync();
 
-  /** Flushes dirty notes immediately with keepalive so closing the app window persists edits to SQLite */
+  /** Flushes dirty notes and queued online ops with keepalive so closing the app window persists edits to SQLite */
   flushKeepalive() {
     try {
       this.onBeforeFlush();
     } catch {
       // ignore editor flush issues during unload
+    }
+    if (this.catalogSaveTimer) {
+      clearTimeout(this.catalogSaveTimer);
+      this.catalogSaveTimer = null;
+      void this.flushCatalogSave();
+    }
+    if (this.online && this.pendingOps.length > 0) {
+      const opBody = JSON.stringify({ ops: this.pendingOps.map((q) => q.op) });
+      if (opBody.length <= 60_000 && typeof fetch === 'function') {
+        void fetch('/api/online/ops', {
+          method: 'POST',
+          keepalive: true,
+          credentials: 'same-origin',
+          headers: { 'Content-Type': 'application/json' },
+          body: opBody,
+        }).catch(() => {});
+      } else {
+        void this.sync();
+      }
     }
     const changes = [...this.notes.values()].filter((n) => n.dirty).map(toChange);
     if (!changes.length) return;
@@ -453,6 +529,7 @@ class Vault {
 
   private connectEvents() {
     if (typeof EventSource === 'undefined') return;
+    this.sseOpened = false;
     this.events = new EventSource(`/api/events?client=${clientId}`);
     this.events.addEventListener('changed', this.kick);
     this.events.addEventListener('hello', presence.reconnected);
@@ -465,7 +542,44 @@ class Vault {
         // malformed event: ignore
       }
     });
-    this.events.addEventListener('hello', () => void this.loadNotifications());
+    this.events.addEventListener('hello', () => {
+      const reconnected = this.sseOpened;
+      this.sseOpened = true;
+      void this.loadNotifications();
+      if (reconnected) this.kick();
+    });
+    this.events.addEventListener('note-delta', (e) => {
+      try {
+        void this.applyNoteDelta(JSON.parse((e as MessageEvent<string>).data) as NoteDeltaEvent);
+      } catch {
+        // malformed event: ignore
+      }
+    });
+    this.events.addEventListener('catalog-delta', (e) => {
+      try {
+        void this.applyCatalogDelta(JSON.parse((e as MessageEvent<string>).data) as CatalogDeltaEvent);
+      } catch {
+        // malformed event: ignore
+      }
+    });
+    this.events.addEventListener('task-delta', (e) => {
+      try {
+        onlineTasks.applyDelta(JSON.parse((e as MessageEvent<string>).data) as TaskDeltaEvent);
+      } catch {
+        // malformed event: ignore
+      }
+    });
+    this.events.addEventListener('index-stamp', (e) => {
+      try {
+        const data = JSON.parse((e as MessageEvent<string>).data) as IndexStampEvent;
+        this.indexStamp++;
+        this.indexStampListeners.forEach((l) => l());
+        onlineGraph.onIndexStamp(data.graphStamp);
+        onlineQueries.onIndexStamp();
+      } catch {
+        // malformed event: ignore
+      }
+    });
     this.events.addEventListener('notification', () => void this.loadNotifications());
     this.events.addEventListener('comments', (e) => {
       try {
@@ -489,6 +603,369 @@ class Vault {
         // malformed event: ignore
       }
     });
+  }
+
+  private scheduleCatalogSave(): void {
+    if (!this.online || !this.db) return;
+    if (this.catalogSaveTimer) clearTimeout(this.catalogSaveTimer);
+    this.catalogSaveTimer = setTimeout(() => {
+      this.catalogSaveTimer = null;
+      void this.flushCatalogSave();
+    }, 1500);
+  }
+
+  private async flushCatalogSave(): Promise<void> {
+    if (!this.online || !this.db || this.memCursor === null) return;
+    const catalogNotes: SyncedNote[] = [];
+    for (const n of this.notes.values()) {
+      if (!n.deleted && !n.path.startsWith(SYSTEM_PREFIX)) catalogNotes.push(toSyncedCatalog(n));
+    }
+    const snapshot: PersistedCatalog = {
+      catalog: encodeCompactCatalog(catalogNotes),
+      cursor: this.memCursor,
+      spaceSig: this.spaceSig,
+      sharedFolders: this.sharedFolders,
+      groups: this.groups,
+    };
+    const tx = this.db.transaction(['catalog', 'meta'], 'readwrite');
+    await Promise.all([
+      tx.objectStore('catalog').put(snapshot, 'snapshot'),
+      tx.objectStore('meta').put(this.memCursor, 'cursor'),
+      tx.done,
+    ]);
+  }
+
+  private async applyNoteDelta(delta: NoteDeltaEvent): Promise<void> {
+    if (!this.online || !this.ready || !this.db) return;
+    const server = delta.note;
+    const local = this.notes.get(server.id);
+    if (local && local.version > server.version) return;
+    if (local && local.version === server.version && !local.dirty) {
+      if (
+        isLocalNote(local) &&
+        local.content === server.content &&
+        local.versioning === server.versioning &&
+        (local.releases?.length ?? 0) === (server.releases?.length ?? 0)
+      ) {
+        return;
+      }
+    }
+    if (!local || !local.dirty) {
+      const cachedAt = local && isLocalNote(local) ? local.cachedAt : Date.now();
+      await this.storeMany([fromSynced(server, cachedAt ? { cachedAt } : {})]);
+      return;
+    }
+    if (isLocalNote(local)) {
+      const base = local.base ?? local.content;
+      const merged = merge3(base, local.content, server.content);
+      if (merged.clean) {
+        await this.put(
+          fromSynced(server, {
+            content: merged.text,
+            path: local.path,
+            dirty: true,
+            base: server.content,
+            basePath: server.path,
+            ...(local.cachedAt ? { cachedAt: local.cachedAt } : {}),
+          })
+        );
+        this.schedule(250);
+      } else {
+        await this.resolveConflict(local, server);
+      }
+    }
+  }
+
+  private async applyCatalogDelta(delta: CatalogDeltaEvent): Promise<void> {
+    if (!this.online || !this.ready || !this.db) return;
+    let pathChanged = false;
+    let specialChanged = false;
+    const toStore: (CatalogNote | LocalNote)[] = [];
+    const toRemove: string[] = [];
+    const toRevalidate: string[] = [];
+
+    for (const id of delta.revoked ?? []) {
+      if (this.notes.has(id)) {
+        this.deleteEntry(id);
+        toRemove.push(id);
+        pathChanged = true;
+      }
+    }
+
+    for (const server of delta.notes) {
+      const local = this.notes.get(server.id);
+      if (server.deleted) {
+        if (local && !local.dirty) {
+          this.deleteEntry(server.id);
+          toRemove.push(server.id);
+          pathChanged = true;
+        } else if (local?.dirty) {
+          await this.resolveConflict(local, server);
+        }
+        continue;
+      }
+      if (local && local.version > server.version) continue;
+      if (!local || local.path !== server.path) pathChanged = true;
+      if (isSchemaPath(server.path) || isVariablesPath(server.path) || isNoteTypePath(server.path) || isHabitsPath(server.path)) {
+        specialChanged = true;
+      }
+      if (local && isLocalNote(local)) {
+        if (local.version < server.version) toRevalidate.push(server.id);
+        continue;
+      }
+      if (server.partial) {
+        this.setEntry(catalogFromSynced(server));
+      } else {
+        toStore.push(fromSynced(server));
+      }
+    }
+
+    if (toStore.length || toRemove.length) {
+      await this.storeMany(toStore, toRemove);
+    } else if (delta.notes.length || (delta.revoked?.length ?? 0) > 0) {
+      if (pathChanged) this.pathStamp++;
+      this.emit();
+    }
+
+    if (delta.cursor > (this.memCursor ?? 0)) {
+      this.memCursor = delta.cursor;
+      this.lastSeq = delta.cursor;
+    }
+    this.scheduleCatalogSave();
+
+    for (const id of toRevalidate) void this.revalidate(id);
+    if (specialChanged) {
+      void this.loadDatabaseFolders();
+      void this.loadVariableNotes();
+    }
+  }
+
+  private async applyTagRenameDeltas(res: Extract<OnlineOpResult, { status: 'ok'; kind: 'tag.rename' }>): Promise<void> {
+    if (!this.db) return;
+    const toStore: LocalNote[] = [];
+    const toRevalidate: string[] = [];
+    const taskDeltas: { id: string; title?: string; tasks: NonNullable<(typeof res.deltas)[number]['tasks']> }[] = [];
+    for (const d of res.deltas) {
+      const local = this.notes.get(d.id);
+      if (local && !local.dirty) {
+        if (isLocalNote(local)) {
+          toRevalidate.push(d.id);
+        } else {
+          this.setEntry({ ...local, version: d.version, updatedAt: d.updatedAt, meta: d.meta });
+        }
+      }
+      if (d.tasks) taskDeltas.push({ id: d.id, ...(d.taskTitle ? { title: d.taskTitle } : {}), tasks: d.tasks });
+    }
+    if (res.seq > (this.memCursor ?? 0)) {
+      this.memCursor = res.seq;
+      this.lastSeq = res.seq;
+    }
+    if (toStore.length) await this.storeMany(toStore);
+    else if (res.deltas.length) this.emit();
+    if (taskDeltas.length) onlineTasks.applyDelta({ cursor: res.seq, notes: taskDeltas });
+    this.scheduleCatalogSave();
+    if (toRevalidate.length) await Promise.all(toRevalidate.map((id) => this.revalidate(id)));
+  }
+
+  private readonly opPrevTasks = new Map<string, ReturnType<typeof onlineTasks.optimisticToggle>>();
+
+  private async enqueueOnlineOp(op: Exclude<OnlineOp, TagRenameOp>, opts?: { dbProperty?: DbProperty }): Promise<void> {
+    if (!this.db || isReadOnly()) return;
+    const note = this.notes.get(op.noteId);
+    if (!note || note.deleted || note.access === 'read') return;
+
+    const isOffline = !this.standalone && typeof navigator !== 'undefined' && navigator.onLine === false;
+    if (isOffline && !isLocalNote(note)) {
+      showToast(t('online.offlineUnloaded'), 'warn');
+      return;
+    }
+
+    let rollback: QueuedOp['rollback'];
+    let updatedLocal: LocalNote | null = null;
+    let prevTasks: ReturnType<typeof onlineTasks.optimisticToggle>;
+
+    if (isLocalNote(note)) {
+      rollback = { noteId: note.id, content: note.content, meta: note.meta, version: note.version, updatedAt: note.updatedAt };
+      const applied = applyOnlineOpContent(note.content, op, { dbProperty: opts?.dbProperty });
+      if (!applied.ok) {
+        showToast(t('online.opConflict'), 'warn');
+        return;
+      }
+      if (applied.content === note.content) return;
+      updatedLocal = withMeta({ ...note, content: applied.content, updatedAt: Date.now() });
+      this.setEntry(updatedLocal);
+      if (op.kind === 'task.toggle') {
+        if (onlineTasks.notes.has(note.id)) prevTasks = onlineTasks.optimisticToggle(note.id, op.line, op.text, op.status);
+        else onlineTasks.applyDelta({ notes: [extractOnlineTaskNote(note.id, applied.content)] });
+      }
+    } else {
+      rollback = { noteId: note.id, meta: note.meta, version: note.version, updatedAt: note.updatedAt };
+      if (op.kind === 'task.toggle') {
+        prevTasks = onlineTasks.optimisticToggle(op.noteId, op.line, op.text, op.status);
+        const curTask = onlineTasks.notes.get(op.noteId);
+        if (curTask) {
+          const total = curTask.tasks.length;
+          const open = curTask.tasks.filter((tk) => tk[1] !== 'done').length;
+          this.setEntry({ ...note, meta: { ...note.meta, tasks: { open, total } } });
+        }
+      }
+    }
+
+    const queued: QueuedOp = { id: newId(), order: ++this.opOrder, op, createdAt: Date.now(), rollback };
+    if (prevTasks) this.opPrevTasks.set(queued.id, prevTasks);
+    this.pendingOps.push(queued);
+    this.emit();
+
+    const storeNames: ('ops' | 'notes')[] = updatedLocal ? ['ops', 'notes'] : ['ops'];
+    const tx = this.db.transaction(storeNames, 'readwrite');
+    const writes: Promise<unknown>[] = [tx.objectStore('ops').put(queued)];
+    if (updatedLocal) writes.push(tx.objectStore('notes').put(updatedLocal));
+    writes.push(tx.done);
+    await Promise.all(writes);
+
+    if (isOffline) {
+      this.setState('offline');
+      return;
+    }
+    await this.flushOps();
+  }
+
+  private flushOps(): Promise<void> {
+    if (this.flushingOps) {
+      this.flushOpsAgain = true;
+      return this.flushingOps;
+    }
+    this.flushingOps = this.runFlushOps().finally(() => {
+      this.flushingOps = null;
+      if (this.flushOpsAgain) {
+        this.flushOpsAgain = false;
+        void this.flushOps();
+      }
+    });
+    return this.flushingOps;
+  }
+
+  private async runFlushOps(): Promise<void> {
+    while (this.pendingOps.length > 0 && this.db) {
+      if (!this.standalone && typeof navigator !== 'undefined' && navigator.onLine === false) {
+        this.setState('offline');
+        break;
+      }
+      const batch = this.pendingOps.slice(0, 50);
+      try {
+        const res = await api<{ results: OnlineOpResult[] }>('/online/ops', {
+          method: 'POST',
+          json: { ops: batch.map((q) => q.op) },
+        });
+        const results = res.results ?? [];
+        const tx = this.db.transaction(['ops', 'notes'], 'readwrite');
+        const opsStore = tx.objectStore('ops');
+        const notesStore = tx.objectStore('notes');
+        const pendingPromises: Promise<unknown>[] = [];
+
+        for (let i = 0; i < batch.length; i++) {
+          const q = batch[i];
+          const r = results[i];
+          this.pendingOps = this.pendingOps.filter((item) => item.id !== q.id);
+          pendingPromises.push(opsStore.delete(q.id));
+          const prevTasks = this.opPrevTasks.get(q.id);
+          this.opPrevTasks.delete(q.id);
+          if (!r) continue;
+
+          if (r.status === 'ok' && r.kind === 'tag.rename') {
+            await this.applyTagRenameDeltas(r);
+            continue;
+          }
+          if (r.status === 'ok') {
+            const local = this.notes.get(r.noteId);
+            if (local) {
+              if (isLocalNote(local)) {
+                let nextContent = local.content;
+                if (r.content !== undefined) {
+                  if (local.dirty) {
+                    const merged = merge3(local.base ?? local.content, local.content, r.content);
+                    nextContent = merged.clean ? merged.text : r.content;
+                  } else {
+                    nextContent = r.content;
+                  }
+                }
+                const updated: LocalNote = withMeta({
+                  ...local,
+                  content: nextContent,
+                  version: r.version,
+                  updatedAt: r.updatedAt,
+                  meta: r.meta,
+                });
+                this.setEntry(updated);
+                pendingPromises.push(notesStore.put(updated));
+              } else {
+                this.setEntry({ ...local, version: r.version, updatedAt: r.updatedAt, meta: r.meta });
+              }
+            }
+            if (r.tasks !== undefined) {
+              onlineTasks.applyDelta({
+                cursor: r.seq,
+                notes: [{ id: r.noteId, ...(r.taskTitle ? { title: r.taskTitle } : {}), tasks: r.tasks }],
+              });
+            }
+            if (r.seq > (this.memCursor ?? 0)) {
+              this.memCursor = r.seq;
+              this.lastSeq = r.seq;
+            }
+          } else {
+            if (r.status === 'forbidden') showToast(t('online.opForbidden'), 'warn');
+            else if (r.status === 'conflict') showToast(t('online.opConflict'), 'warn');
+
+            const local = this.notes.get(r.noteId);
+            if (local && r.serverVersion !== undefined && r.serverUpdatedAt !== undefined && r.serverMeta) {
+              if (isLocalNote(local) && r.serverContent !== undefined) {
+                const restored: LocalNote = withMeta({
+                  ...local,
+                  content: r.serverContent,
+                  version: r.serverVersion,
+                  updatedAt: r.serverUpdatedAt,
+                  meta: r.serverMeta,
+                  dirty: false,
+                });
+                this.setEntry(restored);
+                pendingPromises.push(notesStore.put(restored));
+                onlineTasks.applyDelta({ notes: [extractOnlineTaskNote(r.noteId, r.serverContent)] });
+              } else if (!isLocalNote(local)) {
+                this.setEntry({ ...local, version: r.serverVersion, updatedAt: r.serverUpdatedAt, meta: r.serverMeta });
+                if (prevTasks) onlineTasks.restoreNote(r.noteId, prevTasks);
+              }
+            } else if (local && q.rollback) {
+              if (isLocalNote(local) && q.rollback.content !== undefined) {
+                const restored: LocalNote = withMeta({
+                  ...local,
+                  content: q.rollback.content,
+                  version: q.rollback.version ?? local.version,
+                  updatedAt: q.rollback.updatedAt ?? local.updatedAt,
+                  dirty: false,
+                });
+                this.setEntry(restored);
+                pendingPromises.push(notesStore.put(restored));
+              } else if (!isLocalNote(local) && q.rollback.meta) {
+                this.setEntry({ ...local, meta: q.rollback.meta });
+              }
+              if (prevTasks) onlineTasks.restoreNote(r.noteId, prevTasks);
+            }
+          }
+        }
+        pendingPromises.push(tx.done);
+        await Promise.all(pendingPromises);
+        this.emit();
+        this.scheduleCatalogSave();
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 401) {
+          this.setState('error', t('common.signedOutError'));
+          this.onUnauthorized();
+          break;
+        }
+        this.setState('offline');
+        break;
+      }
+    }
   }
 
   // ------------------------------------------------------------------ online mode
@@ -890,7 +1367,7 @@ class Vault {
   pendingCount(): number {
     let n = 0;
     for (const note of this.notes.values()) if (note.dirty) n++;
-    return n;
+    return n + this.pendingOps.length;
   }
 
   private foldersNoteId() {
@@ -1310,10 +1787,19 @@ class Vault {
   async renameTag(from: string, to: string): Promise<number> {
     if (isReadOnly()) return 0;
     if (this.online) {
+      const cleanFrom = normalizeTag(from);
+      const cleanTo = normalizeTag(to);
+      if (!cleanFrom || !cleanTo || cleanFrom === cleanTo || !isValidTag(cleanFrom) || !isValidTag(cleanTo)) return 0;
       await this.sync();
-      const { changed } = await api<{ changed: number }>('/online/tags/rename', { method: 'POST', json: { from, to } });
-      if (changed > 0) await this.sync();
-      return changed;
+      const res = await api<OnlineOpResult & { results?: OnlineOpResult[] }>('/online/ops', {
+        method: 'POST',
+        json: { kind: 'tag.rename', from: cleanFrom, to: cleanTo },
+      });
+      if (res.status === 'ok' && res.kind === 'tag.rename') {
+        await this.applyTagRenameDeltas(res);
+        return res.changed;
+      }
+      return 0;
     }
     let changed = 0;
     for (const entry of this.ownNotes()) {
@@ -1453,8 +1939,42 @@ class Vault {
   }
 
   async setFrontmatter(id: string, updates: Record<string, string | null>) {
+    if (this.online) {
+      const note = this.notes.get(id);
+      if (note && !note.dirty && note.version > 0) {
+        return this.enqueueOnlineOp({ kind: 'frontmatter.set', noteId: id, updates, baseVersion: note.version });
+      }
+    }
     const note = await this.withText(id);
     if (note) await this.update(id, { content: setFrontmatter(note.content, updates) });
+  }
+
+  async setDbCell(id: string, prop: DbProperty, value: DbValue): Promise<void> {
+    if (this.online) {
+      const note = this.notes.get(id);
+      if (note && !note.dirty && note.version > 0) {
+        return this.enqueueOnlineOp(
+          { kind: 'db.setCell', noteId: id, property: prop.name, propertyType: prop.type, value, baseVersion: note.version },
+          { dbProperty: prop }
+        );
+      }
+    }
+    const note = await this.withText(id);
+    if (note) await this.update(id, { content: setCell(note.content, prop, value) });
+  }
+
+  async setTicketFields(
+    id: string,
+    fields: Partial<Record<TicketSetField, string | number | string[] | null>>
+  ): Promise<void> {
+    if (this.online) {
+      const note = this.notes.get(id);
+      if (note && !note.dirty && note.version > 0) {
+        return this.enqueueOnlineOp({ kind: 'ticket.set', noteId: id, fields, baseVersion: note.version });
+      }
+    }
+    const note = await this.withText(id);
+    if (note) await this.update(id, { content: setTicketFields(note.content, fields) });
   }
 
   /** Converts a single-file project (`<projects>/<Name>.md`) into a folder project (`<projects>/<Name>/Home.md`) */
@@ -2077,12 +2597,45 @@ class Vault {
     if (note) await this.update(id, { content: setTaskMeta(note.content, line, meta) });
   }
 
-  async toggleTask(id: string, line: number): Promise<void> {
+  async toggleTask(id: string, line: number, text?: string): Promise<void> {
+    if (this.online) {
+      const note = this.notes.get(id);
+      if (note && !note.dirty && note.version > 0) {
+        const taskText = text ?? (isLocalNote(note) ? parseTasks(note.content).find((t) => t.line === line)?.text : undefined);
+        if (taskText !== undefined) {
+          return this.enqueueOnlineOp({
+            kind: 'task.toggle',
+            noteId: id,
+            line,
+            text: taskText,
+            completeParents: getCompleteParents(),
+            baseVersion: note.version,
+          });
+        }
+      }
+    }
     const note = await this.withText(id);
     if (note) await this.update(id, { content: changeTask(note.content, line) });
   }
 
-  async setTaskStatus(id: string, line: number, status: TaskStatus): Promise<void> {
+  async setTaskStatus(id: string, line: number, status: TaskStatus, text?: string): Promise<void> {
+    if (this.online) {
+      const note = this.notes.get(id);
+      if (note && !note.dirty && note.version > 0) {
+        const taskText = text ?? (isLocalNote(note) ? parseTasks(note.content).find((t) => t.line === line)?.text : undefined);
+        if (taskText !== undefined) {
+          return this.enqueueOnlineOp({
+            kind: 'task.toggle',
+            noteId: id,
+            line,
+            text: taskText,
+            status,
+            completeParents: getCompleteParents(),
+            baseVersion: note.version,
+          });
+        }
+      }
+    }
     const note = await this.withText(id);
     if (note) await this.update(id, { content: changeTask(note.content, line, status) });
   }
@@ -2329,6 +2882,7 @@ class Vault {
     }
     this.setState('syncing');
     try {
+      if (this.online && this.pendingOps.length > 0) await this.flushOps();
       await this.push();
       const firstPull = this.online ? this.memCursor === null && this.notes.size === 0 : (await this.db.get('meta', 'cursor')) === undefined;
       await this.pull();

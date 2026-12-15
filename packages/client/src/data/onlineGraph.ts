@@ -46,6 +46,13 @@ class OnlineGraphStore {
 
   get = () => this.state;
 
+  onIndexStamp(graphStamp?: string): void {
+    if (this.listeners.size === 0) return;
+    if (graphStamp && graphStamp === this.stamp) return;
+    this.askedFor = undefined;
+    this.want();
+  }
+
   private set(next: Partial<OnlineGraphState>) {
     this.state = { ...this.state, ...next };
     this.listeners.forEach((l) => l());

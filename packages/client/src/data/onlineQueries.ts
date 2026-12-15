@@ -89,6 +89,12 @@ class OnlineQueryStore {
   private entries = new Map<string, Entry>();
   private user = '';
 
+  onIndexStamp(): void {
+    if (this.entries.size === 0) return;
+    for (const entry of this.entries.values()) entry.askedFor = undefined;
+    vault.refreshViews();
+  }
+
   /** The block's answer, `loading` (with optional `progress`) until the first one came; asks the server once per sync */
   get(src: string): Answer | { loading: true; progress?: number } {
     const user = vault.localDb()?.userId ?? '';

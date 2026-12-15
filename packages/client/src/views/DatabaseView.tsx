@@ -13,7 +13,6 @@ import {
   newDatabaseNoteContent,
   parseDatabase,
   readFrontmatterYaml,
-  setCell,
   setFrontmatterValues,
   splitPath,
   writeDatabase,
@@ -50,8 +49,7 @@ function rowText(row: DbRow, text: string): string {
 /** One typed, editable cell; changes go straight into the note's frontmatter */
 function Cell({ row, prop, canEdit }: { row: DbRow; prop: DbProperty; canEdit: boolean }) {
   const save = (v: DbValue) => {
-    const note = vault.full(row.noteId);
-    if (note) void vault.update(note.id, { content: setCell(note.content, prop, v) });
+    void vault.setDbCell(row.noteId, prop, v);
   };
   return <PropertyField prop={prop} value={row.values[prop.name]} label={`${prop.name}: ${row.title}`} canEdit={canEdit} onSave={save} fill={(text) => rowText(row, text)} />;
 }
@@ -125,10 +123,9 @@ function BoardView({ db, view, rows, canEdit }: { db: Database; view: DbView; ro
           onDragOver={(e) => canEdit && e.dataTransfer.types.includes('application/x-kladde-card') && e.preventDefault()}
           onDrop={(e) => {
             const id = e.dataTransfer.getData('application/x-kladde-card');
-            const note = id ? vault.full(id) : undefined;
-            if (!note || !canEdit) return;
+            if (!id || !canEdit) return;
             e.preventDefault();
-            void vault.update(id, { content: setCell(note.content, group, lane.value || null) });
+            void vault.setDbCell(id, group, lane.value || null);
           }}
         >
           <div className="wz-lane-head">

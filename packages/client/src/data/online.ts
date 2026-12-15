@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { GraphEdge, GraphNode, OnlineBuildingResponse } from '@kladde/shared';
 import { api } from '../lib/api';
 import { vault } from './vault';
@@ -53,6 +53,7 @@ export async function pollOnline<T>(
 export function useOnlineBacklinks(id: string, enabled: boolean, depth = 0): OnlineLinks | null {
   const [links, setLinks] = useState<{ id: string; depth: number; value: OnlineLinks } | null>(null);
   const stamp = vault.lastSync;
+  const indexStamp = useSyncExternalStore(vault.subscribeIndexStamp, vault.getIndexStamp);
   useEffect(() => {
     if (!enabled || !vault.online) return;
     const ctrl = new AbortController();
@@ -77,6 +78,6 @@ export function useOnlineBacklinks(id: string, enabled: boolean, depth = 0): Onl
       live = false;
       ctrl.abort();
     };
-  }, [id, enabled, stamp, depth]);
+  }, [id, enabled, stamp, indexStamp, depth]);
   return links?.id === id && links.depth === depth ? links.value : null;
 }

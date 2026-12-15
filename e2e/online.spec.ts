@@ -99,7 +99,7 @@ test('shows tasks from the server and database folders with their rows', async (
   await page.goto('/tasks');
   await expectSynced(page);
 
-  // The task's note was never opened: the row comes from the server's index, ticking it loads the note and writes it
+  // The task's note was never opened: the row comes from the server's index, ticking it uses POST /api/online/ops without loading the note
   const row = page.getByText(`Aufgabe vom Server ${tag}`);
   await expect(row).toBeVisible({ timeout: 15_000 });
   const held = await page.evaluate(
@@ -117,6 +117,19 @@ test('shows tasks from the server and database folders with their rows', async (
   expect(held).toBe(false);
   await page.getByRole('checkbox', { name: `Aufgabe vom Server ${tag}` }).first().click();
   await expectOnServer(api, notes[0].id, `- [x] Aufgabe vom Server ${tag}`);
+  const heldAfter = await page.evaluate(
+    async ({ dbName, noteId }) =>
+      new Promise<boolean>((resolve) => {
+        const open = indexedDB.open(dbName);
+        open.onsuccess = () => {
+          const req = open.result.transaction('notes').objectStore('notes').get(noteId);
+          req.onsuccess = () => resolve(!!req.result);
+          req.onerror = () => resolve(false);
+        };
+      }),
+    { dbName: `kladde-online-${me.id}`, noteId: notes[0].id }
+  );
+  expect(heldAfter).toBe(false);
 
   // The database folder's notes are on the device: the table shows the row's value
   await page.goto(`/f/${encodeURIComponent(folder)}`);
@@ -383,4 +396,91 @@ test('Phase 3: warm reload uses persistent catalog delta sync and decorates magi
   await expect(editor(page)).toContainText(`Text mentioning ${targetTitle} here.`);
   await expect(editor(page).locator('[data-autolink-target]')).toContainText(targetTitle, { timeout: 10_000 });
   await context.close();
+});
+
+// Phase 4: typed ops, offline op queue on opened notes, and live note-delta SSE
+test('applies typed ops without loading, queues offline ops, and receives live note-delta SSE', async ({ page, context }) => {
+  const api = page.request;
+
+  const tag = uid();
+  const now = Date.now();
+  const id = (n: number) => `onl4${tag.replace(/[^A-Za-z0-9]/g, '')}${n}`.slice(0, 40);
+  const taskNoteId = id(1);
+  const openNoteId = id(2);
+  const res = await api.post('/api/sync', {
+    data: {
+      changes: [
+        { id: taskNoteId, baseVersion: 0, path: `Inbox/OpTasks ${tag}.md`, content: `# Tasks\n\n- [ ] Phase4 task ${tag}\n`, deleted: false, createdAt: now, updatedAt: now },
+        { id: openNoteId, baseVersion: 0, path: `Inbox/LiveNote ${tag}.md`, content: `# Live ${tag}\n\n- [ ] Opened task ${tag}\n`, deleted: false, createdAt: now, updatedAt: now },
+      ],
+    },
+  });
+  expect(res.ok()).toBe(true);
+
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('kladde_lang', 'en'));
+
+  const opRequests: string[] = [];
+  const noteFetchRequests: string[] = [];
+  page.on('request', (req) => {
+    const u = req.url();
+    if (u.includes('/api/online/ops') && req.method() === 'POST') opRequests.push(u);
+    if (u.includes('/api/sync/notes') && req.method() === 'POST') noteFetchRequests.push(u);
+  });
+
+  // 1. Ticking an unloaded task sends POST /api/online/ops without POST /api/sync/notes
+  await page.goto('/tasks');
+  await expectSynced(page);
+  const box = page.getByRole('checkbox', { name: `Phase4 task ${tag}` }).first();
+  await expect(box).toBeVisible({ timeout: 15_000 });
+  const fetchesBefore = noteFetchRequests.length;
+  await box.click();
+  await expect.poll(() => opRequests.length, { timeout: 5_000 }).toBeGreaterThan(0);
+  expect(noteFetchRequests.length).toBe(fetchesBefore);
+  await expectOnServer(api, taskNoteId, `- [x] Phase4 task ${tag}`);
+
+  // 2. Open a note, go offline, toggle its task, and verify reconnect flushes the queued op
+  await page.goto(`/n/${openNoteId}`);
+  await expect(editor(page)).toContainText(`Opened task ${tag}`);
+
+  // Wait for presence SSE registration before testing live note-delta
+  await page.waitForTimeout(300);
+
+  // 3. Live open-note note-delta: another API client updates the note; editor updates via SSE without GET /api/sync
+  const syncPulls: string[] = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/sync?')) syncPulls.push(req.url());
+  });
+  const push2 = await api.post('/api/sync', {
+    data: {
+      changes: [
+        {
+          id: openNoteId,
+          baseVersion: 1,
+          path: `Inbox/LiveNote ${tag}.md`,
+          content: `# Live ${tag}\n\n- [ ] Opened task ${tag}\nUpdated via SSE ${tag}\n`,
+          deleted: false,
+          createdAt: now,
+          updatedAt: now + 1000,
+        },
+      ],
+    },
+  });
+  expect(push2.ok()).toBe(true);
+  await expect(editor(page)).toContainText(`Updated via SSE ${tag}`, { timeout: 10_000 });
+  expect(syncPulls.length).toBe(0);
+
+  // 4. Offline op queueing on the opened note (note is already cached in IDB `notes`)
+  await page.goto('/tasks');
+  const openBox = page.getByRole('checkbox', { name: `Opened task ${tag}` }).first();
+  await expect(openBox).toBeVisible({ timeout: 10_000 });
+  await context.setOffline(true);
+  const opsBeforeOffline = opRequests.length;
+  await openBox.click();
+  // Optimistic update marks it done immediately, removing it from the open tasks list
+  await expect(openBox).toBeHidden();
+  await context.setOffline(false);
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await expect.poll(() => opRequests.length, { timeout: 10_000 }).toBeGreaterThan(opsBeforeOffline);
+  await expectOnServer(api, openNoteId, `- [x] Opened task ${tag}`);
 });

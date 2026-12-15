@@ -540,9 +540,9 @@ export async function updateTicket(ticket: TicketInfo, fields: Parameters<typeof
     const docs = fields.docs !== undefined ? (fields.docs as string[]).length : ticket.docIds.length;
     if (next === 'done' && ticket.category !== 'done' && ticket.project.config.requireDocs && !docs && !confirm(t('tickets.docsRequiredConfirm', { ticket: ticket.meta.id ?? ticket.title }))) return false;
   }
-  const note = vault.full(ticket.note.id);
+  const note = vault.get(ticket.note.id);
   if (!note) return false;
-  await vault.update(note.id, { content: setTicketFields(note.content, fields) });
+  await vault.setTicketFields(note.id, fields);
   return true;
 }
 
@@ -575,7 +575,11 @@ export async function addBlock<T extends TicketInfo | MilestoneInfo>(blocker: T,
   const current = owner.meta[side];
   if (current.some((x) => refersTo(x, other))) return;
   const next = [...current, refOf(other)];
-  await vault.update(note.id, { content: 'category' in owner ? setTicketFields(note.content, { [side]: next }) : setMilestoneFields(note.content, { [side]: next }) });
+  if ('category' in owner) {
+    await vault.setTicketFields(note.id, { [side]: next });
+  } else {
+    await vault.update(note.id, { content: setMilestoneFields(note.content, { [side]: next }) });
+  }
 }
 
 /** Removes "`blocker` blocks `blocked`" from both notes, wherever it was written */

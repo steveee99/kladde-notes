@@ -25,6 +25,7 @@ interface UserInfo {
 
 interface Sender {
   send(userIds: Iterable<string>, event: string, data: unknown): void;
+  setViewing?(userId: string, clientId: string, noteId: string | null): void;
 }
 
 /**
@@ -58,6 +59,7 @@ export class Presence {
     // A heartbeat on the same note keeps the cursor
     if (target) this.sessions.set(key, { userId, noteId: target, at: this.now(), cursor: before?.noteId === target ? before.cursor : undefined });
     else this.sessions.delete(key);
+    if ((before?.noteId ?? null) !== target) this.live.setViewing?.(userId, clientId, target);
     if (before && before.noteId !== target) this.broadcast(before.noteId);
     if (target && before?.noteId !== target) this.broadcast(target, audience!);
     return target ? this.update(target) : null;
@@ -101,6 +103,7 @@ export class Presence {
     const before = this.sessions.get(key);
     if (!before) return;
     this.sessions.delete(key);
+    this.live.setViewing?.(userId, clientId, null);
     this.broadcast(before.noteId);
   }
 
@@ -122,6 +125,7 @@ export class Presence {
     for (const [key, s] of this.sessions) {
       if (s.at < limit) {
         this.sessions.delete(key);
+        this.live.setViewing?.(s.userId, key.slice(s.userId.length + 1), null);
         touched.add(s.noteId);
       }
     }

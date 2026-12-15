@@ -284,4 +284,73 @@ describe('vault in online mode', () => {
     expect(restarted.vault.get(sharedId)).toBeUndefined();
     expect(restarted.vault.full(sharedId)).toBeUndefined();
   });
+
+  it('toggles unloaded tasks optimistically via POST /api/online/ops without loading note text', async () => {
+    const taskNoteId = id();
+    s.serverPush([{ id: taskNoteId, path: 'Inbox/Todo.md', content: '# Todo\n\n- [ ] Ship Phase 4\n' }]);
+    const a = await s.device();
+    const { onlineTasks } = await import('../src/data/onlineTasks');
+    onlineTasks.want();
+    await new Promise((r) => setTimeout(r, 80));
+    expect(a.vault.isPartial(taskNoteId)).toBe(true);
+    expect(onlineTasks.notes.get(taskNoteId)?.tasks[0][1]).toBe('open');
+
+    const beforeFetch = s.requests.filter((r) => r === 'POST /api/sync/notes').length;
+    const p = a.vault.toggleTask(taskNoteId, 2, 'Ship Phase 4');
+    // Optimistic immediate update before network response
+    expect(onlineTasks.notes.get(taskNoteId)?.tasks[0][1]).toBe('done');
+    await p;
+
+    expect(s.requests.filter((r) => r === 'POST /api/sync/notes').length).toBe(beforeFetch);
+    expect(s.requests).toContain('POST /api/online/ops');
+    expect(a.vault.isPartial(taskNoteId)).toBe(true);
+    expect(s.serverNote(taskNoteId)?.content).toContain('- [x] Ship Phase 4');
+  });
+
+  it('queues ops on opened notes while offline across reload and flushes on reconnect', async () => {
+    const noteId = id();
+    s.serverPush([{ id: noteId, path: 'Work/Note.md', content: '---\nPages: 10\nstatus: open\n---\n- [ ] Offline task\n' }]);
+    const a = await s.device();
+    await a.vault.ensureFull(noteId);
+
+    s.setOffline(true);
+    await a.vault.toggleTask(noteId, 4, 'Offline task');
+    await a.vault.setDbCell(noteId, { name: 'Pages', type: 'number', options: [], default: '' }, 42);
+    expect(a.vault.full(noteId)?.content).toContain('- [x] Offline task');
+    expect(a.vault.full(noteId)?.content).toContain('Pages: 42');
+    expect(a.vault.pendingCount()).toBe(2);
+
+    // Reload while still offline: queued ops survive in IndexedDB v4 `ops` store
+    a.vault.close();
+    const restarted = await s.device(a.idb);
+    expect(restarted.vault.full(noteId)?.content).toContain('- [x] Offline task');
+    expect(restarted.vault.full(noteId)?.content).toContain('Pages: 42');
+    expect(restarted.vault.pendingCount()).toBe(2);
+
+    // Reconnect and sync: ops flush FIFO
+    s.setOffline(false);
+    await restarted.vault.sync();
+    expect(restarted.vault.pendingCount()).toBe(0);
+    expect(s.serverNote(noteId)?.content).toContain('- [x] Offline task');
+    expect(s.serverNote(noteId)?.content).toContain('Pages: 42');
+  });
+
+  it('reconciles conflicted offline ops cleanly on reconnect', async () => {
+    const noteId = id();
+    s.serverPush([{ id: noteId, path: 'Work/Conflict.md', content: '# Conflict\n\n- [ ] Removed on server\n' }]);
+    const a = await s.device();
+    await a.vault.ensureFull(noteId);
+
+    s.setOffline(true);
+    await a.vault.toggleTask(noteId, 2, 'Removed on server');
+    expect(a.vault.full(noteId)?.content).toContain('- [x] Removed on server');
+
+    // Server removes the task in the meantime
+    s.serverPush([{ id: noteId, path: 'Work/Conflict.md', content: '# Conflict\n\nAll done.\n' }]);
+    s.setOffline(false);
+    await a.vault.sync();
+
+    expect(a.vault.pendingCount()).toBe(0);
+    expect(a.vault.full(noteId)?.content).toBe('# Conflict\n\nAll done.\n');
+  });
 });

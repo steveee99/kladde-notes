@@ -42,6 +42,7 @@ import { inQuietHours, localClock, runReminders, vapidSubject } from './push/rem
 import { allowedPushHosts, sendPush } from './push/webpush.js';
 import { EmbeddedAsset, ensureStandaloneUser } from './standalone.js';
 import { SpaceIndexes, onlineIndexMaxMbFromEnv } from './online/SpaceIndex.js';
+import { emitOnlineIndexStamps, emitOnlineNoteDeltas } from './online/deltas.js';
 import { trashRetentionDays } from './trash.js';
 import { transcriberFromEnv } from './transcribe.js';
 import { AttachmentTextStore } from './attachments/AttachmentTextStore.js';
@@ -199,7 +200,8 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   // Online mode indexes (assigned below after metrics exist)
   let spaces: SpaceIndexes | undefined;
   const notes = new NoteStore(opts.db, cipher, (event) => {
-    live.notify(event.audience);
+    if (online) emitOnlineNoteDeltas(live, notes, spaces, event);
+    else live.notify(event.audience);
     activity.record(event);
     notifications.mentions(event);
     mirror?.apply(event);
@@ -340,6 +342,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         dbPath: opts.dbPath,
         maxMb: onlineIndexMaxMbFromEnv(env),
         onBuild: (s) => metrics.onlineSpaceBuild.observe('', s),
+        onSpaceUpdated: (ownerId, seq) => emitOnlineIndexStamps(live, notes, spaces!, ownerId, seq),
       })
     : undefined;
 
