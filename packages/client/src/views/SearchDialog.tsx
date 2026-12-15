@@ -131,6 +131,7 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
   const [remote, setRemote] = useState<{ key: string; hits: { id: string; snippet: string }[] } | null>(null);
   const [buildingProgress, setBuildingProgress] = useState<number | null>(null);
   const [remoteFailed, setRemoteFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const remoteKey = `${terms.join(' ')}|${withMemory}`;
   useEffect(() => {
     setBuildingProgress(null);
@@ -166,7 +167,7 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remoteKey, commandMode]);
+  }, [remoteKey, commandMode, retryTick]);
   const remoteHits = vault.online && remote?.key === remoteKey ? remote.hits : null;
   const searchingRemote = vault.online && !commandMode && terms.length > 0 && remoteHits === null && !remoteFailed && buildingProgress === null;
   const snippets = useMemo(() => new Map((remoteHits ?? []).map((h) => [h.id, h.snippet])), [remoteHits]);
@@ -352,7 +353,15 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
           {!commandMode && (
             <div className="flex items-center gap-2 px-3 pb-1 pt-1.5">
               <p aria-live="polite" className="min-w-0 flex-1 text-label-m text-muted">
-                {terms.length ? (searchingRemote && notes.length === 0 ? t('search.searching') : t('search.resultsCount', { n: notes.length })) : ''}
+                {terms.length
+                  ? searchingRemote
+                    ? notes.length > 0
+                      ? `${t('search.resultsCount', { n: notes.length })} · ${t('search.searching')}`
+                      : items.length > 0 || attachmentHits.length > 0
+                        ? t('search.searching')
+                        : ''
+                    : t('search.resultsCount', { n: notes.length })
+                  : ''}
               </p>
               {terms.length > 0 && !isReadOnly() && (
                 <button
@@ -381,6 +390,21 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
           )}
           {buildingProgress !== null && (
             <LoadBar label={t('online.buildingIndex')} value={buildingProgress} className="mx-3 mb-2" />
+          )}
+          {remoteFailed && !commandMode && terms.length > 0 && buildingProgress === null && (
+            <div
+              role="alert"
+              className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg bg-error-container px-3 py-2 text-body-s text-on-error-container"
+            >
+              <span>{t('search.remoteFailed')}</span>
+              <button
+                type="button"
+                className="btn-text shrink-0 !px-2 !py-0.5 text-body-s"
+                onClick={() => setRetryTick((n) => n + 1)}
+              >
+                {t('online.retry')}
+              </button>
+            </div>
           )}
           {items.length === 0 && buildingProgress === null && (terms.length > 0 || commandMode) && !attachmentHits.length && (
             <p className="px-3 py-8 text-center text-body-m text-muted">

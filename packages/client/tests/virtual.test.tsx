@@ -180,4 +180,27 @@ describe('NoteCollection virtualization', () => {
     expect(el!.scrollTop).toBeGreaterThanOrEqual(2100);
     expect(el!.scrollTop).toBeLessThanOrEqual(2500);
   });
+
+  it('subtracts the 12px grid gap from non-zero spacer heights in cards mode', () => {
+    el = document.createElement('div');
+    el.style.overflowY = 'auto';
+    el.style.height = '600px';
+    document.body.append(el);
+
+    function Wrapper({ items }: { items: CatalogNote[] }) {
+      const [cur, setCur] = useNoteViewMode();
+      if (cur !== 'cards') setCur('cards');
+      return <NoteCollection notes={items} />;
+    }
+
+    const notes = makeCatalogNotes(300);
+    root = createRoot(el);
+    act(() => root!.render(<Wrapper items={notes} />));
+
+    const spacers = [...el.querySelectorAll<HTMLDivElement>('div[aria-hidden="true"]')];
+    expect(spacers.length).toBe(1);
+    const height = parseInt(spacers[0].style.height, 10);
+    expect(height).toBeGreaterThan(0);
+    expect(height % 144).toBe(132);
+  });
 });

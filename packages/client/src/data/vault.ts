@@ -2538,13 +2538,9 @@ class Vault {
     const since = this.online ? (this.memCursor ?? 0) : (((await this.db!.get('meta', 'cursor')) as number | undefined) ?? 0);
     const res = await api<PullResponse>(`/sync?since=${since}${this.online ? '&light=1&compact=1' : ''}`);
     if (this.online && since > 0 && this.spaceSig !== null && res.spaceSig && res.spaceSig !== this.spaceSig) {
-      // Visible spaces changed (group/share added or removed): clear non-dirty entries (both catalog and cached full notes) and reload from 0
-      for (const [id, n] of [...this.notes]) {
-        if (!n.dirty) this.deleteEntry(id);
-      }
+      // Visible spaces changed (group/share added or removed): reload from 0 and let since === 0 reconciliation prune removed entries
       this.memCursor = null;
       this.spaceSig = null;
-      this.pathStamp++;
       await this.pull();
       return;
     }

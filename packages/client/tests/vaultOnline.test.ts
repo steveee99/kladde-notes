@@ -258,4 +258,30 @@ describe('vault in online mode', () => {
     expect(a.vault.resolveLink('1 Projekte/Alpha/Plan')).toBe(targetId);
     expect(a.vault.findByTitle('Project Alpha')?.id).toBe(targetId);
   });
+
+  it('prunes revoked cached full notes from IndexedDB when spaceSig changes', async () => {
+    const bob = s.ctx.users.createUser('bob');
+    const sharedId = id();
+    s.ctx.notes.push(bob.id, [
+      { id: sharedId, path: 'Shared/Secret.md', content: 'Geheim', baseVersion: 0, deleted: false, createdAt: Date.now(), updatedAt: Date.now() },
+    ]);
+    s.ctx.notes.shareFolder(bob.id, 'Shared', s.user.id, { canWrite: false });
+
+    const a = await s.device();
+    await a.vault.ensureFull(sharedId);
+    expect(a.vault.full(sharedId)?.content).toBe('Geheim');
+
+    // Revoke folder share so spaceSig changes on next incremental pull
+    s.ctx.notes.unshareFolder(bob.id, 'Shared', s.user.id);
+    await a.vault.sync();
+    expect(a.vault.get(sharedId)).toBeUndefined();
+    expect(a.vault.full(sharedId)).toBeUndefined();
+
+    // Warm restart offline: revoked note must not be reloaded from IndexedDB `notes` store
+    a.vault.close();
+    s.setOffline(true);
+    const restarted = await s.device(a.idb);
+    expect(restarted.vault.get(sharedId)).toBeUndefined();
+    expect(restarted.vault.full(sharedId)).toBeUndefined();
+  });
 });

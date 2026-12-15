@@ -276,11 +276,11 @@ export function NoteCollection({ notes, cols = 'sm:grid-cols-2 lg:grid-cols-3' }
   const visibleCards = virtualized ? notes.slice(gridWin.start * colCount, gridWin.end * colCount) : notes;
   return (
     <div ref={gridRef} className={`${virtualized ? '' : 'stagger '}grid grid-cols-1 gap-3 ${cols}`}>
-      {gridWin.topPad > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: gridWin.topPad }} />}
+      {gridWin.topPad > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: Math.max(0, gridWin.topPad - 12) }} />}
       {visibleCards.map((n) => (
         <NoteCard key={n.id} note={n} />
       ))}
-      {gridWin.bottomPad > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: gridWin.bottomPad }} />}
+      {gridWin.bottomPad > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: Math.max(0, gridWin.bottomPad - 12) }} />}
     </div>
   );
 }
