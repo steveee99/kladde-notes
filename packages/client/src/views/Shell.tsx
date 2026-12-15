@@ -667,7 +667,7 @@ function FlatFolderRow({
           ? [
               {
                 icon: Download,
-                label: vault.isFolderPinned(node.path) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+                label: vault.pinLabel(node.path),
                 onSelect: () => void vault.togglePinFolder(node.path),
                 attrs: { 'data-pin-offline': '' },
               },
@@ -745,13 +745,19 @@ function FlatFolderRow({
             ) : (
               <span className="truncate">{displayName}</span>
             )}
-          </div>
-          <span className={`flex shrink-0 items-center gap-1 ${folderMenu.button && !folderMenu.open ? 'group-hover:hidden group-focus-within:hidden [@media(hover:none)]:hidden' : ''} ${folderMenu.open ? 'hidden' : ''}`}>
             {vault.isSpaceOnline('own') && vault.isFolderPinned(node.path) && (
-              <span title={t('nav.pinnedOfflineBadge')} aria-label={t('nav.pinnedOfflineBadge')} data-folder-pinned-offline>
-                <Download size={12} className="shrink-0 text-primary" />
+              <span
+                className="shrink-0"
+                title={vault.pinStatus(node.path) === 'ready' ? t('nav.pinnedOfflineBadge') : vault.pinLabel(node.path)}
+                role="img"
+                aria-label={vault.pinStatus(node.path) === 'ready' ? t('nav.pinnedOfflineBadge') : vault.pinLabel(node.path)}
+                data-folder-pinned-offline
+              >
+                <Download size={12} className={`text-primary ${vault.pinStatus(node.path) === 'loading' ? 'animate-pulse' : ''}`} />
               </span>
             )}
+          </div>
+          <span className={`flex shrink-0 items-center gap-1 ${folderMenu.button && !folderMenu.open ? 'group-hover:hidden group-focus-within:hidden [@media(hover:none)]:hidden' : ''} ${folderMenu.open ? 'hidden' : ''}`}>
             <NavBadge tone="plain" count={notesCount} />
           </span>
           {folderMenu.button && <span className={`flex shrink-0 ${folderMenu.open ? '' : 'hidden group-hover:flex group-focus-within:flex [@media(hover:none)]:flex'}`}>{folderMenu.button}</span>}
@@ -1011,7 +1017,7 @@ function FlatGroupFolderRow({
       ? [
           {
             icon: Download,
-            label: vault.isFolderPinned(node.path, `g:${groupId}`) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+            label: vault.pinLabel(node.path, `g:${groupId}`),
             onSelect: () => void vault.togglePinFolder(node.path, `g:${groupId}`),
             attrs: { 'data-pin-offline': '' },
           },

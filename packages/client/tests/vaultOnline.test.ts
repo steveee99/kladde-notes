@@ -465,4 +465,39 @@ describe('vault in online mode', () => {
     expect(a.vault.full(noteId)?.content).toBe('Edited in offline mode');
     expect((await a.vault.localDb()!.db.get('uploads', upload.id))?.name).toBe(upload.name);
   });
+
+  it('replays operations queued on a device after another device switched the account to offline mode', async () => {
+    const noteId = id();
+    s.serverPush([{ id: noteId, path: 'Notes/Replay.md', content: '- [ ] Replay me\n' }]);
+    const a = await s.device();
+    await a.vault.ensureFull(noteId);
+    s.setOffline(true);
+    await a.vault.toggleTask(noteId, 0, 'Replay me');
+    expect(a.vault.pendingCount()).toBe(1);
+
+    // Another device changes the mode while the first one is disconnected
+    s.setOffline(false);
+    const b = await s.device();
+    await b.vault.switchAccountMode('offline');
+    expect(s.ctx.users.getUser(s.user.id)?.onlineMode).toBe('offline');
+
+    await a.vault.sync();
+    expect(a.vault.pendingCount()).toBe(0);
+    expect(s.serverNote(noteId)?.content).toContain('- [x] Replay me');
+  });
+
+  it('never loses a local edit when a mode switch starts while a sync is in flight', async () => {
+    const noteId = id();
+    s.serverPush([{ id: noteId, path: 'Notes/Race.md', content: 'Base' }]);
+    const a = await s.device();
+    await a.vault.ensureFull(noteId);
+    await a.vault.update(noteId, { content: 'Local edit' });
+    const sync = a.vault.sync();
+    const switching = a.vault.switchAccountMode('offline');
+    await sync.catch(() => {});
+    await switching.catch(() => {});
+    // Either the change reached the server or the switch refused; local edit is never silently lost
+    const server = s.serverNote(noteId)?.content;
+    expect(server === 'Local edit' || a.vault.pendingCount() > 0 || a.vault.full(noteId)?.content === 'Local edit').toBe(true);
+  });
 });

@@ -141,7 +141,7 @@ describe('POST /api/online/ops & delta SSE', () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
-  it('returns 404 when KLADDE_MODE is not online', async () => {
+  it('still accepts queued operations when no space is online, but never for unknown notes', async () => {
     const off = makeApp(false);
     const offSrv = off.app.listen(0);
     await new Promise((r) => offSrv.once('listening', r));
@@ -155,7 +155,9 @@ describe('POST /api/online/ops & delta SSE', () => {
       body: JSON.stringify({ kind: 'task.toggle', noteId: 'note-1234', line: 0, text: 'x' }),
     });
     try {
-      expect((await operation()).status).toBe(404);
+      const replay = await operation();
+      expect(replay.status).toBe(200);
+      expect((await replay.json()).status).not.toBe('ok');
       const mode = await fetch(`${offBase}/api/me/online-mode`, {
         method: 'PUT',
         headers,

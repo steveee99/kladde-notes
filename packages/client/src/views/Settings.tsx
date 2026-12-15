@@ -648,13 +648,14 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
                         : tl(lang, 'settings.pinnedFoldersOwn');
                     return (
                       <li key={key} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
-                        <span className="min-w-0 truncate">
+                        <span className="min-w-0 break-words">
                           <span className="text-muted">{spaceLabel} / </span>
                           <span className="font-medium text-text">{folder || tl(lang, 'settings.pinnedFoldersRoot')}</span>
                         </span>
                         <button
                           type="button"
                           className="btn-text shrink-0 text-xs"
+                          aria-label={`${tl(lang, 'nav.unpinOffline')}: ${spaceLabel} / ${folder || tl(lang, 'settings.pinnedFoldersRoot')}`}
                           onClick={() => void vault.unpinFolder(folder, space)}
                         >
                           {tl(lang, 'nav.unpinOffline')}

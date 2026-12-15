@@ -412,7 +412,8 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
     '/online/ops',
     express.json({ limit: '64kb' }),
     handle((req, res) => {
-      if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) {
+      // No online-space check: operations queued on a device stay replayable after the mode was changed elsewhere
+      if (!opts.spaces) {
         res.status(404).json({ error: 'Nur im Online-Modus.' });
         return;
       }

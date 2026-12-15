@@ -546,7 +546,7 @@ function SharedFolderSection({ shared, notes }: { shared: SharedFolder; notes: C
             label={t('list.folderMenu')}
             actions={[{
               icon: Download,
-              label: vault.isFolderPinned(shared.folder, `u:${shared.owner}`) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+              label: vault.pinLabel(shared.folder, `u:${shared.owner}`),
               onSelect: () => void vault.togglePinFolder(shared.folder, `u:${shared.owner}`),
               attrs: { 'data-pin-offline': '' },
             }]}
@@ -682,7 +682,7 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
     mode !== 'shared' && { icon: Variables, label: t('vars.label'), title: t('vars.menu'), onSelect: () => openDialog({ kind: 'variables', space: 'own', folder: folder ?? '' }), attrs: { 'data-open-variables': '' } },
     mode === 'folder' && folder && vault.isSpaceOnline('own') && {
       icon: Download,
-      label: vault.isFolderPinned(folder) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+      label: vault.pinLabel(folder),
       onSelect: () => void vault.togglePinFolder(folder),
       attrs: { 'data-pin-offline': '' },
     },

@@ -289,6 +289,9 @@ The earlier isolated run also met the cached-open threshold, which varied betwee
 The latest run downloaded the catalog (29.9 MB decoded JSON) in 4,628 ms and finished drawing the graph in
 7,626 ms. The slowest recorded key-to-paint event was 40 ms. Strict mode exited with six SLO violations.
 
+**Status: the 100,000-note acceptance criterion stays open.** The table is a single sample per step, so it cannot
+establish a p95; the strict gate has to pass over repeated runs before the criterion counts as met.
+
 ### Concurrent HTTP load at 100,000 notes
 
 One group, ten concurrent users and three rounds per user on Linux with Node 24.22.3 and an Intel Core i5-8259U.

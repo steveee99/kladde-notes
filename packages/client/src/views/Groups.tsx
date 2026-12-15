@@ -170,7 +170,7 @@ export function GroupView({ groupId, folder = '' }: { groupId: string; folder?: 
               { icon: Settings, label: t('groups.manage'), onSelect: () => navigate(groupManagePath(groupId)) },
               vault.isSpaceOnline(`g:${groupId}`) && {
                 icon: Download,
-                label: vault.isFolderPinned(folder, `g:${groupId}`) ? t('nav.unpinOffline') : t('nav.pinOffline'),
+                label: vault.pinLabel(folder, `g:${groupId}`),
                 onSelect: () => void vault.togglePinFolder(folder, `g:${groupId}`),
                 attrs: { 'data-pin-offline': '' },
               },
@@ -265,6 +265,8 @@ export function GroupManageView({ groupId, onMe }: { groupId: string; onMe?: (me
   const [details, setDetails] = useState<GroupDetails | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [modeBusy, setModeBusy] = useState(false);
+  const [modeError, setModeError] = useState('');
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [role, setRole] = useState<GroupRole>('editor');
@@ -427,11 +429,20 @@ export function GroupManageView({ groupId, onMe }: { groupId: string; onMe?: (me
               value={details.onlineMode ?? null}
               defaultOnline={vault.defaultOnline}
               disabled={!owner}
-              busy={busy}
+              busy={modeBusy}
+              error={modeError}
               onChange={(mode) => {
+                setModeBusy(true);
+                setModeError('');
                 void run(async () => {
-                  const res = await vault.switchGroupMode(groupId, mode, onMe);
-                  return res;
+                  try {
+                    return await vault.switchGroupMode(groupId, mode, onMe);
+                  } catch (err) {
+                    setModeError(err instanceof Error ? err.message : String(err));
+                    return undefined;
+                  } finally {
+                    setModeBusy(false);
+                  }
                 });
               }}
             />

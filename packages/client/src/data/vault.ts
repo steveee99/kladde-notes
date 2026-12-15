@@ -295,6 +295,8 @@ class Vault {
   private flushingOps: Promise<void> | null = null;
   private flushOpsAgain = false;
   private rejectedOps = 0;
+  /** >0 while a mode switch runs: pushes (also ones already in flight) keep rejected changes dirty */
+  private keepRejections = 0;
   private sseOpened = false;
   private catalogSaveTimer: ReturnType<typeof setTimeout> | null = null;
   private indexStamp = 0;
@@ -1329,7 +1331,8 @@ class Vault {
     if (!this.online) return false;
     if (space === '' || space === 'own') return this.ownOnline;
     if (space.startsWith('g:')) return this.group(space.slice(2))?.online ?? this.online;
-    if (space.startsWith('u:')) return this.sharedFolders.find((folder) => folder.owner === space.slice(2))?.online ?? this.online;
+    // Only folder shares carry the owner's mode; a directly shared note always arrives in full, so it counts as offline
+    if (space.startsWith('u:')) return this.sharedFolders.find((folder) => folder.owner === space.slice(2))?.online ?? false;
     return this.online;
   }
 
@@ -1350,21 +1353,58 @@ class Vault {
     return this.pinnedSet.has(this.pinKey(folder, space));
   }
 
-  /** Marks a folder (and its subfolders) as available offline in online mode and fetches its notes */
+  private pinLoading = new Set<string>();
+  private pinFailed = new Set<string>();
+
+  /** `loading` until the notes of a pinned folder are saved on the device, `failed` when that did not work (retry with `pinFolder`) */
+  pinStatus(folder: string, space = ''): 'none' | 'loading' | 'failed' | 'ready' {
+    const key = this.pinKey(folder, space);
+    if (!this.pinnedSet.has(key)) return 'none';
+    if (this.pinLoading.has(key)) return 'loading';
+    return this.pinFailed.has(key) ? 'failed' : 'ready';
+  }
+
+  /** Menu label of the offline action for a folder, following `pinStatus` */
+  pinLabel(folder: string, space = ''): string {
+    const status = this.pinStatus(folder, space);
+    if (status === 'loading') return t('nav.pinOfflineLoading');
+    if (status === 'failed') return t('nav.pinOfflineRetry');
+    return status === 'ready' ? t('nav.unpinOffline') : t('nav.pinOffline');
+  }
+
+  /** Marks a folder (and its subfolders) as available offline in online mode and fetches its notes; a failed download can be retried */
   async pinFolder(folder: string, space = ''): Promise<void> {
     const key = this.pinKey(folder, space);
-    if (this.pinnedSet.has(key)) return;
+    if (this.pinLoading.has(key)) return;
+    if (this.pinnedSet.has(key) && !this.pinFailed.has(key)) return;
     this.pinnedSet.add(key);
     this.pinnedStamp = -1;
     if (this.db) await this.db.put('meta', [...this.pinnedSet], 'pinnedFolders');
+    if (!this.online) {
+      this.emit();
+      return;
+    }
+    this.pinLoading.add(key);
+    this.pinFailed.delete(key);
     this.emit();
-    if (this.online) await this.loadPinnedFolders().catch(() => {});
+    try {
+      if (!this.standalone && typeof navigator !== 'undefined' && navigator.onLine === false) throw new Error('offline');
+      await this.loadPinnedFolders();
+      if (this.pinnedStamp === -1) throw new Error('incomplete');
+    } catch {
+      this.pinFailed.add(key);
+      showToast(t('nav.pinOfflineFailed'), 'warn', { label: t('nav.pinOfflineRetry'), run: () => this.pinFolder(folder, space) });
+    } finally {
+      this.pinLoading.delete(key);
+      this.emit();
+    }
   }
 
   /** Removes a folder's offline pin and lets normal cache eviction reclaim its non-database notes */
   async unpinFolder(folder: string, space = ''): Promise<void> {
     const key = this.pinKey(folder, space);
     if (!this.pinnedSet.delete(key)) return;
+    this.pinFailed.delete(key);
     this.pinnedStamp = -1;
     if (this.db) await this.db.put('meta', [...this.pinnedSet], 'pinnedFolders');
     if (this.online) {
@@ -1385,6 +1425,10 @@ class Vault {
 
   /** Toggles offline pinning for a folder and returns the new pinned state */
   async togglePinFolder(folder: string, space = ''): Promise<boolean> {
+    if (this.pinStatus(folder, space) === 'failed') {
+      await this.pinFolder(folder, space);
+      return true;
+    }
     if (this.isFolderPinned(folder, space)) {
       await this.unpinFolder(folder, space);
       return false;
@@ -1484,6 +1528,10 @@ class Vault {
     // Set only once loaded: when the server cannot be reached, the next sync tries again
     if (ids.length) await this.fetchFull(ids, { keep: true });
     this.pinnedStamp = stamp;
+    if (this.pinFailed.size) {
+      this.pinFailed.clear();
+      this.emit();
+    }
   }
 
   /** `pathStamp` of the last look at the variable definitions (online mode) */
@@ -3139,7 +3187,8 @@ class Vault {
         else await this.put({ ...current, version: r.version, dirty: true, basePath: sent.path });
       } else if (r.status === 'conflict') {
         await this.resolveConflict(current, r.server);
-      } else if (preserveRejected) {
+      } else if (preserveRejected || this.keepRejections > 0) {
+        this.rejectedOps++;
         continue;
       } else if (current.version === 0 && current.access !== 'owner' && !current.deleted) {
         // Creating in a shared folder or group is no longer allowed: the text stays, as an own note in the inbox
@@ -3550,15 +3599,20 @@ class Vault {
       throw new Error(t('settings.spaceModeSwitchOfflineError'));
     }
     const rejectedOps = this.rejectedOps;
-    while (this.syncing) await this.syncing;
-    if (this.flushingOps) await this.flushingOps;
-    for (let round = 0; round < 2 && (this.pendingCount() > 0 || this.relinks.length > 0); round++) {
-      if (this.online && this.pendingOps.length > 0) await this.flushOps(true);
-      if (this.pendingCount() > this.pendingOps.length) await this.push(true);
-      if (this.relinks.length) await this.sendRelinks();
-    }
-    if (this.pendingCount() > 0 || this.relinks.length > 0 || rejectedOps !== this.rejectedOps) {
-      throw new Error(t('settings.spaceModePendingError'));
+    this.keepRejections++;
+    try {
+      while (this.syncing) await this.syncing;
+      if (this.flushingOps) await this.flushingOps;
+      for (let round = 0; round < 2 && (this.pendingCount() > 0 || this.relinks.length > 0); round++) {
+        if (this.online && this.pendingOps.length > 0) await this.flushOps(true);
+        if (this.pendingCount() > this.pendingOps.length) await this.push(true);
+        if (this.relinks.length) await this.sendRelinks();
+      }
+      if (this.pendingCount() > 0 || this.relinks.length > 0 || rejectedOps !== this.rejectedOps) {
+        throw new Error(t('settings.spaceModePendingError'));
+      }
+    } finally {
+      this.keepRejections--;
     }
   }
 

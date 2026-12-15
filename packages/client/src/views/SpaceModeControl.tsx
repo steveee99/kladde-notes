@@ -31,7 +31,7 @@ export function SpaceModeControl({
   ];
   return (
     <div className="flex flex-col items-start gap-1.5 sm:items-end" {...(testId ? { [testId]: '' } : {})}>
-      <div className="segmented max-w-full" role="group" aria-label={tl(lang, 'settings.spaceModeTitle')}>
+      <div className="segmented h-auto max-w-full flex-wrap" role="group" aria-label={tl(lang, 'settings.spaceModeTitle')}>
         {options.map((o) => {
           const active = value === o.value;
           return (
@@ -40,11 +40,12 @@ export function SpaceModeControl({
               type="button"
               aria-pressed={active}
               data-space-mode={o.key}
-              disabled={disabled || busy}
+              disabled={disabled}
+              aria-disabled={busy || undefined}
               onClick={() => {
                 if (!active && !disabled && !busy) onChange(o.value);
               }}
-              className="disabled:opacity-50"
+              className={`h-auto min-h-8 whitespace-normal py-1 disabled:opacity-50 ${busy ? 'opacity-50' : ''}`}
             >
               {o.label}
             </button>
