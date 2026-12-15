@@ -753,7 +753,7 @@ function FlatFolderRow({
                 aria-label={vault.pinStatus(node.path) === 'ready' ? t('nav.pinnedOfflineBadge') : vault.pinLabel(node.path)}
                 data-folder-pinned-offline
               >
-                <Download size={12} className={`text-primary ${vault.pinStatus(node.path) === 'loading' ? 'animate-pulse' : ''}`} />
+                <Download size={12} className={`text-acc ${vault.pinStatus(node.path) === 'loading' ? 'animate-pulse' : ''}`} />
               </span>
             )}
           </div>
@@ -1054,8 +1054,14 @@ function FlatGroupFolderRow({
           <span className="truncate">{node.name}</span>
         </button>
         {vault.isSpaceOnline(`g:${groupId}`) && vault.isFolderPinned(node.path, `g:${groupId}`) && (
-          <span className="shrink-0" title={t('nav.pinnedOfflineBadge')} aria-label={t('nav.pinnedOfflineBadge')} data-folder-pinned-offline>
-            <Download size={12} className="text-primary" />
+          <span
+            className="shrink-0"
+            title={vault.pinStatus(node.path, `g:${groupId}`) === 'ready' ? t('nav.pinnedOfflineBadge') : vault.pinLabel(node.path, `g:${groupId}`)}
+            role="img"
+            aria-label={vault.pinStatus(node.path, `g:${groupId}`) === 'ready' ? t('nav.pinnedOfflineBadge') : vault.pinLabel(node.path, `g:${groupId}`)}
+            data-folder-pinned-offline
+          >
+            <Download size={12} className={`text-acc ${vault.pinStatus(node.path, `g:${groupId}`) === 'loading' ? 'animate-pulse' : ''}`} />
           </span>
         )}
         {pickingIcon && (

@@ -1,4 +1,4 @@
-import { test, expect, clearOnlineTextCache, editor, enableFeature, expectDatabasesHidden, groupWithDatabases, expectOnServer, expectSynced, noteTitle, serverNotes, uid } from './helpers';
+import { test, expect, newContextAs, clearOnlineTextCache, editor, enableFeature, expectDatabasesHidden, groupWithDatabases, expectOnServer, expectSynced, noteTitle, serverNotes, uid } from './helpers';
 import { E2E_PASSWORD } from './accounts.mjs';
 
 // Online mode (KLADDE_MODE=online, its own test server): the device keeps a catalog of the notes and loads a note's
@@ -486,7 +486,7 @@ test('applies typed ops without loading, queues offline ops, and receives live n
 });
 
 // Phase 5: folder offline pinning, lossless online <-> offline mode switching, and per-group mode
-test('pins folders for offline use and switches modes without data loss', async ({ isolatedPage: page }) => {
+test('pins folders for offline use and switches modes without data loss', async ({ isolatedPage: page, browser }, testInfo) => {
   const tag = uid();
   const context = page.context();
   const api = page.request;
@@ -623,4 +623,16 @@ test('pins folders for offline use and switches modes without data loss', async 
   await page.reload();
   await expect(groupMode.locator('[data-space-mode="offline"]')).toHaveAttribute('aria-pressed', 'true');
 
+  // Non-owners cannot change the group's mode, neither in the UI nor through the API
+  const memberRes = await api.put(`/api/groups/${grp.id}/members`, { data: { username: 'ben', role: 'editor' } });
+  expect(memberRes.ok()).toBe(true);
+  const benContext = await newContextAs(browser, testInfo, 'ben');
+  try {
+    const denied = await benContext.request.put(`/api/groups/${grp.id}/online-mode`, { data: { mode: 'online' } });
+    expect(denied.status()).toBe(403);
+  } finally {
+    await benContext.close();
+  }
+  const after = (await (await api.get(`/api/groups/${grp.id}`)).json()) as { onlineMode?: string | null };
+  expect(after.onlineMode).toBe('offline');
 });

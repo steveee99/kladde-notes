@@ -10,7 +10,7 @@ All user-visible changes to Kladde.
 - New: Online mode typed operations (`POST /api/online/ops`) with optimistic UI and offline operation queueing for tasks, ticket fields, database cells, frontmatter, and tag renames, plus live SSE catalog/task/note deltas (`catalog-delta`, `task-delta`, `note-delta`, `index-stamp`).
 - New: Per-space sync mode (`Default`, `Offline copy`, `Online`) in Account Settings and Group Settings (owners), plus pinning/unpinning folders for offline availability in online mode. Switching modes pushes pending edits and queued ops first and rebuilds local IndexedDB without data loss.
 - Fixed: Queued online operations are replayed even after another device switched the account to offline mode; a mode switch keeps rejected changes from in-flight pushes; offline folders show download progress with retry; directly shared notes are never evicted.
-- Changed: Online mode is now available as a regular sync mode. Added `docs/ONLINE.md`, `docs/ONLINE.de.md`, and the multi-user 100k-note load benchmark (`scripts/bench-online-load.mjs`).
+- Changed: Online mode stays experimental: the recorded 100k-note SLO and load-test numbers (see `docs/PERFORMANCE.md`) still miss several targets. Added `docs/ONLINE.md`, `docs/ONLINE.de.md`, and the multi-user 100k-note load benchmark (`scripts/bench-online-load.mjs`).
 
 ### Plugin API
 

@@ -1,6 +1,6 @@
 # Online-Modus
 
-Kladde unterstützt zwei Sync-Modi: **Offline-Kopie** (`offline`, Standard) und **Online-Modus** (`online`). Im Online-Modus ist der Server die führende Instanz und hält pro Bereich einen Index im Speicher (`SpaceIndex`), während Geräte nur einen kompakten, persistenten Katalog (`kladde-online-<user>`) speichern und Notiztexte bei Bedarf laden.
+Kladde unterstützt zwei Sync-Modi: **Offline-Kopie** (`offline`, Standard) und **Online-Modus** (`online`, experimentell: die SLO-Ziele für 100.000 Notizen in `docs/PERFORMANCE.md` sind noch nicht alle erreicht). Im Online-Modus ist der Server die führende Instanz und hält pro Bereich einen Index im Speicher (`SpaceIndex`), während Geräte nur einen kompakten, persistenten Katalog (`kladde-online-<user>`) speichern und Notiztexte bei Bedarf laden.
 
 ## Funktionsweise
 

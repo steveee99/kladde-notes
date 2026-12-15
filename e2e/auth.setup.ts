@@ -9,6 +9,7 @@ for (const user of E2E_USERS) {
     const context = await browser.newContext({ baseURL });
     const res = await context.request.post('/api/auth/password/login', { data: { username: user, password: E2E_PASSWORD } });
     expect(res.ok()).toBe(true);
+    // The perf server holds a huge seeded vault: loading the page here would start a full sync, so the state is written directly
     if (process.env.KLADDE_PERF === '1') {
       const storage = await context.storageState();
       storage.origins.push({ origin: new URL(baseURL!).origin, localStorage: [{ name: 'kladde_lang', value: 'en' }] });

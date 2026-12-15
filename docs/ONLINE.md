@@ -1,6 +1,6 @@
 # Online Mode
 
-Kladde supports two sync modes: **offline copy** (`offline`, the default) and **online mode** (`online`). In online mode, the server is the source of truth and keeps an in-memory index per space (`SpaceIndex`), while devices store only a compact persistent catalog (`kladde-online-<user>`) and load note bodies on demand.
+Kladde supports two sync modes: **offline copy** (`offline`, the default) and **online mode** (`online`, experimental: the 100k-note SLO targets in `docs/PERFORMANCE.md` are not all met yet). In online mode, the server is the source of truth and keeps an in-memory index per space (`SpaceIndex`), while devices store only a compact persistent catalog (`kladde-online-<user>`) and load note bodies on demand.
 
 ## How it works
 
