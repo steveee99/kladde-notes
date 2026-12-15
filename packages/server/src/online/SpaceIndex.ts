@@ -867,15 +867,22 @@ export class SpaceIndexes {
    */
   linksForNotes(userId: string, notes: SyncedNote[]): Record<string, NoteLinkHints> | undefined {
     if (!notes.length) return undefined;
-    const warmSpaces = [...this.spaces.values()];
-    if (!warmSpaces.length) return undefined;
+    // Only inspect already-warm spaces the user can actually see, so cold builds never stall
+    // `POST /api/sync/notes?links=1` and private notes of other users are never leaked.
+    const warmVisible: { space: Space; only?: Set<string> }[] = [];
+    for (const v of this.store.visibleSpaces(userId)) {
+      const space = this.spaces.get(v.ownerId);
+      if (space && space.notes.size > 0) warmVisible.push({ space, only: v.only });
+    }
+    if (!warmVisible.length) return undefined;
 
     const out: Record<string, NoteLinkHints> = {};
     for (const note of notes) {
       if (note.deleted || note.path.startsWith(SYSTEM_PREFIX)) continue;
       const homeId = this.store.spaceOf(userId, note.id);
-      const homeSpace = homeId ? this.spaces.get(homeId) : undefined;
-      if (!homeSpace || homeSpace.notes.size === 0) continue;
+      const homeEntry = homeId ? warmVisible.find((v) => v.space.ownerId === homeId) : undefined;
+      if (!homeEntry) continue;
+      const homeSpace = homeEntry.space;
 
       const homeIndex = homeSpace.links();
       const rawLinks = extractMeta(note.path, note.content).links;
@@ -883,17 +890,27 @@ export class SpaceIndexes {
       for (const target of rawLinks) {
         if (target in resolved) continue;
         let hit = homeIndex.resolve(target) ?? null;
+        if (hit && homeEntry.only && !homeEntry.only.has(hit)) hit = null;
         if (!hit) {
-          for (const other of warmSpaces) {
-            if (other === homeSpace) continue;
-            hit = other.links().resolve(target) ?? null;
-            if (hit) break;
+          for (const other of warmVisible) {
+            if (other.space === homeSpace) continue;
+            const cand = other.space.links().resolve(target) ?? null;
+            if (cand && (!other.only || other.only.has(cand))) {
+              hit = cand;
+              break;
+            }
           }
         }
         resolved[target] = hit;
       }
 
-      const autoLinks = findAhoCorasickMatches(homeSpace.autoLinkAutomaton(), note.content, note.id);
+      const rawAutoLinks = findAhoCorasickMatches(homeSpace.autoLinkAutomaton(), note.content, note.id);
+      const autoLinks = homeEntry.only
+        ? rawAutoLinks.filter((m) => {
+            const id = homeIndex.resolve(m.target);
+            return !!id && homeEntry.only!.has(id);
+          })
+        : rawAutoLinks;
       out[note.id] = { resolved, autoLinks };
     }
     return Object.keys(out).length ? out : undefined;

@@ -777,6 +777,17 @@ function GroupFolderStar({ groupId, folder }: { groupId: string; folder: string 
   );
 }
 
+type FlatGroupRow =
+  | { kind: 'folder'; node: TreeNode; depth: number; open: boolean; hasChildren: boolean }
+  | { kind: 'note'; note: CatalogNote; depth: number };
+
+function groupAncestors(folderPath: string): string[] {
+  const parts = folderPath.split('/').filter(Boolean);
+  const out: string[] = [];
+  for (let i = 1; i <= parts.length; i++) out.push(parts.slice(0, i).join('/'));
+  return out;
+}
+
 /**
  * A group (#58) in the folder tree: the group is the top folder (with the group symbol), its folders and notes below,
  * so a group folder reads as "Group/Folder". Folders and the group itself can be favorites.
@@ -786,33 +797,102 @@ function GroupTreeItem({ groupId, current, activeNoteId, onNavigate }: { groupId
   const all = vault.groupNotes(groupId);
   // Like in the own folder tree: database notes are settings of their folder; tickets and milestones as switched on
   const treePrefs = useTreePrefs();
-  const notes = all.filter((n) => !isHiddenPath(n.path) && inTree(n, treePrefs));
+  const notes = useMemo(() => all.filter((n) => !isHiddenPath(n.path) && inTree(n, treePrefs)), [all, treePrefs]);
   const folders = vault.groupFolders(groupId);
   const expandable = notes.length > 0 || folders.length > 0;
   const activeNote = activeNoteId ? all.find((n) => n.id === activeNoteId) : undefined;
   const lang = useLang();
-  const byFolder = new Map<string, CatalogNote[]>();
-  for (const n of notes) {
-    if (isHiddenPath(n.path)) continue;
-    const f = splitPath(n.path).folder;
-    const list = byFolder.get(f);
-    if (list) list.push(n);
-    else byFolder.set(f, [n]);
-  }
-  for (const list of byFolder.values()) list.sort((a, b) => compareText(splitPath(a.path).name, splitPath(b.path).name, lang));
+  const byFolder = useMemo(() => {
+    const map = new Map<string, CatalogNote[]>();
+    for (const n of notes) {
+      if (isHiddenPath(n.path)) continue;
+      const f = splitPath(n.path).folder;
+      const list = map.get(f);
+      if (list) list.push(n);
+      else map.set(f, [n]);
+    }
+    for (const list of map.values()) list.sort((a, b) => compareText(splitPath(a.path).name, splitPath(b.path).name, lang));
+    return map;
+  }, [notes, lang]);
   const rootPath = groupPath(groupId);
   const inGroup = current === rootPath || current.startsWith(`${rootPath}/`) || !!activeNote;
   const [open, setOpen] = useState(inGroup);
   useEffect(() => {
     if (inGroup) setOpen(true);
   }, [inGroup]);
+
+  const currentFolder = current.startsWith(`${rootPath}/`) ? decodeURIComponent(current.slice(rootPath.length + 1)) : '';
+  const activeFolder = activeNote ? splitPath(activeNote.path).folder : '';
+  const [openFolders, setOpenFolders] = useState<Set<string>>(() => {
+    const init = new Set<string>();
+    if (currentFolder) for (const a of groupAncestors(currentFolder)) init.add(a);
+    if (activeFolder) for (const a of groupAncestors(activeFolder)) init.add(a);
+    return init;
+  });
+  useEffect(() => {
+    if (!currentFolder && !activeFolder) return;
+    setOpenFolders((prev) => {
+      const next = new Set(prev);
+      let changed = false;
+      if (currentFolder) for (const a of groupAncestors(currentFolder)) if (!next.has(a)) { next.add(a); changed = true; }
+      if (activeFolder) for (const a of groupAncestors(activeFolder)) if (!next.has(a)) { next.add(a); changed = true; }
+      return changed ? next : prev;
+    });
+  }, [currentFolder, activeFolder]);
+
+  const toggleFolder = useCallback((folderPath: string) => {
+    setOpenFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderPath)) next.delete(folderPath);
+      else next.add(folderPath);
+      return next;
+    });
+  }, []);
+  const setFolderOpen = useCallback((folderPath: string, v: boolean) => {
+    setOpenFolders((prev) => {
+      if (prev.has(folderPath) === v) return prev;
+      const next = new Set(prev);
+      if (v) next.add(folderPath);
+      else next.delete(folderPath);
+      return next;
+    });
+  }, []);
+
   const favorites = vault.features().favorites.enabled;
   const active = current === rootPath;
   const rootNotes = byFolder.get('') ?? [];
+  const treeRoots = useMemo(() => buildTree(folders), [folders]);
 
-  const folderNode = (node: TreeNode, depth: number): React.ReactNode => (
-    <GroupFolderNode key={node.path} groupId={groupId} node={node} depth={depth} byFolder={byFolder} current={current} activeNote={activeNote} activeNoteId={activeNoteId} favorites={favorites} onNavigate={onNavigate} render={folderNode} />
-  );
+  const flatRows = useMemo(() => {
+    const out: FlatGroupRow[] = [];
+    const walk = (nodes: TreeNode[], depth: number) => {
+      for (const node of nodes) {
+        const folderNotes = byFolder.get(node.path) ?? [];
+        const hasChildren = node.children.length > 0 || folderNotes.length > 0;
+        const isOpen = openFolders.has(node.path);
+        out.push({ kind: 'folder', node, depth, open: isOpen, hasChildren });
+        if (isOpen) {
+          walk(node.children, depth + 1);
+          for (const n of folderNotes) out.push({ kind: 'note', note: n, depth: depth + 1 });
+        }
+      }
+    };
+    walk(treeRoots, 1);
+    for (const n of rootNotes) out.push({ kind: 'note', note: n, depth: 1 });
+    return out;
+  }, [treeRoots, byFolder, openFolders, rootNotes]);
+
+  const listRef = useRef<HTMLUListElement>(null);
+  const virtualized = open && expandable && flatRows.length > 80;
+  const win = useVirtualWindow({
+    count: flatRows.length,
+    rowHeight: 32,
+    overscan: 15,
+    scrollRef: listRef,
+    enabled: virtualized,
+  });
+  const visibleRows = virtualized ? flatRows.slice(win.start, win.end) : flatRows;
+
   return (
     <li data-tree-group={groupId}>
       <div className={`group flex min-w-0 items-center rounded-md pr-1.5 text-sm transition-colors ${active ? 'bg-secondary-container text-on-secondary-container font-medium' : 'text-on-surface-variant hover:bg-surface-container-high hover:text-on-surface'}`}>
@@ -846,49 +926,61 @@ function GroupTreeItem({ groupId, current, activeNoteId, onNavigate }: { groupId
         <NavBadge tone="plain" count={notes.length} />
       </div>
       {open && expandable && (
-        <ul className="anim-fade-in">
-          {buildTree(folders).map((n) => folderNode(n, 1))}
-          {rootNotes.map((n) => (
-            <SidebarNoteRow key={n.id} note={n} active={activeNoteId === n.id} depth={1} onNavigate={onNavigate} />
-          ))}
+        <ul ref={listRef} className={virtualized ? '' : 'anim-fade-in'}>
+          {win.topPad > 0 && <li aria-hidden="true" style={{ height: win.topPad }} />}
+          {visibleRows.map((row) =>
+            row.kind === 'folder' ? (
+              <FlatGroupFolderRow
+                key={`gf:${row.node.path}`}
+                groupId={groupId}
+                node={row.node}
+                depth={row.depth}
+                notesCount={(byFolder.get(row.node.path) ?? []).length}
+                current={current}
+                open={row.open}
+                hasChildren={row.hasChildren}
+                favorites={favorites}
+                onToggle={() => toggleFolder(row.node.path)}
+                onSetOpen={(v) => setFolderOpen(row.node.path, v)}
+                onNavigate={onNavigate}
+              />
+            ) : (
+              <SidebarNoteRow key={row.note.id} note={row.note} active={activeNoteId === row.note.id} depth={row.depth} onNavigate={onNavigate} />
+            )
+          )}
+          {win.bottomPad > 0 && <li aria-hidden="true" style={{ height: win.bottomPad }} />}
         </ul>
       )}
     </li>
   );
 }
 
-function GroupFolderNode({
+function FlatGroupFolderRow({
   groupId,
   node,
   depth,
-  byFolder,
+  notesCount,
   current,
-  activeNote,
-  activeNoteId,
+  open,
+  hasChildren,
   favorites,
+  onToggle,
+  onSetOpen,
   onNavigate,
-  render,
 }: {
   groupId: string;
   node: TreeNode;
   depth: number;
-  byFolder: Map<string, CatalogNote[]>;
+  notesCount: number;
   current: string;
-  activeNote?: CatalogNote;
-  activeNoteId: string | null;
+  open: boolean;
+  hasChildren: boolean;
   favorites: boolean;
+  onToggle: () => void;
+  onSetOpen: (open: boolean) => void;
   onNavigate?: () => void;
-  render: (node: TreeNode, depth: number) => React.ReactNode;
 }) {
   const to = groupPath(groupId, node.path);
-  const activeFolder = activeNote ? splitPath(activeNote.path).folder : null;
-  const contains = current === to || current.startsWith(`${to}%2F`) || (activeFolder !== null && (activeFolder === node.path || activeFolder.startsWith(`${node.path}/`)));
-  const [open, setOpen] = useState(contains);
-  useEffect(() => {
-    if (contains) setOpen(true);
-  }, [contains]);
-  const notes = byFolder.get(node.path) ?? [];
-  const hasChildren = node.children.length > 0 || notes.length > 0;
   const active = current === to;
   const fav = vault.isFavoriteGroupFolder(groupId, node.path);
   const iconsEnabled = vault.features().icons.enabled;
@@ -911,7 +1003,7 @@ function GroupFolderNode({
         <button
           type="button"
           className={`shrink-0 p-1.5 transition-transform duration-200 ${hasChildren ? '' : 'invisible'} ${open ? 'rotate-90' : ''}`}
-          onClick={() => setOpen(!open)}
+          onClick={onToggle}
           aria-label={`${node.name}: ${open ? t('nav.collapseFolder') : t('nav.expandFolder')}`}
           aria-expanded={hasChildren ? open : undefined}
         >
@@ -921,7 +1013,7 @@ function GroupFolderNode({
           type="button"
           className="flex min-w-0 flex-1 items-center gap-2 py-1.5 text-left"
           onClick={() => {
-            setOpen(true);
+            onSetOpen(true);
             navigate(to);
             onNavigate?.();
           }}
@@ -943,19 +1035,11 @@ function GroupFolderNode({
           </span>
         )}
         <span className={`flex shrink-0 ${menu.button && !menu.open ? 'group-hover:hidden group-focus-within:hidden [@media(hover:none)]:hidden' : ''} ${menu.open ? 'hidden' : ''}`}>
-          <NavBadge tone="plain" count={notes.length} />
+          <NavBadge tone="plain" count={notesCount} />
         </span>
         {menu.button && <span className={`flex shrink-0 ${menu.open ? '' : 'hidden group-hover:flex group-focus-within:flex [@media(hover:none)]:flex'}`}>{menu.button}</span>}
         {menu.menu}
       </div>
-      {open && hasChildren && (
-        <ul className="anim-fade-in">
-          {node.children.map((c) => render(c, depth + 1))}
-          {notes.map((n) => (
-            <SidebarNoteRow key={n.id} note={n} active={activeNoteId === n.id} depth={depth + 1} onNavigate={onNavigate} />
-          ))}
-        </ul>
-      )}
     </li>
   );
 }
@@ -1264,13 +1348,21 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
   const scrollToTreeIndex = treeWin.scrollToIndex;
 
   useEffect(() => {
+    if (!flashNoteId) return;
+    const timer = setTimeout(() => setFlashNoteId(null), 1800);
+    return () => clearTimeout(timer);
+  }, [flashNoteId]);
+
+  useEffect(() => {
     if (!revealRequest) return;
     if (revealRequest.folder) expandAncestors(revealRequest.folder);
+    const idx = flatRows.findIndex((r) => r.kind === 'note' && r.note.id === revealRequest.noteId);
+    if (idx < 0) return;
     let cancelled = false;
     let raf2 = 0;
     const raf1 = requestAnimationFrame(() => {
-      const idx = flatRows.findIndex((r) => r.kind === 'note' && r.note.id === revealRequest.noteId);
-      if (idx >= 0) scrollToTreeIndex(idx);
+      if (cancelled) return;
+      scrollToTreeIndex(idx);
       raf2 = requestAnimationFrame(() => {
         if (cancelled) return;
         const container = sidebarRef.current;
@@ -1282,16 +1374,13 @@ export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: 
             break;
           }
         }
+        setRevealRequest(null);
       });
     });
-    const timer = setTimeout(() => {
-      setFlashNoteId((cur) => (cur === revealRequest.noteId ? null : cur));
-    }, 1800);
     return () => {
       cancelled = true;
       cancelAnimationFrame(raf1);
       cancelAnimationFrame(raf2);
-      clearTimeout(timer);
     };
   }, [revealRequest, expandAncestors, flatRows, scrollToTreeIndex]);
 

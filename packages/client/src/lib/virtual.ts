@@ -21,11 +21,24 @@ function findScrollParent(el: HTMLElement | null): HTMLElement | null {
   while (cur) {
     const style = typeof getComputedStyle === 'function' ? getComputedStyle(cur) : null;
     if (style && (style.overflowY === 'auto' || style.overflowY === 'scroll')) {
-      return cur;
+      // An `overflow-x: auto` wrapper computes `overflowY: 'auto'` without bounding height;
+      // skip `auto` containers that have layout height and do not overflow vertically.
+      if (style.overflowY === 'scroll' || cur.scrollHeight > cur.clientHeight || cur.clientHeight === 0) {
+        return cur;
+      }
     }
     cur = cur.parentElement;
   }
   return el;
+}
+
+function listOffsetInTarget(el: HTMLElement | null, target: HTMLElement): number {
+  if (!el || el === target) return 0;
+  const targetRect = target.getBoundingClientRect();
+  const listRect = el.getBoundingClientRect();
+  // In jsdom or unlaid-out environments rects are 0x0; avoid adding scrollTop to 0.
+  if (targetRect.height === 0 && listRect.height === 0) return 0;
+  return Math.max(0, listRect.top - targetRect.top + target.scrollTop);
 }
 
 /**
@@ -43,12 +56,14 @@ export function useVirtualWindow({
 
   useEffect(() => {
     if (!enabled) return;
-    const target = findScrollParent(scrollRef.current);
+    const el = scrollRef.current;
+    const target = findScrollParent(el);
     if (!target) return;
 
     const measure = () => {
       const h = target.clientHeight > 0 ? target.clientHeight : 600;
-      const top = target.scrollTop;
+      const offset = listOffsetInTarget(el, target);
+      const top = Math.max(0, target.scrollTop - offset);
       setMetrics((prev) => (prev.scrollTop === top && prev.height === h ? prev : { scrollTop: top, height: h }));
     };
 
@@ -58,6 +73,7 @@ export function useVirtualWindow({
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(measure);
       ro.observe(target);
+      if (el && el !== target) ro.observe(el);
     }
     return () => {
       target.removeEventListener('scroll', measure);
@@ -67,16 +83,19 @@ export function useVirtualWindow({
 
   const scrollToIndex = useCallback(
     (index: number) => {
-      const target = findScrollParent(scrollRef.current);
+      const el = scrollRef.current;
+      const target = findScrollParent(el);
       if (!target || index < 0) return;
-      const top = index * rowHeight;
+      const offset = listOffsetInTarget(el, target);
+      const top = offset + index * rowHeight;
       const h = target.clientHeight > 0 ? target.clientHeight : 600;
       if (top < target.scrollTop) {
         target.scrollTop = top;
       } else if (top + rowHeight > target.scrollTop + h) {
         target.scrollTop = Math.max(0, top - h + rowHeight);
       }
-      setMetrics((prev) => ({ ...prev, scrollTop: target.scrollTop }));
+      const rel = Math.max(0, target.scrollTop - offset);
+      setMetrics((prev) => (prev.scrollTop === rel && prev.height === h ? prev : { scrollTop: rel, height: h }));
     },
     [scrollRef, rowHeight]
   );

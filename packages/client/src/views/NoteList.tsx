@@ -161,12 +161,12 @@ function NoteTable({ notes }: { notes: CatalogNote[] }) {
   const lang = useLang();
   const sel = useContext(SelectionContext);
   const rc = vault.roleConfig();
-  const scrollRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLTableSectionElement>(null);
   const virtualized = notes.length > 60;
   const win = useVirtualWindow({ count: notes.length, rowHeight: 41, overscan: 15, scrollRef, enabled: virtualized });
   const visible = virtualized ? notes.slice(win.start, win.end) : notes;
   return (
-    <div ref={scrollRef} className="card overflow-x-auto scrollbar-thin">
+    <div className="card overflow-x-auto scrollbar-thin">
       <table className="w-full text-sm">
         <thead>
           <tr className="text-left text-title-s text-on-surface-variant">
@@ -177,7 +177,7 @@ function NoteTable({ notes }: { notes: CatalogNote[] }) {
             <th className="px-3 py-2 font-medium">{t('list.colUpdated')}</th>
           </tr>
         </thead>
-        <tbody>
+        <tbody ref={scrollRef}>
           {win.topPad > 0 && (
             <tr aria-hidden="true">
               <td colSpan={5} style={{ height: win.topPad, padding: 0, border: 0 }} />
@@ -258,7 +258,7 @@ export function NoteCollection({ notes, cols = 'sm:grid-cols-2 lg:grid-cols-3' }
   const colCount = useGridColumns(cols);
   const listWin = useVirtualWindow({ count: notes.length, rowHeight: 42, overscan: 15, scrollRef: listRef, enabled: mode === 'list' && virtualized });
   const rowCount = Math.ceil(notes.length / colCount);
-  const gridWin = useVirtualWindow({ count: rowCount, rowHeight: 136, overscan: 6, scrollRef: gridRef, enabled: mode === 'cards' && virtualized });
+  const gridWin = useVirtualWindow({ count: rowCount, rowHeight: 144, overscan: 6, scrollRef: gridRef, enabled: mode === 'cards' && virtualized });
 
   if (mode === 'table') return <NoteTable notes={notes} />;
   if (mode === 'list') {
@@ -300,7 +300,7 @@ export function NoteCard({ note }: { note: CatalogNote }) {
       onMouseEnter={() => vault.online && vault.prefetch(note.id)}
       onClick={onClick}
       onKeyDown={(e) => (e.key === 'Enter' || (sel?.active && e.key === ' ')) && onClick(e)}
-      className={`card group w-full min-w-0 cursor-pointer p-4 text-left transition-all duration-200 ${selected ? 'border-acc-line bg-acc-bg' : 'hover:bg-surface-container'}`}
+      className={`card group flex h-[132px] w-full min-w-0 cursor-pointer flex-col p-4 text-left transition-all duration-200 ${selected ? 'border-acc-line bg-acc-bg' : 'hover:bg-surface-container'}`}
     >
       <div className="flex items-center gap-2">
         {sel?.active && <SelectMark selected={selected} />}
@@ -313,11 +313,11 @@ export function NoteCard({ note }: { note: CatalogNote }) {
         )}
         {note.dirty && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" title={t('list.unsynced')} />}
       </div>
-      <p className="mt-1 line-clamp-2 break-words text-sm text-on-surface-variant">{resolveVariables(note.meta.excerpt ?? '', variablesOfNote(note)) || t('common.empty')}</p>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-on-surface-variant">
-        <span>{fmtDate(note.updatedAt, lang)}</span>
+      <p className="mt-1 min-h-0 flex-1 line-clamp-2 break-words text-sm text-on-surface-variant">{resolveVariables(note.meta.excerpt ?? '', variablesOfNote(note)) || t('common.empty')}</p>
+      <div className="mt-2 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs text-on-surface-variant">
+        <span className="shrink-0">{fmtDate(note.updatedAt, lang)}</span>
         {tags.slice(0, 4).map((tag) => (
-          <span key={tag} className="cm-tag">
+          <span key={tag} className="cm-tag shrink-0">
             #{tag}
           </span>
         ))}

@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { projectTitleOfMeta, splitPath } from '@kladde/shared';
+import { projectTitleOfMeta } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { ArrowLeft, ArrowRight, FileText, OpenInFull, SwapHoriz, X } from '../lib/icons';
 import { t, useLang } from '../lib/i18n';

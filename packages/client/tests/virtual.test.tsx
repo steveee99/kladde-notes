@@ -101,4 +101,83 @@ describe('NoteCollection virtualization', () => {
     expect(rendered.length).toBeGreaterThan(0);
     expect(rendered.length).toBeLessThan(120);
   });
+
+  it('skips overflow-x-auto table wrapper and accounts for scrollRef offset', () => {
+    el = document.createElement('div');
+    el.style.overflowY = 'auto';
+    el.style.height = '400px';
+    document.body.append(el);
+
+    // Mock layout metrics: outer `el` is 400px tall and overflows vertically;
+    // inner `overflow-x: auto` wrapper has clientHeight === scrollHeight === 4100 (no vertical scroll);
+    // `ul` sits 500px below `el` top.
+    Object.defineProperty(el, 'clientHeight', { value: 400, configurable: true });
+    Object.defineProperty(el, 'scrollHeight', { value: 5000, configurable: true });
+    el.getBoundingClientRect = () => ({ top: 0, bottom: 400, left: 0, right: 800, width: 800, height: 400, x: 0, y: 0, toJSON: () => ({}) });
+
+    let wrapperEl: HTMLDivElement | null = null;
+    let listEl: HTMLUListElement | null = null;
+    let latestScrollTo: ((i: number) => void) | null = null;
+
+    function Demo() {
+      const ref = useRef<HTMLUListElement>(null);
+      const win = useVirtualWindow({ count: 200, rowHeight: 40, overscan: 2, scrollRef: ref, enabled: true });
+      latestScrollTo = win.scrollToIndex;
+      return (
+        <div
+          ref={(n) => {
+            wrapperEl = n;
+            if (n) {
+              Object.defineProperty(n, 'clientHeight', { value: 8000, configurable: true });
+              Object.defineProperty(n, 'scrollHeight', { value: 8000, configurable: true });
+            }
+          }}
+          style={{ overflowX: 'auto' }}
+        >
+          <ul
+            ref={(n) => {
+              ref.current = n;
+              listEl = n;
+              if (n) {
+                n.getBoundingClientRect = () => ({
+                  top: 500 - el!.scrollTop,
+                  bottom: 8500 - el!.scrollTop,
+                  left: 0,
+                  right: 800,
+                  width: 800,
+                  height: 8000,
+                  x: 0,
+                  y: 500 - el!.scrollTop,
+                  toJSON: () => ({}),
+                });
+              }
+            }}
+            data-start={win.start}
+            data-end={win.end}
+          >
+            {Array.from({ length: win.end - win.start }, (_, k) => (
+              <li key={win.start + k}>{win.start + k}</li>
+            ))}
+          </ul>
+        </div>
+      );
+    }
+
+    root = createRoot(el);
+    act(() => root!.render(<Demo />));
+    expect(wrapperEl).toBeTruthy();
+    expect(listEl).toBeTruthy();
+
+    // Scroll outer container to 1300px: relative to list (at offset 500), scrollTop is 800px (row 20).
+    act(() => {
+      el!.scrollTop = 1300;
+      el!.dispatchEvent(new Event('scroll'));
+    });
+    expect(Number(listEl!.dataset.start)).toBe(18);
+
+    // scrollToIndex(50) should position outer container relative to offset 500 (50*40 + 500 = 2500).
+    act(() => latestScrollTo!(50));
+    expect(el!.scrollTop).toBeGreaterThanOrEqual(2100);
+    expect(el!.scrollTop).toBeLessThanOrEqual(2500);
+  });
 });

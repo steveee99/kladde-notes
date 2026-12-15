@@ -2538,9 +2538,9 @@ class Vault {
     const since = this.online ? (this.memCursor ?? 0) : (((await this.db!.get('meta', 'cursor')) as number | undefined) ?? 0);
     const res = await api<PullResponse>(`/sync?since=${since}${this.online ? '&light=1&compact=1' : ''}`);
     if (this.online && since > 0 && this.spaceSig !== null && res.spaceSig && res.spaceSig !== this.spaceSig) {
-      // Visible spaces changed (group/share added or removed): clear non-dirty catalog entries and reload from 0
+      // Visible spaces changed (group/share added or removed): clear non-dirty entries (both catalog and cached full notes) and reload from 0
       for (const [id, n] of [...this.notes]) {
-        if (!n.dirty && n.partial) this.deleteEntry(id);
+        if (!n.dirty) this.deleteEntry(id);
       }
       this.memCursor = null;
       this.spaceSig = null;
@@ -2596,6 +2596,17 @@ class Vault {
       this.pathStamp++;
       removed.push(id);
     }
+    if (this.online && since === 0) {
+      // Reconcile against full reload so any non-dirty cached full notes from revoked shares/groups are also removed from IDB
+      const incomingIds = new Set(incoming.map((s) => s.id));
+      for (const [id, n] of [...this.notes]) {
+        if (!n.dirty && !incomingIds.has(id)) {
+          this.deleteEntry(id);
+          this.pathStamp++;
+          removed.push(id);
+        }
+      }
+    }
     if (wanted.length) {
       for (let i = 0; i < wanted.length; i += FETCH_BATCH) {
         const { notes } = await api<{ notes: SyncedNote[] }>('/sync/notes', { method: 'POST', json: { ids: wanted.slice(i, i + FETCH_BATCH) } });
@@ -2616,6 +2627,7 @@ class Vault {
     const catalogDirty =
       this.online &&
       (incoming.length > 0 ||
+        removed.length > 0 ||
         res.revoked.length > 0 ||
         !!res.sharedFolders ||
         !!res.groups ||

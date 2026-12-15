@@ -106,7 +106,7 @@ import {
 import { useVault, vault } from '../data/vault';
 import { useOnlineBacklinks, type OnlineLinks } from '../data/online';
 import { LoadBar } from './LoadBar';
-import type { CatalogNote, LocalNote } from '../data/db';
+import type { CatalogNote } from '../data/db';
 import { copyText } from '../lib/clipboard';
 import { navigate } from '../lib/router';
 import { useReadOnly } from '../lib/readOnly';
@@ -1282,7 +1282,8 @@ export function NoteView({ id, isNew }: { id: string; isNew: boolean }) {
       for (const bl of onlineLinks.backlinks.slice(0, 10)) neighborIds.push(bl);
     }
     if (neighborIds.length) vault.prefetch(neighborIds);
-  }, [id, note?.version, note?.path, note?.content, onlineLinks?.backlinks]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id, note?.version, note?.path, onlineLinks?.backlinks]);
   useEffect(() => {
     if (!fetchFailed) return;
     const retry = () => setFetchTry((n) => n + 1);

@@ -446,4 +446,27 @@ describe('SpaceIndexes', () => {
     expect(hints?.['lnk-a-0001']?.resolved).toEqual({ Beta: 'lnk-b-0002' });
     expect(hints?.['lnk-a-0001']?.autoLinks.some((m) => m.target === 'Gamma')).toBe(true);
   });
+
+  it('linksForNotes never resolves or auto-links another user’s private note', () => {
+    const { notes, spaces, anna, ben } = setup();
+    notes.push(anna.id, [note('priv-a-1', 'AnnaNote.md', 'See [[SecretBen]] and SecretTitle')]);
+    notes.push(ben.id, [
+      note('priv-b-1', 'SecretBen.md', 'Ben private'),
+      note('priv-b-2', 'SecretTitle.md', 'Ben private 2'),
+    ]);
+
+    // Warm both spaces
+    spaces.search(anna.id, 'AnnaNote');
+    spaces.search(ben.id, 'SecretBen');
+
+    const fetched = notes.fetchNotes(anna.id, ['priv-a-1']);
+    const hints = spaces.linksForNotes(anna.id, fetched);
+    expect(hints?.['priv-a-1']?.resolved).toEqual({ SecretBen: null });
+    expect(hints?.['priv-a-1']?.autoLinks).toEqual([]);
+
+    // Sharing only priv-b-1 with anna allows resolving SecretBen, still not SecretTitle
+    notes.share(ben.id, 'priv-b-1', anna.id, 'read');
+    const hintsAfterShare = spaces.linksForNotes(anna.id, fetched);
+    expect(hintsAfterShare?.['priv-a-1']?.resolved).toEqual({ SecretBen: 'priv-b-1' });
+  });
 });
