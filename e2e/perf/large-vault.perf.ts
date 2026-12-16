@@ -176,7 +176,11 @@ test('large vault', async ({ browser }, testInfo) => {
     await firstBox.click();
     const response = await opDone;
     const body = await response.json();
-    record('tick a task (operation)', Date.now() - t);
+    // Split the wait: how long the page took to send the request, and how long the server took to answer it
+    const timing = response.request().timing();
+    const sentAfter = timing.startTime - t;
+    const serverMs = timing.responseEnd - timing.requestStart;
+    record('tick a task (operation)', Date.now() - t, `request sent after ${Math.round(sentAfter)} ms, answered in ${Math.round(serverMs)} ms`);
     expect(response.ok()).toBe(true);
     expect(body.results[0].status).toBe('ok');
   }
