@@ -293,6 +293,13 @@ run met the cached-open threshold.
 The latest run downloaded the catalog (29.9 MB decoded JSON) in 4,628 ms and finished drawing the graph in
 7,626 ms. The slowest recorded key-to-paint event was 40 ms. Strict mode exited with six SLO violations.
 
+A later profile of the task tick (`BENCH_PROFILE=tick`) showed the server answering in under 80 ms while the page
+was busy re-rendering: the task page sorted all 200,000 tasks with `Intl.Collator` on every change, and the shell and
+sidebar scanned every note for the daily note and the navigation counts. The task page now sorts by cached collation
+ranks, and the vault keeps a path index and the counts until a note appears, goes or moves. In a single run the tick
+went from 3,672 ms to 2,196 ms (request sent after 536 ms instead of 1,198 ms). What remains is React re-rendering and
+rebuilding the task rows after the change.
+
 **Status: the 100,000-note acceptance criterion stays open.** The table is a single sample per step, so it cannot
 establish a p95; the strict gate has to pass over repeated runs before the criterion counts as met.
 

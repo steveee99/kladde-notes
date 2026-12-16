@@ -376,6 +376,7 @@ class Vault {
     const prev = this.notes.get(note.id);
     this.notes.set(note.id, note);
     this.notesStamp++;
+    if (!prev || prev.path !== note.path || prev.deleted !== note.deleted || prev.access !== note.access || prev.group !== note.group) this.placeStamp++;
     if (this.online && this.ready) this.catalogDirtyIds.add(note.id);
     if (note.dirty) this.dirtyIds.add(note.id);
     else this.dirtyIds.delete(note.id);
@@ -405,6 +406,7 @@ class Vault {
     if (this.notes.delete(id)) {
       this.titleMetaStamp++;
       this.notesStamp++;
+      this.placeStamp++;
     }
     this.dirtyIds.delete(id);
     if (this.fullIds.delete(id)) this.fullNotesStamp++;
@@ -495,6 +497,7 @@ class Vault {
     presence.reset();
     this.notes.clear();
     this.notesStamp++;
+    this.placeStamp++;
     this.dirtyIds.clear();
     this.fullIds.clear();
     this.prefetched.clear();
@@ -1737,6 +1740,47 @@ class Vault {
   private pathStamp = 0;
 
   /**
+   * Bumped in the note map itself whenever a note appears, goes, or changes its path, access or group: what lookups by
+   * path and the navigation counts depend on. Ticking a task or typing keeps it, so they skip the scan over every note.
+   */
+  private placeStamp = 0;
+  private byPathCache: { stamp: number; ids: Map<string, string[]> } | null = null;
+  private navCountsCache: { stamp: number; counts: { inbox: number; shared: number; own: number } } | null = null;
+
+  /** Ids of the listed notes with this path (lower case) */
+  private idsByPath(lowerPath: string): string[] {
+    if (this.byPathCache?.stamp !== this.placeStamp) {
+      const ids = new Map<string, string[]>();
+      for (const n of this.list()) {
+        const key = n.path.toLowerCase();
+        const list = ids.get(key);
+        if (list) list.push(n.id);
+        else ids.set(key, [n.id]);
+      }
+      this.byPathCache = { stamp: this.placeStamp, ids };
+    }
+    return this.byPathCache.ids.get(lowerPath) ?? [];
+  }
+
+  /** How many notes the navigation shows as own, shared with the user and in the own inbox (hidden notes left out) */
+  navCounts(): { inbox: number; shared: number; own: number } {
+    if (this.navCountsCache?.stamp !== this.placeStamp) {
+      const counts = { inbox: 0, shared: 0, own: 0 };
+      for (const n of this.list()) {
+        if (isHiddenPath(n.path)) continue;
+        if (n.access === 'owner') {
+          counts.own++;
+          if (splitPath(n.path).folder === INBOX_FOLDER) counts.inbox++;
+        } else if (!n.group) {
+          counts.shared++;
+        }
+      }
+      this.navCountsCache = { stamp: this.placeStamp, counts };
+    }
+    return this.navCountsCache.counts;
+  }
+
+  /**
    * Resolves a wikilink target (`title`, `alias`, `id`, Zettel prefix, or `Folder/Title`) from catalog metadata
    * without building a 100k-note `LinkIndex` on the main thread.
    */
@@ -2154,8 +2198,11 @@ class Vault {
     if (!daily.enabled) return undefined;
     const dateObj = typeof date === 'string' ? parseDate(date) : date;
     const resolved = resolveDailyNote(daily, dateObj, getLang());
-    const target = resolved.path.toLowerCase();
-    return this.list().find((n) => n.access === 'owner' && n.path.toLowerCase() === target);
+    for (const id of this.idsByPath(resolved.path.toLowerCase())) {
+      const n = this.get(id);
+      if (n && n.access === 'owner' && !n.path.startsWith(SYSTEM_PREFIX)) return n;
+    }
+    return undefined;
   }
 
   async openDailyNote(date: Date | string = new Date()): Promise<CatalogNote> {

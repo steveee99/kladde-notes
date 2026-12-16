@@ -12,6 +12,7 @@ All user-visible changes to Kladde.
 - Fixed: Queued online operations are replayed even after another device switched the account to offline mode; a mode switch keeps rejected changes from in-flight pushes; offline folders show download progress with retry; directly shared notes are never evicted.
 - Fixed: Online mode resolves `[[links]]`, embeds, drag-and-drop links and ticket references from the catalog with the same rules as `LinkIndex` (title, alias, `id`, Zettel prefix, path suffix, project home), so no 100,000-note link index is built in the browser any more. The search field and the search page only filter notes whose text is on the device and take the rest from the server.
 - Changed: Online mode ticks tasks without waiting for IndexedDB or the views: the operation request starts first. The persistent catalog is written per changed note instead of re-encoding all notes after every change, and the server serves link hints for opened notes in large spaces and keeps its auto-link automaton while only note bodies change.
+- Changed: Ticking a task in very large vaults re-renders faster: the task page sorts by cached collation ranks instead of comparing titles again, and the navigation counts and the daily-note lookup no longer scan every note after each change.
 - New: Online mode documentation with sizing guidance per 10,000 notes (`docs/ONLINE.md`, `docs/ONLINE.de.md`) and a multi-user 100k-note load benchmark (`scripts/bench-online-load.mjs`).
 
 ### Plugin API

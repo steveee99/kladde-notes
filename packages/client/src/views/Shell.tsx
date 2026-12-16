@@ -1447,7 +1447,7 @@ export function Sidebar({ me, onNavigate, headerAction, panel }: { me: Me; onNav
   };
 
   // Group notes (#58) have their own place: the groups
-  const shared = useMemo(() => notes.filter((n) => n.access !== 'owner' && !n.group).length, [notes]);
+  const { shared, own: ownNotes } = vault.navCounts();
   const inboxCount = (notesByFolder.get(INBOX_FOLDER) ?? []).length;
 
   const favoriteNotes = features.favorites.enabled
@@ -1492,7 +1492,6 @@ export function Sidebar({ me, onNavigate, headerAction, panel }: { me: Me; onNav
       </button>
     );
   };
-  const ownNotes = useMemo(() => notes.filter((n) => n.access === 'owner').length, [notes]);
   const urgentTasks = urgentTaskCount(useDeferredValue(version));
 
   return (

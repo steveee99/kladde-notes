@@ -2,7 +2,7 @@ import { createContext, lazy, Suspense, useContext, useDeferredValue, useEffect,
 import { useModal } from '../lib/modal';
 import { CalendarCheck, CalendarDays, CalendarMonth, FileText, Flame, Home, Speed, Route, Inbox as InboxIcon, Kanban, ListChecks, Menu, Network, PanelLeftClose, PanelLeftOpen, Pencil, Search as SearchIcon, Share2, Tags, Users, X } from '../lib/icons';
 import { openSearch, SearchDialogHost } from './SearchDialog';
-import { isHiddenPath, APP_VERSION, INBOX_FOLDER, Me, projectTitleOfMeta, splitPath } from '@kladde/shared';
+import { APP_VERSION, Me, projectTitleOfMeta } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { navigate, usePath, useSearch } from '../lib/router';
 import { toggleMaterialSidebarMode, useMaterialSidebarMode } from '../lib/sidebarMode';
@@ -212,16 +212,13 @@ export function WerkbankShell({ me, children, isAdmin }: { me: Me; children: Rea
   const path = usePath();
   const search = useSearch();
   const noteId = path.startsWith('/n/') ? decodeURIComponent(path.slice(3)) : null;
-  // Counts of what the lists show: database notes are in none of them
-  const listed = vault.list().filter((n) => !isHiddenPath(n.path));
-  const inboxCount = listed.filter((n) => n.access === 'owner' && splitPath(n.path).folder === INBOX_FOLDER).length;
+  // Counts of what the lists show: database notes are in none of them (kept by the vault while no note moves)
+  const { inbox: inboxCount, shared: sharedCount, own: ownNotes } = vault.navCounts();
   const inboxBadge = inboxZero && inboxCount > 0 ? <NavBadge tone="warn" count={inboxCount} /> : undefined;
   // Overdue and today's open tasks (#45)
   const urgentTasks = urgentTaskCount(useDeferredValue(version));
   const taskBadge = urgentTasks ? <NavBadge tone="warn" count={urgentTasks} /> : undefined;
-  const sharedCount = listed.filter((n) => n.access !== 'owner' && !n.group).length;
   const showShared = (sharedCount > 0 || vault.sharedFolders.length > 0) && !vault.standalone;
-  const ownNotes = listed.filter((n) => n.access === 'owner').length;
   const sidebarWidth = useSidebarWidth();
   const features = vault.features();
   // Destinations of build-time plugins that are on

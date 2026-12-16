@@ -31,7 +31,7 @@ test('large vault', async ({ browser }, testInfo) => {
     fs.writeFileSync(out, JSON.stringify({ notes: NOTES, online: ONLINE, at: new Date().toISOString(), results }, null, 2));
   };
   const stepTimeout = Number(process.env.BENCH_STEP_TIMEOUT ?? 60_000);
-  // `BENCH_PROFILE=open,typing` (or `1` for the typing): CPU profiles of those steps in test-results/perf-<step>.cpuprofile
+  // `BENCH_PROFILE=open,typing,tick` (or `1` for the typing): CPU profiles of those steps in test-results/perf-<step>.cpuprofile
   // (open them in the Performance panel of Chrome DevTools)
   const profiled = new Set((process.env.BENCH_PROFILE === '1' ? 'typing' : (process.env.BENCH_PROFILE ?? '')).split(',').filter(Boolean));
   const startProfile = async (step: string) => {
@@ -172,6 +172,7 @@ test('large vault', async ({ browser }, testInfo) => {
   if (ONLINE) {
     const firstBox = page.getByRole('checkbox').first();
     const opDone = page.waitForResponse((r) => r.url().includes('/api/online/ops') && r.request().method() === 'POST');
+    const stopTickProfile = await startProfile('tick');
     t = Date.now();
     await firstBox.click();
     const response = await opDone;
@@ -183,6 +184,7 @@ test('large vault', async ({ browser }, testInfo) => {
     record('tick a task (operation)', Date.now() - t, `request sent after ${Math.round(sentAfter)} ms, answered in ${Math.round(serverMs)} ms`);
     expect(response.ok()).toBe(true);
     expect(body.results[0].status).toBe('ok');
+    await stopTickProfile?.();
   }
 
   // 6. Knowledge graph
