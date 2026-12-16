@@ -1,4 +1,5 @@
 import { test as base, expect, type APIRequestContext, type Browser, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
+import { randomBytes } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { E2E_PASSWORD } from './accounts.mjs';
@@ -12,7 +13,7 @@ export const isOnlineProject = (testInfo: TestInfo): boolean =>
   testInfo.project.name === 'online' || (testInfo.project.name === 'perf' && process.env.BENCH_ONLINE === '1');
 
 /** A suffix that keeps names unique across tests and projects running against the same server */
-export const uid = () => Math.random().toString(36).slice(2, 8);
+export const uid = () => randomBytes(4).toString('hex');
 
 interface Fixtures {
   /** Opens a second, independent browser (own IndexedDB) signed in as `user`, with the project's device settings */
