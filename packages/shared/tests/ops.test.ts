@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { setFrontmatter } from '../src/markdown.js';
 import { applyOnlineOpContent, applyTaskToggleOp, resolveTaskLine, validateOnlineOp } from '../src/ops.js';
 
 describe('validateOnlineOp', () => {
@@ -44,6 +45,34 @@ describe('validateOnlineOp', () => {
     expect(validateOnlineOp({ kind: 'frontmatter.set', noteId: 'note-1234', updates: { title: 'line1\nline2' } })).toBeNull();
     expect(validateOnlineOp({ kind: 'tag.rename', from: 'same', to: 'same' })).toBeNull();
     expect(validateOnlineOp({ kind: 'tag.rename', from: 'bad tag!', to: 'ok' })).toBeNull();
+  });
+
+  it('rejects reserved and line-breaking property names', () => {
+    const noteId = 'note-1234';
+    // JSON.parse makes `__proto__` an own key, as in a request body
+    const proto: unknown = JSON.parse('{"__proto__":"x"}');
+    expect(validateOnlineOp({ kind: 'frontmatter.set', noteId, updates: proto })).toBeNull();
+    expect(validateOnlineOp({ kind: 'frontmatter.set', noteId, updates: { constructor: 'x' } })).toBeNull();
+    expect(validateOnlineOp({ kind: 'ticket.set', noteId, fields: proto })).toBeNull();
+    expect(validateOnlineOp({ kind: 'db.setCell', noteId, property: 'a\nb', value: 'x' })).toBeNull();
+    expect(validateOnlineOp({ kind: 'db.setCell', noteId, property: '__proto__', value: 'x' })).toBeNull();
+  });
+
+  it('copies ticket fields whatever order the request has', () => {
+    expect(validateOnlineOp({ kind: 'ticket.set', noteId: 'note-1234', fields: { estimate: 3, status: 'done' } })).toMatchObject({
+      fields: { status: 'done', estimate: 3 },
+    });
+  });
+});
+
+describe('setFrontmatter keys', () => {
+  it('matches a key case-insensitively and writes the new spelling', () => {
+    expect(setFrontmatter('---\nStatus: a\n---\nbody', { status: 'b' })).toBe('---\nstatus: b\n---\nbody');
+  });
+
+  it('takes regex characters in a key literally', () => {
+    expect(setFrontmatter('---\naxb: 1\n---\n', { 'a.b': '2' })).toBe('---\naxb: 1\na.b: 2\n---\n');
+    expect(setFrontmatter('---\na: 1\n---\n', { 'a(': '2' })).toBe('---\na: 1\na(: 2\n---\n');
   });
 });
 

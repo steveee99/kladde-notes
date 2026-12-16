@@ -36,6 +36,7 @@ const TICKET_SET_FIELD_SET = new Set<string>(TICKET_SET_FIELDS);
 const PROPERTY_TYPE_SET = new Set<string>(PROPERTY_TYPES);
 const TASK_STATUS_SET = new Set<string>(TASK_STATUSES);
 const FM_KEY = /^[A-Za-z0-9_-]{1,100}$/;
+const RESERVED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface TaskToggleOp {
   kind: 'task.toggle';
@@ -203,10 +204,14 @@ export function validateOnlineOp(raw: unknown): OnlineOp | null {
       const entries = Object.entries(raw.fields);
       if (entries.length === 0 || entries.length > TICKET_SET_FIELDS.length) return null;
       const fields: Partial<Record<TicketSetField, string | number | string[] | null>> = {};
-      for (const [k, v] of entries) {
-        if (!TICKET_SET_FIELD_SET.has(k)) return null;
+      for (const [k] of entries) if (!TICKET_SET_FIELD_SET.has(k)) return null;
+      const src = raw.fields;
+      // Iterate the constant list so that no property name comes from the request
+      for (const field of TICKET_SET_FIELDS) {
+        if (!Object.prototype.hasOwnProperty.call(src, field)) continue;
+        const v = src[field];
         if (v === null || (typeof v === 'string' && v.length <= 2000) || (typeof v === 'number' && Number.isFinite(v)) || validStringArray(v)) {
-          fields[k as TicketSetField] = v;
+          fields[field] = v;
         } else {
           return null;
         }
@@ -215,7 +220,9 @@ export function validateOnlineOp(raw: unknown): OnlineOp | null {
     }
 
     case 'db.setCell': {
-      if (typeof raw.property !== 'string' || !raw.property || raw.property.length > 100) return null;
+      const { property } = raw;
+      if (typeof property !== 'string' || !property || property.length > 100) return null;
+      if (/[\r\n]/.test(property) || RESERVED_KEYS.has(property)) return null;
       if (raw.propertyType !== undefined && (typeof raw.propertyType !== 'string' || !PROPERTY_TYPE_SET.has(raw.propertyType))) {
         return null;
       }
@@ -230,7 +237,7 @@ export function validateOnlineOp(raw: unknown): OnlineOp | null {
       return {
         kind: 'db.setCell',
         noteId: raw.noteId,
-        property: raw.property,
+        property,
         ...(raw.propertyType !== undefined ? { propertyType: raw.propertyType as PropertyType } : {}),
         value: v as DbValue,
         ...(baseVersion !== undefined ? { baseVersion } : {}),
@@ -241,12 +248,11 @@ export function validateOnlineOp(raw: unknown): OnlineOp | null {
       if (!isPlainObject(raw.updates)) return null;
       const entries = Object.entries(raw.updates);
       if (entries.length === 0 || entries.length > 50) return null;
-      const updates: Record<string, string | null> = {};
       for (const [k, v] of entries) {
-        if (!FM_KEY.test(k)) return null;
+        if (!FM_KEY.test(k) || RESERVED_KEYS.has(k)) return null;
         if (v !== null && (typeof v !== 'string' || v.length > 4000 || /[\r\n]/.test(v))) return null;
-        updates[k] = v;
       }
+      const updates = Object.fromEntries(entries) as Record<string, string | null>;
       return { kind: 'frontmatter.set', noteId: raw.noteId, updates, ...(baseVersion !== undefined ? { baseVersion } : {}) };
     }
 
