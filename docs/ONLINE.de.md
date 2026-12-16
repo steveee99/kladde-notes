@@ -5,7 +5,7 @@ Kladde unterstützt zwei Sync-Modi: **Offline-Kopie** (`offline`, Standard) und 
 ## Funktionsweise
 
 1. **Kompakter, persistenter Katalog:** `GET /api/sync?since=...&light=1&compact=1&perSpace=1` liefert Katalogeinträge (`NoteMeta`: Titel, Aliase, ID, Tags, Typ/Kind, Status, Fälligkeit, Vorschautext, Aufgaben-Zähler, `updatedAt`) als kompakte Tupel mit Präfixbaum. Der Client speichert den Katalog in IndexedDB (`catalog`-Store) für sofortige Warmstarts und reine Delta-Pulls.
-2. **Laden bei Bedarf & Prefetching:** Beim Öffnen einer Notiz wird ihr Text über `POST /api/sync/notes?links=1` geladen (mit vorberechneten Links für bereits geladene Indizes mit bis zu 10.000 Notizen). Geöffnete Notizen werden bis zum Gerätelimit (`MAX_CACHED`, einstellbar unter **Einstellungen → Sync & Speicher**) zwischengespeichert, im Hintergrund per `merge3` aktualisiert und per LRU wieder verdrängt.
+2. **Laden bei Bedarf & Prefetching:** Beim Öffnen einer Notiz wird ihr Text über `POST /api/sync/notes?links=1` geladen (mit vorberechneten Links für jeden bereits geladenen Index, unabhängig von der Größe). Geöffnete Notizen werden bis zum Gerätelimit (`MAX_CACHED`, einstellbar unter **Einstellungen → Sync & Speicher**) zwischengespeichert, im Hintergrund per `merge3` aktualisiert und per LRU wieder verdrängt.
 3. **Serverseitige Funktionen:** Suche (`GET /api/online/search`), semantische Suche (`GET /api/online/semantic`), Rückverweise/Erwähnungen (`GET /api/online/backlinks/:id`), Aufgaben (`GET /api/online/tasks`), Wissensnetz (`GET /api/online/graph`), Tag-Umbenennungen (`POST /api/online/tags/rename`) und seitenweise Abfrage-Blöcke (`POST /api/online/query`) laufen auf dem Server über alle sichtbaren Notizen.
 4. **Typisierte Operationen & Live-Deltas:** Kleine Änderungen (`task.toggle`, `ticket.set`, `db.setCell`, `frontmatter.set`, `tag.rename`) gehen über `POST /api/online/ops` mit optimistischer Oberfläche und einer IndexedDB-Warteschlange (`ops`) für Offline-Bearbeitungen. Änderungen vom Server treffen per SSE als `catalog-delta`, `task-delta`, `note-delta` und `index-stamp` ein.
 5. **Hintergrund-Worker & verschlüsselte Snapshots:** `SpaceIndex` baut in einem `node:worker_threads`-Worker, sodass die HTTP-Event-Loop reaktionsfähig bleibt. Fertige Indizes werden als mit `DataCipher` verschlüsselte Snapshots unter `data/online-index/<hmac>.bin` abgelegt und beim Neustart oder Login per `seq` nachgezogen.
@@ -41,6 +41,10 @@ Arbeitsspeicher.
 Im Test mit 100.000 Gruppennotizen und zehn gleichzeitigen Nutzern wurden nach der Anfragelast je 10.000 Notizen
 252,9 MiB RSS und 77,4 MiB V8-Heap im Hauptthread gemessen. Der kalte Aufbau benötigte je 10.000 Notizen 1.864 ms
 Prozess-CPU. Die Messung umfasst den HTTP-Testtreiber. Die gemischte Anfragelast benötigte je 10.000 Notizen 10.567 ms Prozess-CPU.
+Der Testtreiber teilt sich den Prozess mit dem Server, reale Werte liegen daher etwas niedriger.
+
+**Empfehlung zur Dimensionierung (je 10.000 Notizen in einem Serverprozess):** etwa 80 MiB V8-Heap und 250 MiB RSS sowie etwa 2 s CPU für einen kalten Indexaufbau einplanen. Unter gemischter Last etwa einen CPU-Kern je 10.000 aktive Notizen. Beispiele: 10.000 Notizen brauchen 1 GB RAM und 1 Kern; 50.000 Notizen 4 GB und 2 Kerne; 100.000 Notizen mindestens 4 GB (`--max-old-space-size=2048` oder höher setzen) und 4 Kerne. `ONLINE_INDEX_MAX_MB` auf den Heap setzen, den man für Indizes entbehren kann (etwa 80 je 10.000 Notizen der größten Bereiche); der Standard `512` passt für rund 60.000 Notizen gleichzeitig, darüber wird per LRU verdrängt. Bei 100.000 Notizen sind die gemessenen SLOs noch nicht erreicht (siehe `PERFORMANCE.md`).
+
 [Benchmark-Details](PERFORMANCE.md)
 
 ## Prometheus-Metriken

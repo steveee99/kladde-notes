@@ -272,9 +272,13 @@ encrypted synthetic fixture with 100,000 notes, 200,000 tasks and 400,000 links.
 
 ### Browser SLO run at 100,000 notes
 
-Each column records one measurement per step on the same runner. The latest strict run used a fresh database
-Caveat: every figure is a single sample, so none of them is a p95; the cached-open step alone swung between 249 ms and 1,787 ms. "Earlier" and "latest" are two separate runs of the same harness. and ran separately from the other test suites and the HTTP load benchmark. It met the two-word search threshold.
-The earlier isolated run also met the cached-open threshold, which varied between runs.
+Each column records one measurement per step on the same runner. "Earlier isolated" and "Latest isolated" are two
+separate runs of the same harness on a fresh database, run apart from the other test suites and the HTTP load
+benchmark; "With concurrent load" ran alongside them. The latest run met the two-word search threshold, and the earlier
+run met the cached-open threshold.
+
+**Caveat:** every figure is a single sample, so none of them is a p95. The cached-open step alone swung between
+249 ms and 1,787 ms.
 
 | Step | With concurrent load (ms) | Earlier isolated (ms) | Latest isolated (ms) | Limit (ms) |
 | --- | ---: | ---: | ---: | ---: |
