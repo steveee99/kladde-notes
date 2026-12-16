@@ -505,11 +505,31 @@ export function appendTaskLines(content: string, lines: string[]): string {
   return `${body}${sep}${lines.join('\n')}\n`;
 }
 
-const TASK_LINE_HINT = /(?:^|\n)\s*[-*+]\s+\[[ xXoOhH]\]/;
+/** What may come before a task's `[` on its line: indentation, a list marker and spaces (the slice holds no newline) */
+const TASK_HINT_PREFIX = /^\s*[-*+]\s+$/;
+const TASK_HINT_MARKS = new Set([' ', 'x', 'X', 'o', 'O', 'h', 'H']);
 
-/** Fast check for whether `content` might contain any Markdown checkbox task line */
+/**
+ * Fast check for whether `content` might contain any Markdown checkbox task line. Looks only at the first `[` of each
+ * line (a task's checkbox is always the first one), so it stays linear on any input (no backtracking regex over the text).
+ */
 export function hasTaskLineHint(content: string): boolean {
-  return TASK_LINE_HINT.test(content);
+  let from = 0;
+  for (;;) {
+    const bracket = content.indexOf('[', from);
+    if (bracket < 0) return false;
+    const lineStart = content.lastIndexOf('\n', bracket) + 1;
+    if (
+      content[bracket + 2] === ']' &&
+      TASK_HINT_MARKS.has(content.charAt(bracket + 1)) &&
+      TASK_HINT_PREFIX.test(content.slice(lineStart, bracket))
+    ) {
+      return true;
+    }
+    const lineEnd = content.indexOf('\n', bracket);
+    if (lineEnd < 0) return false;
+    from = lineEnd + 1;
+  }
 }
 
 /**
