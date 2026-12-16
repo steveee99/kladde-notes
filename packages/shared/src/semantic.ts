@@ -180,6 +180,79 @@ function charNgrams(tokens: string[]): Map<string, number> {
   return grams;
 }
 
+/**
+ * `[[target#heading|alias]]` → its words, like `/\[\[([^\]|#\n]+)(?:#([^\]|\n]*))?(?:\|([^\]\n]*))?\]\]/g` but in linear
+ * time: that regex scans to the end of the line from every `[[` without a closing `]]` (CodeQL js/polynomial-redos).
+ */
+function replaceWikilinks(line: string): string {
+  let out = '';
+  let kept = 0;
+  let from = 0;
+  // The first `]]` after the current `[[`: reused while later `[[` still come before it
+  let end = -1;
+  for (;;) {
+    const start = line.indexOf('[[', from);
+    if (start < 0) break;
+    if (end < start + 2) end = line.indexOf(']]', start + 2);
+    if (end < 0) break;
+    const inner = line.slice(start + 2, end);
+    const words = inner.includes(']') ? null : wikilinkWords(inner);
+    if (words === null) {
+      from = start + 1;
+      continue;
+    }
+    out += line.slice(kept, start) + words;
+    kept = from = end + 2;
+    end = -1;
+  }
+  return out + line.slice(kept);
+}
+
+/** The words of a wikilink's inside (`target`, `#heading`, `|alias`), or null when it has no target */
+function wikilinkWords(inner: string): string | null {
+  let t = 0;
+  while (t < inner.length && inner[t] !== '|' && inner[t] !== '#') t++;
+  if (t === 0) return null;
+  const parts = [inner.slice(0, t)];
+  let rest = inner.slice(t);
+  if (rest[0] === '#') {
+    const bar = rest.indexOf('|');
+    parts.push(bar < 0 ? rest.slice(1) : rest.slice(1, bar));
+    rest = bar < 0 ? '' : rest.slice(bar);
+  }
+  if (rest[0] === '|') parts.push(rest.slice(1));
+  return parts.filter(Boolean).join(' ');
+}
+
+/**
+ * `[text](url)` (with `image`: `![text](url)`) → `text`, like `/!?\[([^\]]*)\]\([^)]*\)/g` but in linear time: the
+ * closing `]` and `)` are looked up once and reused for every opening bracket before them.
+ */
+function replaceMarkdownLinks(line: string, image: boolean): string {
+  let out = '';
+  let kept = 0;
+  let from = 0;
+  let close = -1;
+  let paren = -1;
+  for (;;) {
+    const start = line.indexOf(image ? '![' : '[', from);
+    if (start < 0) break;
+    const open = image ? start + 1 : start;
+    if (close <= open) close = line.indexOf(']', open + 1);
+    if (close < 0) break;
+    // Every other opening bracket before this `]` meets the same `]`: none of them can start a link
+    if (line[close + 1] !== '(') {
+      from = close + 1;
+      continue;
+    }
+    if (paren <= close + 1) paren = line.indexOf(')', close + 2);
+    if (paren < 0) break;
+    out += line.slice(kept, start) + line.slice(open + 1, close);
+    kept = from = paren + 1;
+  }
+  return out + line.slice(kept);
+}
+
 export function cleanMarkdownForSearch(body: string): { headings: string; plain: string } {
   const headings: string[] = [];
   const plainLines: string[] = [];
@@ -190,12 +263,8 @@ export function cleanMarkdownForSearch(body: string): { headings: string; plain:
     if (heading) headings.push(heading);
     // A code fence drops the rest of the line; indexOf instead of a regex tried at every fence
     const fence = rawLine.indexOf('```');
-    const cleaned = (fence < 0 ? rawLine : `${rawLine.slice(0, fence)} `)
-      .replace(/\[\[([^\]|#\n]+)(?:#([^\]|\n]*))?(?:\|([^\]\n]*))?\]\]/g, (_, target, heading, alias) =>
-        [target, heading, alias].filter(Boolean).join(' ')
-      )
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    const unfenced = fence < 0 ? rawLine : `${rawLine.slice(0, fence)} `;
+    const cleaned = replaceMarkdownLinks(replaceMarkdownLinks(replaceWikilinks(unfenced), true), false)
       .replace(/https?:\/\/\S+/g, ' ')
       .replace(/^\s*[-*+]\s+\[[ xXoOhH]\]\s+/, ' ')
       .replace(/(?:📅\s*|\bdue:)\d{4}-\d{2}-\d{2}|(?:🔁\s*|\bevery:)\S+|✅\s*\d{4}-\d{2}-\d{2}/g, ' ')

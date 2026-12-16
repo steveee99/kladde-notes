@@ -131,6 +131,20 @@ describe('semanticSearch', () => {
     expect(Date.now() - started).toBeLessThan(500);
   });
 
+  it('keeps the words of wikilinks and Markdown links in linear time', () => {
+    const plain = (line: string) => cleanMarkdownForSearch(line).plain;
+    expect(plain('a [[Ziel#Abschnitt|Alias]] b')).toBe('a Ziel Abschnitt Alias b');
+    expect(plain('[[Ziel|a|b]] [[|leer]] [[x]y]]')).toBe('Ziel a|b [[|leer]] [[x]y]]');
+    expect(plain('![Bild](a.png) und [Text](https://example.org) [kein] (Link)')).toBe('Bild und Text [kein] (Link)');
+    expect(plain('[a [b](c)')).toBe('a [b');
+
+    const started = Date.now();
+    for (const evil of ['[['.repeat(50_000), '[[x'.repeat(30_000) + ']]', '['.repeat(100_000), '![a]('.repeat(30_000), '[a]'.repeat(40_000)]) {
+      cleanMarkdownForSearch(evil);
+    }
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
   it('exports shared tokenization and reuses precomputed token/stem metadata and LinkIndex', () => {
     const cleaned = cleanMarkdownForSearch('# Überschrift\nSiehe [[Umzugskosten|Kosten]] #wohnung');
     expect(cleaned.headings).toContain('Überschrift');
