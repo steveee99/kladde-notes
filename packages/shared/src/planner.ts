@@ -50,7 +50,8 @@ export interface CalendarTask {
 export interface PlannerNote {
   id: string;
   path: string;
-  content: string;
+  content?: string;
+  due?: string;
   title: string;
 }
 
@@ -126,11 +127,17 @@ export function calendarEntries(
       add({ kind: 'daily', date: daily, noteId: n.id, title: n.title });
       continue;
     }
-    if (!fields.length || !n.content.startsWith('---')) continue;
-    const { data } = parseFrontmatter(n.content);
-    for (const field of fields) {
-      const date = dateOf(data[field]);
-      if (date) add({ kind: 'note', date, noteId: n.id, title: n.title, field });
+    if (!fields.length) continue;
+    if (n.content !== undefined) {
+      if (!n.content.startsWith('---')) continue;
+      const { data } = parseFrontmatter(n.content);
+      for (const field of fields) {
+        const date = dateOf(data[field]);
+        if (date) add({ kind: 'note', date, noteId: n.id, title: n.title, field });
+      }
+    } else if (n.due) {
+      const date = dateOf(n.due);
+      if (date) add({ kind: 'note', date, noteId: n.id, title: n.title, field: 'date' });
     }
   }
   const rank = (e: CalendarEntry) => (e.kind === 'daily' ? 0 : e.kind === 'task' ? (e.time ? 1 : 2) : 3);

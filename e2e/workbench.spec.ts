@@ -13,7 +13,7 @@ async function seed(request: APIRequestContext, notes: { path: string; content: 
 }
 
 test('tabs: a pinned tab stays, others close to the side or all at once', async ({ page }, info) => {
-  test.skip(info.project.name !== 'desktop', 'the tab row is shown on the desktop');
+  test.skip(info.project.name !== 'desktop' && info.project.name !== 'online', 'the tab row is shown on the desktop');
   const folder = `Tabs ${uid()}`;
   const [a, b, c] = await seed(page.request, ['Alpha', 'Bravo', 'Charlie'].map((t) => ({ path: `${folder}/${t}.md`, content: `${t}\n` })));
   for (const id of [a, b, c]) {
@@ -75,7 +75,7 @@ test('inline variables put their value in, placeholders in the properties show t
 });
 
 test('the note width follows the setting', async ({ page }, info) => {
-  test.skip(info.project.name !== 'desktop', 'wide enough for every width on the desktop only');
+  test.skip(info.project.name !== 'desktop' && info.project.name !== 'online', 'wide enough for every width on the desktop only');
   const [noteId] = await seed(page.request, [{ path: `Width ${uid()}/Wide.md`, content: 'Text\n' }]);
   await page.goto(`/n/${noteId}`);
   const container = page.locator('.content-container').first();

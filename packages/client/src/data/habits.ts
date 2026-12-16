@@ -4,14 +4,21 @@
  */
 import { NoteMemo, extractDailyNoteDate, habitCheckins, habitsFileName, isHabitsPath, parseHabits, serializeHabits, setHabitCheckin, splitPath, type Habit } from '@kladde/shared';
 import { vault } from './vault';
-import type { LocalNote } from './db';
+import type { CatalogNote, LocalNote } from './db';
 import { newUuid } from '../lib/uuid';
 
-/** The definition notes of the own space; several when two devices created one at the same time */
-function definitionNotes(): LocalNote[] {
+/** The definition catalog entries of the own space; several when two devices created one at the same time */
+function definitionCatalogNotes(): CatalogNote[] {
   return [...vault.notes.values()]
     .filter((n) => !n.deleted && n.access === 'owner' && !n.group && isHabitsPath(n.path) && splitPath(n.path).folder === '')
     .sort((a, b) => (a.path < b.path ? -1 : 1));
+}
+
+/** The loaded definition notes of the own space */
+function definitionNotes(): LocalNote[] {
+  return definitionCatalogNotes()
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n);
 }
 
 /** The user's habits in their order (definitions of several notes joined, an id only once) */
@@ -30,8 +37,8 @@ export function habits(): Habit[] {
 
 /** Writes the habits into the first definition note (made when there is none); the others are folded into it */
 export async function saveHabits(list: Habit[]): Promise<void> {
+  for (const n of definitionCatalogNotes()) if (n.partial) await vault.ensureFull(n.id);
   const notes = definitionNotes();
-  for (const n of notes) if (n.partial) await vault.ensureFull(n.id);
   const content = serializeHabits(list);
   if (!notes.length) {
     await vault.create('', habitsFileName(newUuid()).replace(/\.md$/, ''), content);
@@ -44,9 +51,9 @@ export async function saveHabits(list: Habit[]): Promise<void> {
 const checkinMemo = new NoteMemo<string[]>((n) => habitCheckins(n.content));
 
 /** Daily notes of the own space by date */
-function dailyNotes(): Map<string, LocalNote> {
+function dailyNotes(): Map<string, CatalogNote> {
   const daily = vault.features().daily;
-  const out = new Map<string, LocalNote>();
+  const out = new Map<string, CatalogNote>();
   for (const n of vault.list()) {
     if (n.access !== 'owner' || n.group) continue;
     const date = extractDailyNoteDate(n.path, daily);
@@ -58,8 +65,9 @@ function dailyNotes(): Map<string, LocalNote> {
 /** For each habit id the days it was checked off (from the daily notes whose text is on the device) */
 export function habitHistory(): Map<string, Set<string>> {
   const out = new Map<string, Set<string>>();
-  for (const [date, n] of dailyNotes()) {
-    if (n.partial) continue;
+  for (const [date, entry] of dailyNotes()) {
+    const n = vault.full(entry.id);
+    if (!n) continue;
     for (const id of checkinMemo.get(n)) {
       let days = out.get(id);
       if (!days) out.set(id, (days = new Set()));

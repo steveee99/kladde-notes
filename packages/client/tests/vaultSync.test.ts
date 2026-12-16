@@ -45,7 +45,7 @@ describe('vault sync', () => {
     s.setOffline(true);
     const again = await s.device(a.idb);
     expect(again.vault.state).toBe('offline');
-    expect(again.vault.get(note.id)?.content).toBe('# Plan\nErster Schritt');
+    expect(again.vault.full(note.id)?.content).toBe('# Plan\nErster Schritt');
   });
 
   it('keeps offline edits on the device and pushes them once back online', async () => {
@@ -85,8 +85,8 @@ describe('vault sync', () => {
     await a.vault.sync();
 
     expect(s.serverNote(note.id)?.content).toBe('Hafermilch\nBrot\nBergkäse');
-    expect(a.vault.get(note.id)?.content).toBe('Hafermilch\nBrot\nBergkäse');
-    expect(b.vault.get(note.id)?.content).toBe('Hafermilch\nBrot\nBergkäse');
+    expect(a.vault.full(note.id)?.content).toBe('Hafermilch\nBrot\nBergkäse');
+    expect(b.vault.full(note.id)?.content).toBe('Hafermilch\nBrot\nBergkäse');
     // No conflict copy was needed
     expect(own(b.vault).filter((n) => n.path.includes('Einkauf'))).toHaveLength(1);
   });
@@ -103,10 +103,10 @@ describe('vault sync', () => {
     await b.vault.sync();
 
     // The server's version wins on the note itself
-    expect(b.vault.get(note.id)?.content).toBe('Treffen am Dienstag');
+    expect(b.vault.full(note.id)?.content).toBe('Treffen am Dienstag');
     const copies = own(b.vault).filter((n) => n.path.startsWith('Notizen/') && n.path !== 'Notizen/Termin.md');
     expect(copies).toHaveLength(1);
-    expect(b.vault.get(copies[0].id)?.content).toBe('Treffen am Mittwoch');
+    expect(b.vault.full(copies[0].id)?.content).toBe('Treffen am Mittwoch');
     // The copy is synced too
     await b.vault.sync();
     expect(s.serverNote(copies[0].id)?.content).toBe('Treffen am Mittwoch');
@@ -127,7 +127,7 @@ describe('vault sync', () => {
 
     expect(b.vault.get(gone.id)).toBeUndefined();
     expect(b.vault.get(edited.id)).toBeUndefined();
-    const copy = b.vault.list().find((n) => n.content === 'Zweite Fassung, auf dem Tablet');
+    const copy = b.vault.list().find((n) => b.vault.full(n.id)?.content === 'Zweite Fassung, auf dem Tablet');
     expect(copy).toBeDefined();
     expect(copy!.id).not.toBe(edited.id);
     // In the server's trash, not purged
@@ -142,11 +142,11 @@ describe('vault sync', () => {
     const b = await s.device();
 
     await a.vault.update(target.id, { title: 'Neue Idee' });
-    expect(a.vault.get(linking.id)?.content).toBe('Siehe [[Neue Idee]] und [[Neue Idee|hier]]');
+    expect(a.vault.full(linking.id)?.content).toBe('Siehe [[Neue Idee]] und [[Neue Idee|hier]]');
     await a.vault.sync();
     await b.vault.sync();
     expect(b.vault.get(target.id)?.path).toBe('Neue Idee.md');
-    expect(b.vault.get(linking.id)?.content).toBe('Siehe [[Neue Idee]] und [[Neue Idee|hier]]');
+    expect(b.vault.full(linking.id)?.content).toBe('Siehe [[Neue Idee]] und [[Neue Idee|hier]]');
   });
 
   it('gives a new note a free name in its folder', async () => {

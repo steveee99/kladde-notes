@@ -1,4 +1,4 @@
-import { propertiesAt, setCell, typeValues, type NoteType, type PanelPosition } from '@kladde/shared';
+import { propertiesAt, typeValues, type NoteType, type PanelPosition } from '@kladde/shared';
 import { noteTypeChoices } from '../data/noteTypes';
 import { vault } from '../data/vault';
 import type { LocalNote } from '../data/db';
@@ -34,8 +34,7 @@ export function NoteTypePanel({ type, where, content, noteId, canEdit, fill }: {
                 canEdit={editable}
                 fill={fill}
                 onSave={(v) => {
-                  const note = noteId === null ? undefined : vault.get(noteId);
-                  if (note) void vault.update(note.id, { content: setCell(note.content, p, v) });
+                  if (noteId !== null) void vault.setDbCell(noteId, p, v);
                 }}
               />
             </div>

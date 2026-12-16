@@ -25,7 +25,7 @@ import {
 import { api, ApiError } from '../lib/api';
 import { newUuid } from '../lib/uuid';
 import { vault } from './vault';
-import type { LocalNote } from './db';
+import type { CatalogNote, LocalNote } from './db';
 
 export interface DashboardRef {
   noteId: string;
@@ -37,11 +37,18 @@ export interface DashboardRef {
 
 const memo = new NoteMemo<CockpitDashboard | null>((n) => parseDashboardNote(n.content));
 
-/** Dashboard notes on the device: the own space first, then the groups' (each at the top of its space) */
-function dashboardNotes(): LocalNote[] {
+/** Dashboard catalog entries on the device: the own space first, then the groups' (each at the top of its space) */
+function dashboardCatalogNotes(): CatalogNote[] {
   return [...vault.notes.values()]
     .filter((n) => !n.deleted && isDashboardPath(n.path) && splitPath(n.path).folder === '' && (n.group ? true : n.access === 'owner'))
     .sort((a, b) => (!!a.group === !!b.group ? a.createdAt - b.createdAt || (a.id < b.id ? -1 : 1) : a.group ? 1 : -1));
+}
+
+/** Loaded dashboard notes on the device */
+function dashboardNotes(): LocalNote[] {
+  return dashboardCatalogNotes()
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n);
 }
 
 let cachedVersion = -1;
@@ -67,11 +74,11 @@ export function useDashboards(): DashboardRef[] {
 
 /** Online mode: the texts of the dashboard notes (hidden notes arrive without text in the catalog) */
 export async function loadDashboards(): Promise<void> {
-  await Promise.all(dashboardNotes().filter((n) => n.partial).map((n) => vault.ensureFull(n.id)));
+  await Promise.all(dashboardCatalogNotes().filter((n) => n.partial).map((n) => vault.ensureFull(n.id)));
 }
 
 /** Whether any dashboard note exists (loaded or not): a new account gets the first one made once */
-export const hasDashboardNotes = (): boolean => dashboardNotes().some((n) => !n.group);
+export const hasDashboardNotes = (): boolean => dashboardCatalogNotes().some((n) => !n.group);
 
 export async function createDashboard(d: CockpitDashboard, group?: string): Promise<string> {
   const title = dashboardFileName(newUuid()).replace(/\.md$/, '');

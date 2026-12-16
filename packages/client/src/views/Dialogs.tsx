@@ -14,7 +14,7 @@ import { Dropdown } from './Dropdown';
 import { AttachmentPicker } from './AttachmentPicker';
 import { VariablesDialog } from './VariablesDialog';
 import { RemoteNoteDialog } from './RemoteNoteDialog';
-import { WebClipDialog } from './WebClipDialog';
+import { WebClipDialog, useNoteWithField } from './WebClipDialog';
 
 export function Sheet({ title, onClose, children }: { title: string; onClose: () => void; children: React.ReactNode }) {
   const lang = useLang();
@@ -295,7 +295,7 @@ function RecipeDialog({ initialUrl = '' }: { initialUrl?: string }) {
   const [error, setError] = useState('');
   const targetFolder = vault.features().recipe.folder;
   const link = url.trim();
-  const existing = link ? vault.list().find((n) => n.content.includes(`\nquelle: ${link}\n`)) : undefined;
+  const existing = useNoteWithField('quelle', link);
   const paste = async () => {
     try {
       const text = (await navigator.clipboard.readText()).trim();

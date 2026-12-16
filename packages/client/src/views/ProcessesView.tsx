@@ -1732,7 +1732,7 @@ function ModelPage({ refModel, runs }: { refModel: ModelRef; runs: RunRef[] }) {
 
 export function ProcessesView({ path }: { path: string }) {
   const lang = useLang();
-  useVault();
+  const version = useVault();
   const { models, runs } = useProcesses();
   const [loaded, setLoaded] = useState(false);
   useEffect(() => {
@@ -1741,7 +1741,7 @@ export function ProcessesView({ path }: { path: string }) {
       .catch(() => {})
       .finally(() => setLoaded(true));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [version]);
   const runId = /^\/processes\/run\/([^/]+)$/.exec(path)?.[1];
   const modelId = /^\/processes\/model\/([^/]+)$/.exec(path)?.[1];
   if (runId) {

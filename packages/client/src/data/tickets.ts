@@ -5,7 +5,9 @@
  * The index is rebuilt once per vault change and only parses notes inside project folders (#64).
  */
 import {
+  extractMeta,
   MILESTONE_FOLDER,
+  MILESTONE_TYPE,
   RELEASE_NOTES_FOLDER,
   databaseFileName,
   isSchemaPath,
@@ -49,7 +51,7 @@ import {
 } from '@kladde/shared';
 import { newUuid } from '../lib/uuid';
 import { vault } from './vault';
-import type { LocalNote } from './db';
+import type { CatalogNote, LocalNote } from './db';
 import { compareText, getLang, t } from '../lib/i18n';
 import { isReadOnly } from '../lib/readOnly';
 import { api } from '../lib/api';
@@ -138,13 +140,17 @@ export function ticketsAnywhere(): boolean {
 }
 
 /** Own notes and group notes; notes shared by other users have no projects */
-const inSpace = (n: LocalNote) => !!n.group || n.access === 'owner';
+const inSpace = (n: CatalogNote) => !!n.group || n.access === 'owner';
 
 let cache: { version: number; features: boolean; groups: string; index: Index } | null = null;
 const metaMemo = new Map<string, { content: string; meta: TicketMeta; progress: { done: number; total: number } }>();
 
 function build(): Index {
-  const notes = vault.list().filter(inSpace);
+  const notes = vault
+    .list()
+    .filter(inSpace)
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n);
   const projects: ProjectInfo[] = [];
   const projectAt = new Map<string, ProjectInfo>();
   for (const n of notes) {
@@ -222,7 +228,8 @@ function build(): Index {
   const byNote = new Map(tickets.map((tk) => [tk.note.id, tk]));
   const byId = new Map<string, TicketInfo>();
   for (const tk of tickets) if (tk.meta.id && !tk.meta.provisional && !byId.has(tk.meta.id.toUpperCase())) byId.set(tk.meta.id.toUpperCase(), tk);
-  const links = tickets.length ? vault.links() : null;
+  // Online mode never builds a LinkIndex over the whole catalog: targets resolve through the catalog metadata
+  const links = tickets.length ? (vault.online ? onlineLinkResolver() : vault.links()) : null;
   const today = new Date();
   // Ticket in the same project by id or title (a [[link]] target)
   const ticketIn = (project: ProjectInfo, target: string): TicketInfo | undefined => {
@@ -274,7 +281,7 @@ function build(): Index {
     for (const id of links!.outgoing(tk.note.id)) {
       if (byNote.has(id) || id === tk.project.dbNote.id) continue;
       const target = vault.get(id);
-      if (target && !isMilestoneContent(target.content)) docs.add(id);
+      if (target && target.meta.type?.toLowerCase() !== MILESTONE_TYPE) docs.add(id);
     }
     tk.docIds = [...docs];
     tk.docsMissing = tk.project.config.requireDocs && tk.category === 'done' && docs.size === 0;
@@ -394,7 +401,7 @@ async function createIn(space: TicketSpace, folder: string, title: string, conte
 }
 
 /** A note of the space by its path, if it is there */
-function noteAt(space: TicketSpace, path: string): LocalNote | undefined {
+function noteAt(space: TicketSpace, path: string): CatalogNote | undefined {
   const low = `${path}.md`.toLowerCase();
   return vault.list().find((n) => (space.group ? n.group === space.group : !n.group && n.access === 'owner') && n.path.toLowerCase() === low);
 }
@@ -411,6 +418,11 @@ export async function createProject(space: TicketSpace, folder: string, key: str
   const nested = leaf.toLowerCase() !== ISSUES_FOLDER.toLowerCase();
   const projectFolder = nested ? `${folder}/${ISSUES_FOLDER}` : folder;
   await createIn(space, projectFolder, databaseFileName(newUuid()).replace(/\.md$/, ''), newProjectContent(key, lang, requireDocs, jira));
+  if (!nested && vault.online) {
+    const msFolder = `${projectFolder}/${MILESTONE_FOLDER}`;
+    const missing = vault.list().filter((n) => n.partial && (space.group ? n.group === space.group : !n.group && n.access === 'owner') && (splitPath(n.path).folder === projectFolder || splitPath(n.path).folder === msFolder));
+    if (missing.length) await Promise.all(missing.map((n) => vault.ensureFull(n.id)));
+  }
   if (!nested) return projectFolder;
   const home = `${leaf.replace(/^\d+[\s._-]*/, '').trim() || leaf}-Home`;
   if (!noteAt(space, `${folder}/${home}`)) await createIn(space, folder, home, projectHomeContent(folder, key, lang));
@@ -433,7 +445,7 @@ export async function saveProject(project: ProjectInfo, config: ProjectConfig, r
   const changes: { id: string; content: string }[] = [];
   for (const tk of ticketsOf(project)) {
     const to = renames.get(tk.meta.status.toLowerCase());
-    const note = to ? vault.get(tk.note.id) : undefined;
+    const note = to ? vault.full(tk.note.id) : undefined;
     if (to && note) changes.push({ id: note.id, content: setTicketFields(note.content, { status: to }) });
   }
   await vault.updateContents(changes);
@@ -532,14 +544,14 @@ export async function updateTicket(ticket: TicketInfo, fields: Parameters<typeof
   }
   const note = vault.get(ticket.note.id);
   if (!note) return false;
-  await vault.update(note.id, { content: setTicketFields(note.content, fields) });
+  await vault.setTicketFields(note.id, fields);
   return true;
 }
 
 /** Sets a milestone's status by hand; null lets it follow the tickets again */
 export async function setMilestoneStatus(m: MilestoneInfo, status: MilestoneStatus | null): Promise<void> {
   guard();
-  const note = vault.get(m.note.id);
+  const note = vault.full(m.note.id);
   if (note) await vault.update(note.id, { content: setMilestoneFields(note.content, { status }) });
 }
 
@@ -549,7 +561,7 @@ const refOf = (x: TicketInfo | MilestoneInfo): string => ('category' in x ? (x.m
 function refersTo(target: string, x: TicketInfo | MilestoneInfo): boolean {
   const low = target.trim().toLowerCase();
   if (low === x.title.toLowerCase() || (!!x.meta.id && low === x.meta.id.toLowerCase())) return true;
-  return vault.links().resolve(target) === x.note.id;
+  return (vault.online ? vault.resolveLink(target) : vault.links().resolve(target)) === x.note.id;
 }
 
 /**
@@ -560,12 +572,16 @@ export async function addBlock<T extends TicketInfo | MilestoneInfo>(blocker: T,
   guard();
   const owner = side === 'blocks' ? blocker : blocked;
   const other = side === 'blocks' ? blocked : blocker;
-  const note = vault.get(owner.note.id);
+  const note = vault.full(owner.note.id);
   if (!note) return;
   const current = owner.meta[side];
   if (current.some((x) => refersTo(x, other))) return;
   const next = [...current, refOf(other)];
-  await vault.update(note.id, { content: 'category' in owner ? setTicketFields(note.content, { [side]: next }) : setMilestoneFields(note.content, { [side]: next }) });
+  if ('category' in owner) {
+    await vault.setTicketFields(note.id, { [side]: next });
+  } else {
+    await vault.update(note.id, { content: setMilestoneFields(note.content, { [side]: next }) });
+  }
 }
 
 /** Removes "`blocker` blocks `blocked`" from both notes, wherever it was written */
@@ -576,7 +592,7 @@ export async function removeBlock<T extends TicketInfo | MilestoneInfo>(blocker:
     [blocker, 'blocks', blocked],
     [blocked, 'blockedBy', blocker],
   ] as const) {
-    const note = vault.get(owner.note.id);
+    const note = vault.full(owner.note.id);
     const list = owner.meta[side];
     if (!note || note.access === 'read' || !list.some((x) => refersTo(x, other))) continue;
     const next = list.filter((x) => !refersTo(x, other));
@@ -596,4 +612,21 @@ export async function createReleaseNotes(m: MilestoneInfo): Promise<LocalNote> {
   );
   const name = m.meta.release ? `${t('tickets.releaseNotes')} ${m.meta.release}` : `${t('tickets.releaseNotes')} ${m.title}`;
   return createIn(m.project, `${m.project.folder}/${RELEASE_NOTES_FOLDER}`, name, content);
+}
+
+/** `resolve`/`outgoing` over catalog metadata; outgoing links come from the note text when it is loaded (project folders are) */
+function onlineLinkResolver(): { resolve(target: string): string | null; outgoing(id: string): string[] } {
+  return {
+    resolve: (target) => vault.resolveLink(target),
+    outgoing: (id) => {
+      const full = vault.full(id);
+      if (!full) return [];
+      const ids = new Set<string>();
+      for (const l of extractMeta(full.path, full.content).links) {
+        const t = vault.resolveLink(l);
+        if (t && t !== id) ids.add(t);
+      }
+      return [...ids];
+    },
+  };
 }

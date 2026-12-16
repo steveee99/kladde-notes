@@ -3,10 +3,10 @@
  * the home page and the task page (`/tasks`). `collectTasks` gathers the tasks of the vault once per
  * vault version.
  */
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Ban, CalendarClock, ListChecks, Plus, Repeat, X } from '../lib/icons';
-import { NoteMemo, TASK_STATUSES, type OnlineTaskNote, Task, TaskBucket, TaskStatus, bucketOf, linkTasks, parseTasks, withDependencies, projectTitleOf, roleOfPath, shortcutDate, splitPath } from '@kladde/shared';
+import { NoteMemo, TASK_STATUSES, type OnlineTaskNote, Task, TaskBucket, TaskStatus, bucketOf, linkTasks, parseTasks, withDependencies, projectTitleOf, projectTitleOfMeta, roleOfPath, shortcutDate, splitPath, SYSTEM_PREFIX } from '@kladde/shared';
 import { vault } from '../data/vault';
 import { onlineTasks, taskOfTuple } from '../data/onlineTasks';
 import { navigate } from '../lib/router';
@@ -223,12 +223,11 @@ export function StatusChip({ status }: { status: TaskStatus }) {
 
 /** Opens the status picker for a task below `anchor` */
 export function pickStatus(anchor: HTMLElement, task: TaskRow, lang: ReturnType<typeof useLang>) {
-  openStatusMenu(anchor, task.status, lang, (status) => void vault.setTaskStatus(task.noteId, task.line, status));
+  openStatusMenu(anchor, task.status, lang, (status) => void vault.setTaskStatus(task.noteId, task.line, status, task.text));
 }
 
 export function TaskItem({ task, compact }: { task: TaskRow; compact: boolean }) {
   const lang = useLang();
-  const [leaving, setLeaving] = useState(false);
   const locked = useReadOnly();
   const bucket = bucketOf(task);
   // Without a second line (note, date, status) the row is centered instead of aligned to the first line
@@ -241,16 +240,16 @@ export function TaskItem({ task, compact }: { task: TaskRow; compact: boolean })
         if (!task.noteTitle || (e.target as HTMLElement).closest('input,button,select')) return;
         navigate(`/n/${task.noteId}?line=${task.line + 1}`);
       }}
-      className={`group flex gap-3 border-b border-line px-3.5 transition-all duration-300 last:border-b-0 hover:bg-raised/60 ${compact ? 'py-1.5' : 'py-2'} ${top ? 'items-start' : 'items-center'} ${leaving ? 'translate-x-4 opacity-0' : ''}`}
+      className={`group flex gap-3 border-b border-line px-3.5 transition-all duration-300 last:border-b-0 hover:bg-raised/60 ${compact ? 'py-1.5' : 'py-2'} ${top ? 'items-start' : 'items-center'}`}
     >
       <input
         type="checkbox"
         className={`cm-checkbox shrink-0 ${top ? 'mt-0.5' : ''}`}
-        data-status={leaving ? (task.done ? 'open' : 'done') : task.status}
+        data-status={task.status}
         title={t(`task.status.${task.status}`)}
         // The task is the checkbox's name; the status is in the title and the checked state
         aria-label={task.text || t('home.taskEmpty')}
-        checked={task.done !== leaving}
+        checked={task.done}
         disabled={locked}
         onContextMenu={(e) => {
           if (locked) return;
@@ -258,8 +257,7 @@ export function TaskItem({ task, compact }: { task: TaskRow; compact: boolean })
           pickStatus(e.currentTarget, task, lang);
         }}
         onChange={() => {
-          setLeaving(true);
-          setTimeout(() => void vault.toggleTask(task.noteId, task.line), 280);
+          void vault.toggleTask(task.noteId, task.line, task.text);
         }}
       />
       {compact ? (
@@ -347,7 +345,7 @@ export function TaskKanban({ tasks }: { tasks: TaskRow[] }) {
   const [shown, setShown] = useState<Partial<Record<TaskStatus, number>>>({});
   const dragged = useRef<TaskRow | null>(null);
   const move = (task: TaskRow, status: TaskStatus) => {
-    if (task.status !== status) void vault.setTaskStatus(task.noteId, task.line, status);
+    if (task.status !== status) void vault.setTaskStatus(task.noteId, task.line, status, task.text);
   };
   return (
     <div className="-mx-4 flex snap-x snap-mandatory gap-3 overflow-x-auto px-4 pb-2 scrollbar-thin sm:mx-0 sm:px-0 lg:grid lg:snap-none lg:grid-cols-4 lg:overflow-visible">
@@ -463,7 +461,7 @@ let rowsCache: { version: number; day: string; rows: TaskRow[][] } | null = null
 let remoteCache: { key: string; rows: TaskRow[][] } | null = null;
 
 function remoteTaskRows(prefix: string, dueOf: (path: string) => string | null, roleConfig: ReturnType<typeof vault.roleConfig>): TaskRow[][] {
-  const key = `${vault.getPathStamp()}|${onlineTasks.stamp}|${prefix}`;
+  const key = `${vault.getPathStamp()}|${vault.getFullNotesStamp()}|${onlineTasks.stamp}|${prefix}`;
   if (remoteCache?.key === key) return remoteCache.rows;
   const rows: TaskRow[][] = [];
   for (const remote of onlineTasks.notes.values()) {
@@ -474,7 +472,7 @@ function remoteTaskRows(prefix: string, dueOf: (path: string) => string | null, 
     const noteKey = `${prefix}${defaultDue ?? ''}|${n.path}`;
     let hit = remoteRows.get(remote);
     if (hit?.key !== noteKey) {
-      const noteTitle = remote.title ?? projectTitleOf(n.path, '', roleConfig);
+      const noteTitle = remote.title ?? projectTitleOfMeta(n.path, n.meta, roleConfig);
       const folder = splitPath(n.path).folder;
       const list = roleOfPath(n.path, roleConfig) === 'archive' ? EMPTY : linkTasks(remote.tasks.map((tk) => ({ ...taskOfTuple(tk, defaultDue), noteId: n.id, noteTitle, folder })));
       hit = { key: noteKey, rows: list };
@@ -500,9 +498,9 @@ function taskRowsByNote(version: number): TaskRow[][] {
     onlineTasks.want();
     for (const noteRows of remoteTaskRows(prefix, dueOf, roleConfig)) rows.push(noteRows);
   }
-  for (const n of vault.list()) {
-    // Online mode: a catalog entry has no text; its tasks come from the server's index (above)
-    if (n.partial) continue;
+  // Loaded bodies include pending local edits. Tasks for catalog-only notes come from the server above.
+  for (const n of vault.cachedFullNotes()) {
+    if (n.path.startsWith(SYSTEM_PREFIX)) continue;
     const defaultDue = n.access === 'owner' ? dueOf(n.path) : null;
     const noteRows = rowMemo.get(n, defaultDue ? prefix + defaultDue : prefix, () => {
       if (roleOfPath(n.path, roleConfig) === 'archive') return EMPTY;
@@ -608,10 +606,16 @@ export function TaskQuickAdd() {
 /** Tasks grouped by due date inside a card: a colored caption per group (overdue, today, next, no date) */
 export function TaskBuckets({ tasks, compact, done = [] }: { tasks: TaskRow[]; compact: boolean; done?: TaskRow[] }) {
   useLang();
+  const day = new Date().toDateString();
+  const byBucket = useMemo(() => {
+    const rows: Record<TaskBucket, TaskRow[]> = { overdue: [], today: [], upcoming: [], someday: [] };
+    for (const task of tasks) rows[bucketOf(task)].push(task);
+    return rows;
+  }, [tasks, day]);
   return (
     <>
       {BUCKETS.map((b) => {
-        const list = tasks.filter((tk) => bucketOf(tk) === b.id);
+        const list = byBucket[b.id];
         if (!list.length) return null;
         return (
           <div key={b.id} className="anim-fade-up">

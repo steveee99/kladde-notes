@@ -4,6 +4,20 @@ import { NoteMemo } from './noteMemo.js';
 import { PARA } from './para.js';
 import { trimSlashes } from './util.js';
 
+export interface SemanticPrecomputed {
+  title: string;
+  folder: string;
+  tags: string[];
+  plainBody: string;
+  titleRaw: string[];
+  rawTokens: Set<string>;
+  stemWeights: Map<string, number>;
+  titleStems: Set<string>;
+  headingTagStems: Set<string>;
+  docLen: number;
+  grams?: Map<string, number>;
+}
+
 export interface SemanticSearchOptions {
   folder?: string;
   limit?: number;
@@ -13,6 +27,8 @@ export interface SemanticSearchOptions {
    * updated for changed notes (#64); without a key one shared corpus is used.
    */
   corpusKey?: string;
+  /** Optional prebuilt LinkIndex to avoid rebuilding it across all notes (e.g. SpaceIndexes) */
+  linkIndex?: LinkIndex;
 }
 
 export interface SemanticSearchHit {
@@ -24,7 +40,7 @@ export interface SemanticSearchHit {
   backlinks: string[];
 }
 
-const STOPWORDS = new Set([
+export const STOPWORDS = new Set([
   // German
   'der', 'die', 'das', 'den', 'dem', 'des', 'ein', 'eine', 'einen', 'einem', 'einer', 'eines',
   'und', 'oder', 'aber', 'doch', 'denn', 'sondern', 'weil', 'dass', 'da', 'wenn', 'als', 'wie',
@@ -139,9 +155,10 @@ function computeStem(raw: string): string {
   return w;
 }
 
-function tokenize(text: string, keepStopwords = false): string[] {
+export function tokenize(text: string, keepStopwords = false, minLen = 2): string[] {
   const norm = normalizeText(text);
-  const raw = norm.match(/[a-z0-9]{2,}/g) ?? [];
+  const re = minLen <= 1 ? /[a-z0-9]+/g : /[a-z0-9]{2,}/g;
+  const raw = norm.match(re) ?? [];
   const filtered = keepStopwords ? raw : raw.filter((t) => !STOPWORDS.has(t));
   return filtered.length ? filtered : raw;
 }
@@ -163,19 +180,91 @@ function charNgrams(tokens: string[]): Map<string, number> {
   return grams;
 }
 
-function cleanMarkdownForSearch(body: string): { headings: string; plain: string } {
+/**
+ * `[[target#heading|alias]]` → its words, like `/\[\[([^\]|#\n]+)(?:#([^\]|\n]*))?(?:\|([^\]\n]*))?\]\]/g` but in linear
+ * time: that regex scans to the end of the line from every `[[` without a closing `]]` (CodeQL js/polynomial-redos).
+ */
+function replaceWikilinks(line: string): string {
+  let out = '';
+  let kept = 0;
+  let from = 0;
+  // The first `]]` after the current `[[`: reused while later `[[` still come before it
+  let end = -1;
+  for (;;) {
+    const start = line.indexOf('[[', from);
+    if (start < 0) break;
+    if (end < start + 2) end = line.indexOf(']]', start + 2);
+    if (end < 0) break;
+    const inner = line.slice(start + 2, end);
+    const words = inner.includes(']') ? null : wikilinkWords(inner);
+    if (words === null) {
+      from = start + 1;
+      continue;
+    }
+    out += line.slice(kept, start) + words;
+    kept = from = end + 2;
+    end = -1;
+  }
+  return out + line.slice(kept);
+}
+
+/** The words of a wikilink's inside (`target`, `#heading`, `|alias`), or null when it has no target */
+function wikilinkWords(inner: string): string | null {
+  let t = 0;
+  while (t < inner.length && inner[t] !== '|' && inner[t] !== '#') t++;
+  if (t === 0) return null;
+  const parts = [inner.slice(0, t)];
+  let rest = inner.slice(t);
+  if (rest[0] === '#') {
+    const bar = rest.indexOf('|');
+    parts.push(bar < 0 ? rest.slice(1) : rest.slice(1, bar));
+    rest = bar < 0 ? '' : rest.slice(bar);
+  }
+  if (rest[0] === '|') parts.push(rest.slice(1));
+  return parts.filter(Boolean).join(' ');
+}
+
+/**
+ * `[text](url)` (with `image`: `![text](url)`) → `text`, like `/!?\[([^\]]*)\]\([^)]*\)/g` but in linear time: the
+ * closing `]` and `)` are looked up once and reused for every opening bracket before them.
+ */
+function replaceMarkdownLinks(line: string, image: boolean): string {
+  let out = '';
+  let kept = 0;
+  let from = 0;
+  let close = -1;
+  let paren = -1;
+  for (;;) {
+    const start = line.indexOf(image ? '![' : '[', from);
+    if (start < 0) break;
+    const open = image ? start + 1 : start;
+    if (close <= open) close = line.indexOf(']', open + 1);
+    if (close < 0) break;
+    // Every other opening bracket before this `]` meets the same `]`: none of them can start a link
+    if (line[close + 1] !== '(') {
+      from = close + 1;
+      continue;
+    }
+    if (paren <= close + 1) paren = line.indexOf(')', close + 2);
+    if (paren < 0) break;
+    out += line.slice(kept, start) + line.slice(open + 1, close);
+    kept = from = paren + 1;
+  }
+  return out + line.slice(kept);
+}
+
+export function cleanMarkdownForSearch(body: string): { headings: string; plain: string } {
   const headings: string[] = [];
   const plainLines: string[] = [];
   for (const rawLine of body.split('\n')) {
-    const h = /^\s{0,3}#{1,6}\s+(.+)$/.exec(rawLine);
-    if (h) headings.push(h[1]);
-    const cleaned = rawLine
-      .replace(/```[^\n]*$/g, ' ')
-      .replace(/\[\[([^\]|#\n]+)(?:#([^\]|\n]*))?(?:\|([^\]\n]*))?\]\]/g, (_, target, heading, alias) =>
-        [target, heading, alias].filter(Boolean).join(' ')
-      )
-      .replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1')
-      .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    // One whitespace, then the rest trimmed: `\s+(.+)` could split a run of spaces in many ways (CodeQL js/polynomial-redos)
+    const h = /^\s{0,3}#{1,6}\s(.*)$/.exec(rawLine);
+    const heading = h?.[1].trimStart();
+    if (heading) headings.push(heading);
+    // A code fence drops the rest of the line; indexOf instead of a regex tried at every fence
+    const fence = rawLine.indexOf('```');
+    const unfenced = fence < 0 ? rawLine : `${rawLine.slice(0, fence)} `;
+    const cleaned = replaceMarkdownLinks(replaceMarkdownLinks(replaceWikilinks(unfenced), true), false)
       .replace(/https?:\/\/\S+/g, ' ')
       .replace(/^\s*[-*+]\s+\[[ xXoOhH]\]\s+/, ' ')
       .replace(/(?:📅\s*|\bdue:)\d{4}-\d{2}-\d{2}|(?:🔁\s*|\bevery:)\S+|✅\s*\d{4}-\d{2}-\d{2}/g, ' ')
@@ -218,7 +307,27 @@ interface IndexedDoc {
   grams: Map<string, number>;
 }
 
-function indexNote(note: LinkNote): IndexedDoc {
+export type SemanticNote = LinkNote & { content: string; precomputed?: SemanticPrecomputed };
+
+function indexNote(note: SemanticNote): IndexedDoc {
+  if (note.precomputed) {
+    const p = note.precomputed;
+    const grams = p.grams ?? charNgrams([...p.titleRaw, ...p.titleRaw, ...p.rawTokens]);
+    return {
+      note,
+      title: p.title,
+      folder: p.folder,
+      tags: p.tags,
+      plainBody: p.plainBody,
+      rawTokens: p.rawTokens,
+      titleRaw: p.titleRaw,
+      stemWeights: p.stemWeights,
+      titleStems: p.titleStems,
+      headingTagStems: p.headingTagStems,
+      docLen: p.docLen,
+      grams,
+    };
+  }
   const meta = extractMeta(note.path, note.content);
   const { body } = parseFrontmatter(note.content);
   const { headings, plain } = cleanMarkdownForSearch(body);
@@ -340,7 +449,7 @@ function bestSnippet(plainBody: string, title: string, queryStems: Map<string, n
 }
 
 /** Indexed notes of earlier searches (shared with the corpora, so no extra memory), and the last link index, so a search only indexes changed notes */
-const docMemo = new NoteMemo<IndexedDoc, LinkNote>(indexNote);
+const docMemo = new NoteMemo<IndexedDoc, SemanticNote>(indexNote);
 let lastIndex: LinkIndex | null = null;
 
 /** Document frequencies over a set of notes, updated note by note instead of recounted for every search */
@@ -407,7 +516,7 @@ function corpusFor(key: string, docs: IndexedDoc[]): Corpus {
  * Combines BM25 over stemmed fields, German compound/subword matching,
  * character n-gram TF-IDF similarity, bilingual concept clusters, and WikiLink context.
  */
-export function semanticSearch(query: string, notes: LinkNote[], options: SemanticSearchOptions = {}): SemanticSearchHit[] {
+export function semanticSearch(query: string, notes: SemanticNote[], options: SemanticSearchOptions = {}): SemanticSearchHit[] {
   const trimmed = query.trim();
   if (!trimmed || !notes.length) return [];
 
@@ -548,8 +657,8 @@ export function semanticSearch(query: string, notes: LinkNote[], options: Semant
   }
 
   // Link-graph semantic context propagation (1 hop along outgoing/backlinks)
-  const index = new LinkIndex(notes, PARA, lastIndex);
-  lastIndex = index;
+  const index = options.linkIndex ?? new LinkIndex(notes, PARA, lastIndex);
+  if (!options.linkIndex) lastIndex = index;
   const titleOf = (id: string) => index.notes.get(id)?.title ?? id;
 
   const finalHits: (SemanticSearchHit & { doc: IndexedDoc })[] = [];
@@ -617,7 +726,7 @@ class IdfMap {
  * The query that finds notes related to `note` (#84: "Related notes"): its title, tags, link targets, headings and the opening of its text,
  * so the semantic search compares the note's topics with the others.
  */
-export function relatedQuery(note: LinkNote): string {
+export function relatedQuery(note: SemanticNote): string {
   const meta = extractMeta(note.path, note.content);
   const { body } = parseFrontmatter(note.content);
   const headings = [...body.matchAll(/^#{1,3}[ \t]+(\S.*)$/gm)].map((m) => m[1]).slice(0, 8);
@@ -627,7 +736,7 @@ export function relatedQuery(note: LinkNote): string {
 }
 
 /** Notes related to `note` among `notes` (the note itself left out), most similar first */
-export function relatedNotes(note: LinkNote, notes: LinkNote[], options: SemanticSearchOptions = {}): SemanticSearchHit[] {
+export function relatedNotes(note: SemanticNote, notes: SemanticNote[], options: SemanticSearchOptions = {}): SemanticSearchHit[] {
   const query = relatedQuery(note);
   const limit = options.limit ?? 6;
   const hits = semanticSearch(query, notes, { ...options, limit: limit + 1, minScore: options.minScore ?? 0.1 }).filter((h) => h.note.id !== note.id);

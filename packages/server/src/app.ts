@@ -41,7 +41,8 @@ import { pushRouter } from './push/router.js';
 import { inQuietHours, localClock, runReminders, vapidSubject } from './push/reminders.js';
 import { allowedPushHosts, sendPush } from './push/webpush.js';
 import { EmbeddedAsset, ensureStandaloneUser } from './standalone.js';
-import { SpaceIndexes } from './online/SpaceIndex.js';
+import { SpaceIndexes, onlineIndexMaxMbFromEnv } from './online/SpaceIndex.js';
+import { emitOnlineIndexStamps, emitOnlineNoteDeltas } from './online/deltas.js';
 import { trashRetentionDays } from './trash.js';
 import { transcriberFromEnv } from './transcribe.js';
 import { AttachmentTextStore } from './attachments/AttachmentTextStore.js';
@@ -149,6 +150,8 @@ export interface KladdeAppContext {
   access: AccessControl;
   /** Mentions, comments, plugin notifications */
   notifications: NotificationStore;
+  /** Online mode space indexes (undefined outside online mode) */
+  spaces?: SpaceIndexes;
 }
 
 /**
@@ -194,17 +197,26 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     const noteId = /^\/(?:n|groups|cockpit|processes\/run)\/([^?]+)/.exec(d.url)?.[1] ?? '';
     deliverPush?.(userId, d, noteId);
   });
-  const notes = new NoteStore(opts.db, cipher, (event) => {
-    live.notify(event.audience);
-    activity.record(event);
-    notifications.mentions(event);
-    mirror?.apply(event);
-    confluence?.onNoteChange(event);
-    remoteSync?.onNoteChange(event);
-    cockpitWatch?.onNoteChange(event);
-    processActions?.onNoteChange(event);
-    plugins?.onNoteChange(event);
-  });
+  // Online mode indexes (assigned below after metrics exist)
+  let spaces: SpaceIndexes | undefined;
+  const notes = new NoteStore(
+    opts.db,
+    cipher,
+    (event) => {
+      if (!opts.standalone && spaces) emitOnlineNoteDeltas(live, notes, spaces, event);
+      else live.notify(event.audience);
+      activity.record(event);
+      notifications.mentions(event);
+      mirror?.apply(event);
+      confluence?.onNoteChange(event);
+      remoteSync?.onNoteChange(event);
+      cockpitWatch?.onNoteChange(event);
+      processActions?.onNoteChange(event);
+      plugins?.onNoteChange(event);
+      spaces?.onNoteChange(event);
+    },
+    { defaultOnline: online }
+  );
   processActions = new ProcessActions({ db: opts.db, cipher, notes, users, notifications, defaultFeatures });
   // Git sync was removed: its working copies (plain Markdown of the notes) must not stay on disk
   fs.rmSync(path.join(opts.dataDir, 'git'), { recursive: true, force: true });
@@ -249,7 +261,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   });
   const avatars = new AvatarStore(opts.db, cipher, opts.dataDir);
   const standaloneUser = opts.standalone ? ensureStandaloneUser(users) : undefined;
-  const groupStore = new GroupStore(opts.db);
+  const groupStore = new GroupStore(opts.db, { defaultOnline: online });
   // Permissions of protected areas (plugins): admins always, others by the rules admins set
   const access = new AccessControl({
     db: opts.db,
@@ -327,6 +339,20 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     connections: live.connections,
   });
 
+  spaces = !opts.standalone
+    ? new SpaceIndexes(notes, {
+        worker: true,
+        cipher,
+        dataDir: opts.dataDir,
+        dbPath: opts.dbPath,
+        maxMb: onlineIndexMaxMbFromEnv(env),
+        onBuild: (s) => metrics.onlineSpaceBuild.observe('', s),
+        onSpaceUpdated: (ownerId, seq) => emitOnlineIndexStamps(live, notes, spaces!, ownerId, seq),
+      })
+    : undefined;
+
+  const hasAnyOnline = () => online || (spaces ? spaces.stats().spacesLoaded > 0 : false) || notes.anyOnlineSpace();
+
   const metricsSources: MetricsSources = {
     metrics,
     db: opts.db,
@@ -337,6 +363,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     ocr: !!attachmentIndexer.ocr,
     transcription: !!transcriber,
     lastBackupAt: () => (backups ? (backups.list()[0]?.createdAt ?? null) : null),
+    online: spaces ? () => (hasAnyOnline() ? spaces!.stats() : null) : undefined,
   };
 
   // The admin dashboard: counts, the machine, who is online and the recent jobs
@@ -360,6 +387,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
     services: serviceStats,
     databases: () => notes.countDatabases(),
     lastBackupAt: metricsSources.lastBackupAt,
+    onlineIndex: spaces ? () => (hasAnyOnline() ? { ...spaces!.stats(), builds: metrics.onlineSpaceBuild.summary('') } : null) : undefined,
   });
 
   const app = express();
@@ -435,6 +463,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         ...defaultFeaturesPayload,
       };
     }
+    const mode = notes.userModeInfo(user.id);
     return {
       id: user.id,
       username: user.username,
@@ -447,7 +476,10 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
       accent: user.accent,
       externalLogins: users.externalLoginsOf(user.id),
       transcription: !!transcriber,
-      ...(online ? { online: true } : {}),
+      ...(mode.online ? { online: true } : {}),
+      ownOnline: mode.ownOnline,
+      onlineMode: mode.onlineMode,
+      defaultOnline: mode.defaultOnline,
       ...defaultFeaturesPayload,
       ...(plugins?.count ? { plugins: plugins.allowedIds(user.id) } : {}),
     };
@@ -472,6 +504,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         audit,
         transcription: !!transcriber,
         online,
+        spaceModeFor: (userId) => notes.userModeInfo(userId),
         defaultFeatures,
         pluginsFor: plugins.count ? (userId) => plugins!.allowedIds(userId) : undefined,
         avatars,
@@ -483,6 +516,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
         openSignup: openSignupFromEnv(env),
         loginMethods: loginMethodsFromEnv(env, !!gitlabConfig),
         onRegistered: opts.onRegistered,
+        onSignedIn: spaces ? (userId) => { if (notes.hasOnlineSpace(userId)) void spaces!.warm(userId); } : undefined,
         gitlabFetch: serviceStats.fetch('gitlab', fetch),
       })
     );
@@ -585,7 +619,7 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   }
   // Build-time plugins: `/api/plugins` and their routes under `/api/p/<id>`
   plugins.mount(app);
-  app.use('/api', apiRouter(users, notes, files, live, { standaloneUser, avatars, storage, meFor, trashDays: trashRetentionDays(env), transcriber, attachmentSearch, groups: opts.standalone ? undefined : groupStore, spaces: online ? new SpaceIndexes(notes) : undefined, activity, notifications, jobs, comments: opts.standalone ? undefined : new CommentStore(opts.db, cipher, users), sites: opts.standalone ? undefined : new SiteStore(opts.db, cipher, notes) }));
+  app.use('/api', apiRouter(users, notes, files, live, { standaloneUser, avatars, storage, meFor, trashDays: trashRetentionDays(env), transcriber, attachmentSearch, groups: opts.standalone ? undefined : groupStore, spaces, activity, notifications, jobs, comments: opts.standalone ? undefined : new CommentStore(opts.db, cipher, users), sites: opts.standalone ? undefined : new SiteStore(opts.db, cipher, notes) }));
   app.use('/api', (_req, res) => res.status(404).json({ error: 'Nicht gefunden' }));
 
   // APP_TITLE: the served index.html and manifest carry the app's name (the client reads it from the page)
@@ -666,5 +700,5 @@ export function createKladdeApp(opts: KladdeAppOptions): KladdeAppContext {
   });
 
   const sendReminders = push ? (now?: Date) => runReminders(push, notes, pushSubject, now) : undefined;
-  return { app, users, notes, files, avatars, attachmentIndexer, confluence, remoteSync, cockpitWatch, processActions, audit, live, standaloneUser, sendReminders, backups, metrics: metricsSources, jobs, events, plugins, access, notifications };
+  return { app, users, notes, files, avatars, attachmentIndexer, confluence, remoteSync, cockpitWatch, processActions, audit, live, standaloneUser, sendReminders, backups, metrics: metricsSources, jobs, events, plugins, access, notifications, spaces };
 }

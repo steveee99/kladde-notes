@@ -27,7 +27,6 @@ let files: FileStore;
 const anna = users.createUser('anna');
 const ben = users.createUser('ben');
 const annaCookie = `kladde_session=${users.createSession(anna.id)}`;
-const benCookie = `kladde_session=${users.createSession(ben.id)}`;
 
 beforeAll(async () => {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'kladde-files-test-'));

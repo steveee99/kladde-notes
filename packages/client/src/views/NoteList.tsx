@@ -1,11 +1,12 @@
 import { toastDeleted } from '../lib/undoDelete';
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { Activity as ActivityIcon, Archive, ArchiveRestore, ArrowDownAZ, CheckBoxBlank, CheckSquare, ChevronRight, Clock, CornerLeftUp, Folder, FolderInput, FolderPlus, Hash, Kanban, LayoutGrid, List, Plus, SelectCheck, Star, Table2, Trash2, Users, Variables } from '../lib/icons';
+import { Activity as ActivityIcon, Archive, ArchiveRestore, ArrowDownAZ, CheckBoxBlank, CheckSquare, ChevronRight, Clock, CornerLeftUp, Download, Folder, FolderInput, FolderPlus, Hash, Kanban, LayoutGrid, List, Plus, SelectCheck, Star, Table2, Trash2, Users, Variables } from '../lib/icons';
 import { PageBody, PageHeader } from './PageHeader';
-import { INBOX_FOLDER, ISSUES_FOLDER, archiveTarget, excerpt, extractMeta, findDatabaseNote, databaseFileName, inferPropertyKeys, isHiddenPath, newDatabaseContent, projectTitleOf, resolveVariables, restoreTarget, splitPath } from '@kladde/shared';
+import { INBOX_FOLDER, ISSUES_FOLDER, archiveTarget, findDatabaseNote, databaseFileName, inferPropertyKeys, isDatabasePath, isHiddenPath, newDatabaseContent, projectTitleOfMeta, resolveVariables, restoreTarget, splitPath } from '@kladde/shared';
 import type { SharedFolder } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
-import type { LocalNote } from '../data/db';
+import type { CatalogNote, LocalNote } from '../data/db';
+import { useVirtualWindow } from '../lib/virtual';
 import { navigate } from '../lib/router';
 import { newUuid } from '../lib/uuid';
 import { openDialog } from '../lib/dialogs';
@@ -19,7 +20,7 @@ import { MoveNoteSheet } from './MoveNoteSheet';
 import { showToast } from '../lib/toast';
 import { DatabaseView } from './DatabaseView';
 import { MakeProjectSheet, ProjectView } from './ProjectView';
-import { useItemMenu, type MenuAction } from './ContextMenu';
+import { MenuButton, useItemMenu, type MenuAction } from './ContextMenu';
 import { isReadOnly } from '../lib/readOnly';
 import { projectAt } from '../data/tickets';
 import { variablesOfNote } from '../data/variables';
@@ -124,10 +125,10 @@ function SelectMark({ selected }: { selected: boolean }) {
   return selected ? <CheckSquare size={18} className="shrink-0 text-acc-hi" aria-hidden /> : <CheckBoxBlank size={18} className="shrink-0 text-muted" aria-hidden />;
 }
 
-function NoteRow({ note }: { note: LocalNote }) {
+function NoteRow({ note }: { note: CatalogNote }) {
   const lang = useLang();
-  const meta = extractMeta(note.path, note.content);
-  const title = projectTitleOf(note.path, note.content, vault.roleConfig());
+  const { folder } = splitPath(note.path);
+  const title = projectTitleOfMeta(note.path, note.meta, vault.roleConfig());
   const { sel, selected, onClick } = useOpenOrSelect(note.id);
   return (
     <li
@@ -136,6 +137,7 @@ function NoteRow({ note }: { note: LocalNote }) {
       aria-pressed={sel?.active ? selected : undefined}
       data-note-item={note.id}
       {...(note.access === 'owner' && !sel?.active ? dragSource({ kind: 'note', id: note.id }) : {})}
+      onMouseEnter={() => vault.online && vault.prefetch(note.id)}
       onClick={onClick}
       onKeyDown={(e) => (e.key === 'Enter' || (sel?.active && e.key === ' ')) && onClick(e)}
       className={`flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2 transition-colors ${selected ? 'bg-line' : 'hover:bg-surface-container-high/60'}`}
@@ -149,16 +151,20 @@ function NoteRow({ note }: { note: LocalNote }) {
         </span>
       )}
       {note.dirty && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" title={t('list.unsynced')} />}
-      <span className="hidden max-w-[40%] truncate text-xs text-on-surface-variant md:inline">{meta.folder ? folderDisplayName(meta.folder, lang) : ''}</span>
+      <span className="hidden max-w-[40%] truncate text-xs text-on-surface-variant md:inline">{folder ? folderDisplayName(folder, lang) : ''}</span>
       <span className="shrink-0 text-xs text-on-surface-variant">{fmtDate(note.updatedAt, lang)}</span>
     </li>
   );
 }
 
-function NoteTable({ notes }: { notes: LocalNote[] }) {
+function NoteTable({ notes }: { notes: CatalogNote[] }) {
   const lang = useLang();
   const sel = useContext(SelectionContext);
   const rc = vault.roleConfig();
+  const scrollRef = useRef<HTMLTableSectionElement>(null);
+  const virtualized = notes.length > 60;
+  const win = useVirtualWindow({ count: notes.length, rowHeight: 41, overscan: 15, scrollRef, enabled: virtualized });
+  const visible = virtualized ? notes.slice(win.start, win.end) : notes;
   return (
     <div className="card overflow-x-auto scrollbar-thin">
       <table className="w-full text-sm">
@@ -171,16 +177,23 @@ function NoteTable({ notes }: { notes: LocalNote[] }) {
             <th className="px-3 py-2 font-medium">{t('list.colUpdated')}</th>
           </tr>
         </thead>
-        <tbody>
-          {notes.map((n) => {
-            const meta = extractMeta(n.path, n.content);
-            const title = projectTitleOf(n.path, n.content, rc);
+        <tbody ref={scrollRef}>
+          {win.topPad > 0 && (
+            <tr aria-hidden="true">
+              <td colSpan={5} style={{ height: win.topPad, padding: 0, border: 0 }} />
+            </tr>
+          )}
+          {visible.map((n) => {
+            const { folder } = splitPath(n.path);
+            const tags = n.meta.tags ?? [];
+            const title = projectTitleOfMeta(n.path, n.meta, rc);
             return (
               <tr
                 key={n.id}
                 tabIndex={0}
                 data-note-item={n.id}
                 aria-selected={sel?.active ? sel.selected.has(n.id) : undefined}
+                onMouseEnter={() => vault.online && vault.prefetch(n.id)}
                 onClick={(e) => (sel?.onItem(n.id, e) ? undefined : navigate(`/n/${n.id}`))}
                 onKeyDown={(e) => {
                   if (sel?.active && (e.key === ' ' || e.key === 'Enter')) {
@@ -197,10 +210,10 @@ function NoteTable({ notes }: { notes: LocalNote[] }) {
                     <span className="truncate">{title}</span>
                   </span>
                 </td>
-                <td className="max-w-[12rem] truncate px-3 py-2 text-on-surface-variant">{meta.folder ? folderDisplayName(meta.folder, lang) : ''}</td>
+                <td className="max-w-[12rem] truncate px-3 py-2 text-on-surface-variant">{folder ? folderDisplayName(folder, lang) : ''}</td>
                 <td className="px-3 py-2">
                   <div className="flex flex-wrap gap-1">
-                    {meta.tags.slice(0, 4).map((tag) => (
+                    {tags.slice(0, 4).map((tag) => (
                       <span key={tag} className="cm-tag">
                         #{tag}
                       </span>
@@ -212,38 +225,70 @@ function NoteTable({ notes }: { notes: LocalNote[] }) {
               </tr>
             );
           })}
+          {win.bottomPad > 0 && (
+            <tr aria-hidden="true">
+              <td colSpan={5} style={{ height: win.bottomPad, padding: 0, border: 0 }} />
+            </tr>
+          )}
         </tbody>
       </table>
     </div>
   );
 }
 
+function useGridColumns(cols: string): number {
+  const [width, setWidth] = useState(() => (typeof window !== 'undefined' ? window.innerWidth : 1280));
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onResize = () => setWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, { passive: true });
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+  if (width >= 1024 && cols.includes('lg:grid-cols-3')) return 3;
+  if (width >= 640 && cols.includes('sm:grid-cols-2')) return 2;
+  return 1;
+}
+
 /** Notes as cards, rows or a table, depending on the chosen view */
-export function NoteCollection({ notes, cols = 'sm:grid-cols-2 lg:grid-cols-3' }: { notes: LocalNote[]; cols?: string }) {
+export function NoteCollection({ notes, cols = 'sm:grid-cols-2 lg:grid-cols-3' }: { notes: CatalogNote[]; cols?: string }) {
   const [mode] = useNoteViewMode();
+  const listRef = useRef<HTMLUListElement>(null);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const virtualized = notes.length > 60;
+  const colCount = useGridColumns(cols);
+  const listWin = useVirtualWindow({ count: notes.length, rowHeight: 42, overscan: 15, scrollRef: listRef, enabled: mode === 'list' && virtualized });
+  const rowCount = Math.ceil(notes.length / colCount);
+  const gridWin = useVirtualWindow({ count: rowCount, rowHeight: 144, overscan: 6, scrollRef: gridRef, enabled: mode === 'cards' && virtualized });
+
   if (mode === 'table') return <NoteTable notes={notes} />;
   if (mode === 'list') {
+    const visible = virtualized ? notes.slice(listWin.start, listWin.end) : notes;
     return (
-      <ul className="card stagger divide-y divide-outline-variant/60 p-1">
-        {notes.map((n) => (
+      <ul ref={listRef} className={`card ${virtualized ? '' : 'stagger '}divide-y divide-outline-variant/60 p-1`}>
+        {listWin.topPad > 0 && <li aria-hidden="true" style={{ height: listWin.topPad }} />}
+        {visible.map((n) => (
           <NoteRow key={n.id} note={n} />
         ))}
+        {listWin.bottomPad > 0 && <li aria-hidden="true" style={{ height: listWin.bottomPad }} />}
       </ul>
     );
   }
+  const visibleCards = virtualized ? notes.slice(gridWin.start * colCount, gridWin.end * colCount) : notes;
   return (
-    <div className={`stagger grid grid-cols-1 gap-3 ${cols}`}>
-      {notes.map((n) => (
+    <div ref={gridRef} className={`${virtualized ? '' : 'stagger '}grid grid-cols-1 gap-3 ${cols}`}>
+      {gridWin.topPad > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: Math.max(0, gridWin.topPad - 12) }} />}
+      {visibleCards.map((n) => (
         <NoteCard key={n.id} note={n} />
       ))}
+      {gridWin.bottomPad > 0 && <div aria-hidden="true" style={{ gridColumn: '1 / -1', height: Math.max(0, gridWin.bottomPad - 12) }} />}
     </div>
   );
 }
 
-export function NoteCard({ note }: { note: LocalNote }) {
+export function NoteCard({ note }: { note: CatalogNote }) {
   const lang = useLang();
-  const meta = extractMeta(note.path, note.content);
-  const title = projectTitleOf(note.path, note.content, vault.roleConfig());
+  const title = projectTitleOfMeta(note.path, note.meta, vault.roleConfig());
+  const tags = note.meta.tags ?? [];
   const { sel, selected, onClick } = useOpenOrSelect(note.id);
   return (
     <div
@@ -252,9 +297,10 @@ export function NoteCard({ note }: { note: LocalNote }) {
       aria-pressed={sel?.active ? selected : undefined}
       data-note-item={note.id}
       {...(note.access === 'owner' && !sel?.active ? dragSource({ kind: 'note', id: note.id }) : {})}
+      onMouseEnter={() => vault.online && vault.prefetch(note.id)}
       onClick={onClick}
       onKeyDown={(e) => (e.key === 'Enter' || (sel?.active && e.key === ' ')) && onClick(e)}
-      className={`card group w-full min-w-0 cursor-pointer p-4 text-left transition-all duration-200 ${selected ? 'border-acc-line bg-acc-bg' : 'hover:bg-surface-container'}`}
+      className={`card group flex h-[132px] w-full min-w-0 cursor-pointer flex-col p-4 text-left transition-all duration-200 ${selected ? 'border-acc-line bg-acc-bg' : 'hover:bg-surface-container'}`}
     >
       <div className="flex items-center gap-2">
         {sel?.active && <SelectMark selected={selected} />}
@@ -267,11 +313,11 @@ export function NoteCard({ note }: { note: LocalNote }) {
         )}
         {note.dirty && <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warn" title={t('list.unsynced')} />}
       </div>
-      <p className="mt-1 line-clamp-2 break-words text-sm text-on-surface-variant">{resolveVariables(excerpt(note.content), variablesOfNote(note)) || t('common.empty')}</p>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-on-surface-variant">
-        <span>{fmtDate(note.updatedAt, lang)}</span>
-        {meta.tags.slice(0, 4).map((tag) => (
-          <span key={tag} className="cm-tag">
+      <p className="mt-1 min-h-0 flex-1 line-clamp-2 break-words text-sm text-on-surface-variant">{resolveVariables(note.meta.excerpt ?? '', variablesOfNote(note)) || t('common.empty')}</p>
+      <div className="mt-2 flex items-center gap-1.5 overflow-hidden whitespace-nowrap text-xs text-on-surface-variant">
+        <span className="shrink-0">{fmtDate(note.updatedAt, lang)}</span>
+        {tags.slice(0, 4).map((tag) => (
+          <span key={tag} className="cm-tag shrink-0">
             #{tag}
           </span>
         ))}
@@ -288,14 +334,14 @@ function useNoteSelection(order: string[]) {
   const orderRef = useRef(order);
   orderRef.current = order;
   // Notes that left the list (moved, deleted) leave the selection too
-  const key = order.join(',');
   useEffect(() => {
     setSelected((cur) => {
+      if (cur.size === 0) return cur;
       const ids = new Set(orderRef.current);
       const next = new Set([...cur].filter((id) => ids.has(id)));
       return next.size === cur.size ? cur : next;
     });
-  }, [key]);
+  }, [order]);
   const stop = useCallback(() => {
     setActive(false);
     setSelected(new Set());
@@ -469,7 +515,7 @@ function ParentRow({ folder }: { folder: string }) {
 }
 
 /** One folder another user shares with me: its notes, and a new note in it when that is allowed */
-function SharedFolderSection({ shared, notes }: { shared: SharedFolder; notes: LocalNote[] }) {
+function SharedFolderSection({ shared, notes }: { shared: SharedFolder; notes: CatalogNote[] }) {
   const folderLabel = shared.folder.split('/').pop() ?? shared.folder;
   return (
     <section className="anim-fade-up">
@@ -495,6 +541,17 @@ function SharedFolderSection({ shared, notes }: { shared: SharedFolder; notes: L
             <ActivityIcon size={16} /> <span className="hidden sm:inline">{t('activity.title')}</span>
           </button>
         )}
+        {vault.isSpaceOnline(`u:${shared.owner}`) && (
+          <MenuButton
+            label={t('list.folderMenu')}
+            actions={[{
+              icon: Download,
+              label: vault.pinLabel(shared.folder, `u:${shared.owner}`),
+              onSelect: () => void vault.togglePinFolder(shared.folder, `u:${shared.owner}`),
+              attrs: { 'data-pin-offline': '' },
+            }]}
+          />
+        )}
         {shared.canCreate && (
           <button className={`edit-only btn-ghost shrink-0 phone:!px-2.5 ${vault.features().activity.enabled ? '' : 'ml-auto'}`} onClick={() => openDialog({ kind: 'note', shared })}>
             <Plus size={16} /> <span className="hidden sm:inline">{t('nav.newNote')}</span>
@@ -511,9 +568,9 @@ function SharedFolderSection({ shared, notes }: { shared: SharedFolder; notes: L
 }
 
 /** "Shared with me": grouped by the folders shared with me, then single shared notes */
-function SharedList({ notes }: { notes: LocalNote[] }) {
-  const byFolder = new Map<SharedFolder, LocalNote[]>(vault.sharedFolders.map((f) => [f, []]));
-  const single: LocalNote[] = [];
+function SharedList({ notes }: { notes: CatalogNote[] }) {
+  const byFolder = new Map<SharedFolder, CatalogNote[]>(vault.sharedFolders.map((f) => [f, []]));
+  const single: CatalogNote[] = [];
   for (const n of notes) {
     const f = vault.sharedFolderOf(n);
     if (f && byFolder.has(f)) byFolder.get(f)!.push(n);
@@ -537,35 +594,61 @@ function SharedList({ notes }: { notes: LocalNote[] }) {
 
 /** Notes of one folder (with subfolders), all notes, or the ones shared with me */
 export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | 'all' | 'shared' }) {
-  useVault();
+  const version = useVault();
   const lang = useLang();
   const [sort, setSort] = useState<'updated' | 'title'>('updated');
   const [creating, setCreating] = useState(false);
   const [movingToGroup, setMovingToGroup] = useState(false);
   const [makingProject, setMakingProject] = useState(false);
+  const [makingDb, setMakingDb] = useState(false);
   const rc = vault.roleConfig();
-  let notes = vault.list();
-  // Group notes (#58) live in their group, not among the notes shared with me
-  if (mode === 'shared') notes = notes.filter((n) => n.access !== 'owner' && !n.group);
-  else notes = notes.filter((n) => n.access === 'owner');
-  // The schema note of a database (#76) is edited through the database view, not listed
-  notes = notes.filter((n) => !isHiddenPath(n.path));
-  if (mode === 'folder' && folder !== undefined) notes = notes.filter((n) => splitPath(n.path).folder === folder);
-  notes.sort((a, b) =>
-    sort === 'updated'
-      ? b.updatedAt - a.updatedAt
-      : compareText(projectTitleOf(a.path, a.content, rc), projectTitleOf(b.path, b.content, rc), lang) ||
-        compareText(a.path, b.path, lang)
-  );
-  const selection = useNoteSelection(notes.map((n) => n.id));
-  const dbNote = mode === 'folder' && folder ? findDatabaseNote(folder, vault.list().filter((n) => n.access === 'owner' && !n.group)) : null;
+  const { notes, order } = useMemo(() => {
+    let list = vault.list();
+    // Group notes (#58) live in their group, not among the notes shared with me
+    if (mode === 'shared') list = list.filter((n) => n.access !== 'owner' && !n.group);
+    else list = list.filter((n) => n.access === 'owner');
+    // The schema note of a database (#76) is edited through the database view, not listed
+    list = list.filter((n) => !isHiddenPath(n.path));
+    if (mode === 'folder' && folder !== undefined) list = list.filter((n) => splitPath(n.path).folder === folder);
+    list.sort((a, b) =>
+      sort === 'updated'
+        ? b.updatedAt - a.updatedAt
+        : compareText(projectTitleOfMeta(a.path, a.meta, rc), projectTitleOfMeta(b.path, b.meta, rc), lang) ||
+          compareText(a.path, b.path, lang)
+    );
+    return { notes: list, order: list.map((n) => n.id) };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version, mode, folder, sort, lang]);
+  const selection = useNoteSelection(order);
+  const dbNote = useMemo(() => {
+    if (mode !== 'folder' || !folder) return null;
+    const candidates = vault
+      .list()
+      .filter((n) => n.access === 'owner' && !n.group && isDatabasePath(n.path) && splitPath(n.path).folder === folder)
+      .map((n) => vault.full(n.id))
+      .filter((n): n is LocalNote => !!n);
+    return findDatabaseNote(folder, candidates);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [version, mode, folder]);
   // A database that is a project shows board, backlog and roadmap when tickets are on
   const project = dbNote && folder ? projectAt({}, folder) : undefined;
   // Made with "Make project" (tickets in `Issues`): the folder is no project itself, but offers it no more
   const hasProjectBelow = mode === 'folder' && !!folder && !!projectAt({}, `${folder}/${ISSUES_FOLDER}`);
-  const makeDatabase = () => {
-    const keys = inferPropertyKeys(folder!, vault.list());
-    void vault.create(folder!, databaseFileName(newUuid()).replace(/\.md$/, ''), newDatabaseContent(keys)).catch((err: Error) => alert(err.message));
+  const makeDatabase = async () => {
+    if (makingDb) return;
+    setMakingDb(true);
+    try {
+      if (vault.online && folder) {
+        const missing = vault.list().filter((n) => n.partial && splitPath(n.path).folder === folder);
+        if (missing.length) await Promise.all(missing.map((n) => vault.ensureFull(n.id)));
+      }
+      const keys = inferPropertyKeys(folder!, vault.list().map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n));
+      await vault.create(folder!, databaseFileName(newUuid()).replace(/\.md$/, ''), newDatabaseContent(keys));
+    } catch (err) {
+      alert((err as Error).message);
+    } finally {
+      setMakingDb(false);
+    }
   };
   const subfolders = mode === 'folder' ? vault.folders().filter((f) => f.startsWith(`${folder}/`) && !f.slice(folder!.length + 1).includes('/')) : [];
   // Notes in a folder and all its subfolders (owned ones, like the list itself)
@@ -597,6 +680,12 @@ export function NoteList({ folder, mode }: { folder?: string; mode: 'folder' | '
     mode === 'folder' && folder && !readOnly && !dbNote && features.database.enabled && !protectedFolders.has(folder) && { icon: Table2, label: t('db.makeBtn'), title: t('db.makeTitle'), onSelect: makeDatabase, attrs: { 'data-make-database': '' } },
     mode !== 'shared' && !readOnly && !dbNote && notes.length > 0 && !selection.value.active && { icon: SelectCheck, label: t('bulk.start'), title: t('bulk.startTitle'), onSelect: selection.start, attrs: { 'data-select-notes': '' } },
     mode !== 'shared' && { icon: Variables, label: t('vars.label'), title: t('vars.menu'), onSelect: () => openDialog({ kind: 'variables', space: 'own', folder: folder ?? '' }), attrs: { 'data-open-variables': '' } },
+    mode === 'folder' && folder && vault.isSpaceOnline('own') && {
+      icon: Download,
+      label: vault.pinLabel(folder),
+      onSelect: () => void vault.togglePinFolder(folder),
+      attrs: { 'data-pin-offline': '' },
+    },
     mode === 'folder' && folder && features.activity.enabled && !vault.standalone && !DEMO && {
       icon: ActivityIcon,
       label: t('activity.title'),

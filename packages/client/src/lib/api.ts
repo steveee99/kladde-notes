@@ -1,4 +1,4 @@
-import type { AttachmentInfo, DeleteFilesResponse, GroupDetails, Me, TrashList } from '@kladde/shared';
+import type { AttachmentInfo, DeleteFilesResponse, GroupDetails, Me, SpaceMode, TrashList } from '@kladde/shared';
 import { t } from './i18n';
 
 export class ApiError extends Error {
@@ -97,6 +97,16 @@ export async function uploadAvatar(file: File): Promise<Me> {
 /** Sets the account's display name; null or empty removes it */
 export function setDisplayName(displayName: string | null): Promise<Me> {
   return api<Me>('/me/display-name', { method: 'PUT', json: { displayName } });
+}
+
+/** Sets the account's sync mode override (`null` = inherit server `KLADDE_MODE`) */
+export function setAccountOnlineMode(mode: SpaceMode | null): Promise<Me> {
+  return api<Me>('/me/online-mode', { method: 'PUT', json: { mode } });
+}
+
+/** Sets a group's sync mode override (`null` = inherit server `KLADDE_MODE`), owners only */
+export function setGroupOnlineMode(groupId: string, mode: SpaceMode | null): Promise<GroupDetails> {
+  return api<GroupDetails>(`/groups/${encodeURIComponent(groupId)}/online-mode`, { method: 'PUT', json: { mode } });
 }
 
 /** A group's icon or logo (owners): SVG drawings go up as they are (the server checks them), pictures shrink to 512px */

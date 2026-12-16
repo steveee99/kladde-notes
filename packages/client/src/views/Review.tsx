@@ -1,11 +1,14 @@
+import { useEffect } from 'react';
 import { AlertTriangle, Briefcase, CalendarCheck, CalendarRange, Check, Inbox, Lightbulb, Network, Settings, Target, Unlink } from '../lib/icons';
-import { buildReview, isHiddenPath, projectTitleOf } from '@kladde/shared';
+import { bucketOf, buildReview, isHiddenPath, projectTitleOfMeta } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
+import { onlineGraph, useOnlineGraph } from '../data/onlineGraph';
 import { locale, tl, useLang } from '../lib/i18n';
 import { navigate } from '../lib/router';
 import { useReadOnly } from '../lib/readOnly';
 import { openThisPeriod } from './PeriodicNoteBar';
 import { PageBody, PageHeader } from './PageHeader';
+import { collectTasks } from './TaskParts';
 
 export const REVIEW_KEY = 'lastReview';
 const WEEK = 7 * 86_400_000;
@@ -39,7 +42,7 @@ function NoteLinks({ ids }: { ids: string[] }) {
         return n ? (
           <li key={id} className="max-w-full">
             <button className="chip max-w-full px-3 py-1" onClick={() => navigate(`/n/${id}`)}>
-              <span className="truncate">{projectTitleOf(n.path, n.content, rc)}</span>
+              <span className="truncate">{projectTitleOfMeta(n.path, n.meta, rc)}</span>
             </button>
           </li>
         ) : null;
@@ -50,11 +53,15 @@ function NoteLinks({ ids }: { ids: string[] }) {
 
 /** Weekly review (GTD/PARA style): empty the inbox, give every project a next step, look after areas and Zettel */
 export function ReviewView() {
-  useVault();
+  const version = useVault();
   const lang = useLang();
   const loc = locale(lang);
   const locked = useReadOnly();
   const features = vault.features();
+  const graphState = useOnlineGraph();
+  useEffect(() => {
+    if (vault.online && features.review.enabled) onlineGraph.want();
+  }, [features.review.enabled, version]);
   if (!features.review.enabled) {
     return (
       <PageBody className="max-w-[960px] !mx-0">
@@ -78,9 +85,34 @@ export function ReviewView() {
       </PageBody>
     );
   }
-  const r = buildReview(vault.list().filter((n) => n.access === 'owner' && !isHiddenPath(n.path)), Date.now(), 30, vault.roleConfig(), {
-    orphanExcludeFolders: features.daily.enabled ? [features.daily.folder] : [],
-  });
+  const own = vault.list().filter((n) => n.access === 'owner' && !isHiddenPath(n.path));
+  const ownIds = new Set(own.map((n) => n.id));
+  const today = new Date();
+  const overdueTasks = vault.online
+    ? collectTasks(version).filter((tk) => ownIds.has(tk.noteId) && !tk.done && bucketOf(tk, today) === 'overdue').length
+    : undefined;
+  let isOrphan: ((id: string) => boolean) | undefined;
+  if (vault.online && graphState.data) {
+    const connected = new Set<string>();
+    for (const e of graphState.data.edges) {
+      if (ownIds.has(e.source) && ownIds.has(e.target)) {
+        connected.add(e.source);
+        connected.add(e.target);
+      }
+    }
+    isOrphan = (id) => !connected.has(id);
+  }
+  const r = buildReview(
+    own.map((n) => vault.full(n.id) ?? n),
+    Date.now(),
+    30,
+    vault.roleConfig(),
+    {
+      orphanExcludeFolders: features.daily.enabled ? [features.daily.folder] : [],
+      ...(overdueTasks !== undefined ? { overdueTasks } : {}),
+      ...(isOrphan ? { isOrphan } : {}),
+    }
+  );
   const ORPHANS_SHOWN = 24;
   const last = vault.setting<number>(REVIEW_KEY);
   return (

@@ -1,7 +1,9 @@
-import { useId, useMemo, useRef, useState } from 'react';
-import { isHiddenPath, isTicketContent, splitPath } from '@kladde/shared';
-import { vault } from '../data/vault';
-import type { LocalNote } from '../data/db';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { isHiddenPath, searchableText, splitPath } from '@kladde/shared';
+import { api } from '../lib/api';
+import { pollOnline } from '../data/online';
+import { useVault, vault } from '../data/vault';
+import type { CatalogNote } from '../data/db';
 import { folderDisplayName, t, useLang } from '../lib/i18n';
 import { AddLink, FileText } from '../lib/icons';
 import { searchNotes, searchTerms } from './SearchDialog';
@@ -9,10 +11,9 @@ import { searchNotes, searchTerms } from './SearchDialog';
 const MAX = 8;
 
 /** The [[link]] target of a note: its title, or its path when another note has the same title */
-function linkTargetOf(n: LocalNote): string {
-  const links = vault.links();
-  const title = links.notes.get(n.id)?.title ?? splitPath(n.path).name;
-  return links.resolve(title) === n.id ? title : n.path.replace(/\.md$/, '');
+function linkTargetOf(n: CatalogNote): string {
+  const title = vault.linkTitleOf(n.id) || splitPath(n.path).name;
+  return (vault.online ? vault.resolveLink(title) : vault.links().resolve(title)) === n.id ? title : n.path.replace(/\.md$/, '');
 }
 
 /**
@@ -21,19 +22,80 @@ function linkTargetOf(n: LocalNote): string {
  * Tickets and database notes are left out; `exclude` holds note ids that are linked already.
  */
 export function NoteSearchField({ onPick, exclude, label, placeholder, className = '' }: { onPick: (target: string) => void; exclude?: Set<string>; label: string; placeholder?: string; className?: string }) {
+  const version = useVault();
   const lang = useLang();
   const id = useId();
   const [q, setQ] = useState('');
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
+  const [serverHits, setServerHits] = useState<{ q: string; ids: string[] } | null>(null);
+  const [loading, setLoading] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const terms = searchTerms(q);
+  const queryKey = terms.join(' ');
+
+  useEffect(() => {
+    if (!vault.online || !open || !terms.length) {
+      setLoading(false);
+      return;
+    }
+    let cancelled = false;
+    const ctrl = new AbortController();
+    setLoading(true);
+    const timer = setTimeout(() => {
+      pollOnline(() => api<{ hits: { id: string }[] } | { building: true; progress: number }>(`/online/search?q=${encodeURIComponent(queryKey)}`), undefined, ctrl.signal)
+        .then((res) => {
+          if (!cancelled) setServerHits({ q: queryKey, ids: res.hits.map((h) => h.id) });
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) setLoading(false);
+        });
+    }, 120);
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      clearTimeout(timer);
+    };
+  }, [open, queryKey, terms.length, version]);
+
   const hits = useMemo(() => {
     if (!terms.length) return [];
-    const pool = vault.list().filter((n) => !isHiddenPath(n.path) && !n.path.startsWith('.') && !exclude?.has(n.id) && !isTicketContent(n.content));
-    return searchNotes(pool, terms, (n) => vault.links().notes.get(n.id)?.title ?? splitPath(n.path).name).slice(0, MAX);
+    const allowed = (n: CatalogNote) => !isHiddenPath(n.path) && !n.path.startsWith('.') && !exclude?.has(n.id) && n.meta.type?.toLowerCase() !== 'ticket';
+    const pool = vault.locallySearchable().filter(allowed);
+    const byId = { get: (hitId: string) => { const n = vault.get(hitId); return n && !n.deleted && allowed(n) ? n : undefined; } };
+    const out: CatalogNote[] = [];
+    const seen = new Set<string>();
+    if (vault.online && serverHits?.q === queryKey) {
+      for (const hitId of serverHits.ids) {
+        const n = byId.get(hitId);
+        if (n && !seen.has(n.id)) {
+          seen.add(n.id);
+          out.push(n);
+          if (out.length >= MAX) return out;
+        }
+      }
+    }
+    const local = searchNotes(
+      pool,
+      terms,
+      (n) => vault.linkTitleOf(n.id) || splitPath(n.path).name,
+      MAX,
+      (n) => {
+        const full = vault.full(n.id);
+        return full ? searchableText(full) : [n.meta.title, ...(n.meta.aliases ?? []), ...(n.meta.tags ?? []), n.meta.excerpt ?? ''].join('\n');
+      }
+    );
+    for (const n of local) {
+      if (!seen.has(n.id)) {
+        seen.add(n.id);
+        out.push(n);
+        if (out.length >= MAX) break;
+      }
+    }
+    return out;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [q, exclude]);
+  }, [q, exclude, serverHits, queryKey, version]);
   const pick = (target: string) => {
     const v = target.trim();
     if (!v) return;
@@ -107,13 +169,17 @@ export function NoteSearchField({ onPick, exclude, label, placeholder, className
               >
                 <FileText size={16} className="shrink-0 text-muted" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-body-m text-text">{vault.links().notes.get(n.id)?.title ?? splitPath(n.path).name}</span>
+                  <span className="block truncate text-body-m text-text">{vault.linkTitleOf(n.id) || splitPath(n.path).name}</span>
                   {where && <span className="block truncate text-label-m text-muted">{where}</span>}
                 </span>
               </li>
             );
           })}
-          {!hits.length && <li className="px-2 py-1.5 text-body-s text-muted">{t('tickets.docSearchEmpty', { q: q.trim() })}</li>}
+          {!hits.length && (
+            <li className="px-2 py-1.5 text-body-s text-muted">
+              {loading ? '…' : t('tickets.docSearchEmpty', { q: q.trim() })}
+            </li>
+          )}
         </ul>
       )}
     </div>

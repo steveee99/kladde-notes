@@ -1,4 +1,5 @@
 export * from './types.js';
+export * from './catalog.js';
 export * from './markdown.js';
 export * from './tasks.js';
 export * from './query.js';
@@ -9,6 +10,7 @@ export * from './planner.js';
 export * from './mentions.js';
 export * from './comments.js';
 export * from './links.js';
+export * from './ahoCorasick.js';
 export * from './templates.js';
 export * from './review.js';
 export * from './util.js';
@@ -68,3 +70,4 @@ export * from './sites.js';
 export * from './atlassian.js';
 export * from './processEdit.js';
 export * from './access.js';
+export * from './ops.js';

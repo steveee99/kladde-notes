@@ -4,6 +4,21 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- Changed: In online mode (`KLADDE_MODE=online`), note lists, tags, calendar planner, daily task carry-over, home project cards, weekly review, web-clip/recipe duplicate checks, memory overview, saved search counts, custom note-type property renames, and note search fields now work over all notes (including unloaded catalog entries), and renaming or merging tags runs as a server operation across all matching notes.
+- Changed: Online mode server indexing now runs in a background worker with a client progress bar while building, uses a compact inverted search index shared with semantic search, caps index memory via `ONLINE_INDEX_MAX_MB` LRU eviction, persists `DataCipher`-encrypted space snapshots (`data/online-index/`) with `seq` replay on restart/sign-in, and pages query blocks (`cursor`/`limit`) with infinite scroll and a "Load more" control instead of cutting at 2,000 rows.
+- Changed: Online mode client now persists a compact tuple/prefix-tree catalog in IndexedDB (`catalog` store) for instant warm-start folder trees and delta-only pulls, resolves links and auto-links asynchronously without blocking note opening, prefetches hovered/neighbor/tab/pinned/daily notes into a device-memory-adaptive cache (configurable under Settings → Synchronization), refreshes cached notes stale-while-revalidate via `merge3`, virtualizes long folder trees and note lists, and searches via the server without filtering the catalog locally.
+- New: Online mode typed operations (`POST /api/online/ops`) with optimistic UI and offline operation queueing for tasks, ticket fields, database cells, frontmatter, and tag renames, plus live SSE catalog/task/note deltas (`catalog-delta`, `task-delta`, `note-delta`, `index-stamp`).
+- New: Per-space sync mode (`Default`, `Offline copy`, `Online`) in Account Settings and Group Settings (owners), plus pinning/unpinning folders for offline availability in online mode. Switching modes pushes pending edits and queued ops first and rebuilds local IndexedDB without data loss.
+- Fixed: Queued online operations are replayed even after another device switched the account to offline mode; a mode switch keeps rejected changes from in-flight pushes; offline folders show download progress with retry; directly shared notes are never evicted.
+- Fixed: Online mode resolves `[[links]]`, embeds, drag-and-drop links and ticket references from the catalog with the same rules as `LinkIndex` (title, alias, `id`, Zettel prefix, path suffix, project home), so no 100,000-note link index is built in the browser any more. The search field and the search page only filter notes whose text is on the device and take the rest from the server.
+- Changed: Online mode ticks tasks without waiting for IndexedDB or the views: the operation request starts first. The persistent catalog is written per changed note instead of re-encoding all notes after every change, and the server serves link hints for opened notes in large spaces and keeps its auto-link automaton while only note bodies change.
+- Changed: Ticking a task in very large vaults re-renders faster: the task page sorts by cached collation ranks instead of comparing titles again, and the navigation counts and the daily-note lookup no longer scan every note after each change.
+- New: Online mode documentation with sizing guidance per 10,000 notes (`docs/ONLINE.md`, `docs/ONLINE.de.md`) and a multi-user 100k-note load benchmark (`scripts/bench-online-load.mjs`).
+
+### Plugin API
+
+- 1.7.0 (additions and deprecations): `PluginClientNote` now exposes catalog metadata fields (`kind`, `tags`, `aliases`, `status`, `due`, `icon`, `excerpt`, `tasks`) populated identically in offline and online mode. Reading `PluginClientNote.content` on unloaded (`partial: true`) notes in online mode is deprecated (returns `""`); use `await host.notes.load(id)` when full Markdown text is needed.
+
 ## [2.42.0] – 2026-12-10
 
 - New: Plugins can add boxes to the home screen and their own views to cockpit widgets (dashboards, TV mode and ```cockpit blocks). A widget whose plugin is missing or switched off is shown as a table with a note and keeps its view for when the plugin is back.

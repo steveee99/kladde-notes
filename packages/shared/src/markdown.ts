@@ -179,7 +179,8 @@ export function setFrontmatter(content: string, updates: Record<string, string |
   const lines = m ? m[1].split('\n') : [];
   const body = m ? content.slice(m[0].length) : content;
   for (const [key, value] of Object.entries(updates)) {
-    const i = lines.findIndex((l) => new RegExp(`^${key}:`, 'i').test(l));
+    const prefix = `${key}:`.toLowerCase();
+    const i = lines.findIndex((l) => l.slice(0, prefix.length).toLowerCase() === prefix);
     if (value === null) {
       if (i >= 0) lines.splice(i, 1);
     } else if (i >= 0) lines[i] = `${key}: ${value}`;

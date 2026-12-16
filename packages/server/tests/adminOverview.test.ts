@@ -130,4 +130,35 @@ describe('admin dashboard', () => {
     expect(log.list(100)).toHaveLength(50);
     expect(log.list(1)[0].at).toBe(79);
   });
+
+  it('includes onlineIndex stats only when an onlineIndex source is provided', () => {
+    const offline = overviewBuilder({
+      db,
+      dbPath: null,
+      dataDir: tmpDir,
+      startedAt: Date.now(),
+      jobs: new JobLog(),
+      online: () => new Map(),
+      connections: () => 0,
+      services: new ServiceStats(),
+      databases: () => 0,
+      lastBackupAt: () => null,
+    });
+    expect(offline().onlineIndex).toBeNull();
+
+    const online = overviewBuilder({
+      db,
+      dbPath: null,
+      dataDir: tmpDir,
+      startedAt: Date.now(),
+      jobs: new JobLog(),
+      online: () => new Map(),
+      connections: () => 0,
+      services: new ServiceStats(),
+      databases: () => 0,
+      lastBackupAt: () => null,
+      onlineIndex: () => ({ spacesLoaded: 2, spaceBytes: 4096, notesIndexed: 15, builds: { count: 3, avgMs: 12 } }),
+    });
+    expect(online().onlineIndex).toEqual({ spacesLoaded: 2, spaceBytes: 4096, notesIndexed: 15, builds: { count: 3, avgMs: 12 } });
+  });
 });

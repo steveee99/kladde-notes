@@ -185,6 +185,15 @@ describe('api routes', () => {
       expect((await (await call('anna', '/sync/notes', 'POST', {})).json()).notes).toEqual([]);
     });
 
+    it('supports compact light pull with spaceSig', async () => {
+      const res = await call('anna', '/sync?since=0&light=1&compact=1');
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as PullResponse;
+      expect(body.spaceSig).toBeTruthy();
+      expect(body.compact).toBeDefined();
+      expect(body.compact!.notes.length).toBeGreaterThanOrEqual(1);
+    });
+
     it('rewrites links on the server after a rename and checks the input', async () => {
       await push('anna', [note('api-link-0001', 'Siehe [[Alt]]', 'Verweis.md'), note('api-link-0002', '# Alt', 'Alt.md')]);
       const res = await call('anna', '/sync/relink', 'POST', { noteId: 'api-link-0002', oldName: 'Alt', newName: 'Neu' });

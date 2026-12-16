@@ -3,13 +3,15 @@
  * list grouped by bucket or as a Kanban board. Filters (status, folder, done) and the sort order are
  * remembered per device.
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useDeferredValue, useEffect, useMemo, useState } from 'react';
 import { AlignJustify, AtSign, Ban, Kanban, List, ListChecks, SavedSearch } from '../lib/icons';
 import { TASK_PREFS_KEY, TASK_VIEW_EVENT } from '../lib/savedSearch';
 import { isReadOnly } from '../lib/readOnly';
 import { showToast } from '../lib/toast';
 import { mentionsUser, toDateString, type TaskStatus } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
+import { onlineTasks } from '../data/onlineTasks';
+import { LoadBar } from './LoadBar';
 import { TaskBuckets, TaskKanban, TaskQuickAdd, collectTasks, type TaskRow } from './TaskParts';
 import { PageBody, PageHeader } from './PageHeader';
 import { Dropdown } from './Dropdown';
@@ -54,19 +56,43 @@ function readPrefs(): TaskPagePrefs {
   }
 }
 
+/**
+ * Collation ranks of the texts a sort compares: ticking a task keeps every title and text, so the page sorts by
+ * numbers instead of calling `compareText` millions of times over 100,000s of tasks (#180). Rebuilt only when a text
+ * the ranks do not know turns up or the language changes.
+ */
+let ranks: { lang: string; of: Map<string, number> } | null = null;
+
+function rankTexts(texts: string[], lang: string): Map<string, number> {
+  let missing = !ranks || ranks.lang !== lang;
+  if (!missing) for (const text of texts) if (!ranks!.of.has(text)) { missing = true; break; }
+  if (!missing) return ranks!.of;
+  const unique = [...new Set(texts)].sort((a, b) => compareText(a, b));
+  const of = new Map<string, number>();
+  // Texts the collator sees as equal share a rank, so the order stays what `compareText` gives
+  unique.forEach((text, i) => of.set(text, i > 0 && compareText(unique[i - 1], text) === 0 ? of.get(unique[i - 1])! : i));
+  ranks = { lang, of };
+  return of;
+}
+
 /** Ordering inside a bucket */
-function compare(sort: Sort): (a: TaskRow, b: TaskRow) => number {
-  if (sort === 'note') return (a, b) => compareText(a.noteTitle, b.noteTitle) || a.line - b.line;
-  if (sort === 'text') return (a, b) => compareText(a.text, b.text);
+function compare(sort: Sort, rows: TaskRow[], lang: string): (a: TaskRow, b: TaskRow) => number {
+  if (sort === 'text') {
+    const rank = rankTexts(rows.map((tk) => tk.text), lang);
+    return (a, b) => rank.get(a.text)! - rank.get(b.text)!;
+  }
+  const rank = rankTexts(rows.map((tk) => tk.noteTitle), lang);
+  const byNote = (a: TaskRow, b: TaskRow) => rank.get(a.noteTitle)! - rank.get(b.noteTitle)! || a.line - b.line;
+  if (sort === 'note') return byNote;
   return (a, b) => {
     const x = a.due ?? '9999';
     const y = b.due ?? '9999';
-    return x < y ? -1 : x > y ? 1 : compareText(a.noteTitle, b.noteTitle) || a.line - b.line;
+    return x < y ? -1 : x > y ? 1 : byNote(a, b);
   };
 }
 
 export function TasksView() {
-  const version = useVault();
+  const version = useDeferredValue(useVault());
   const lang = useLang();
   const [prefs, setPrefsState] = useState(readPrefs);
   const setPrefs = (patch: Partial<TaskPagePrefs>) =>
@@ -106,16 +132,16 @@ export function TasksView() {
     since.setDate(since.getDate() - 1);
     const recent = toDateString(since);
     const me = prefs.mine && vault.features().mentions.enabled ? vault.actorName : '';
-    return all
+    const rows = all
       .filter((tk) => folder === '*' || tk.folder === folder)
       .filter((tk) => !me || mentionsUser(tk.text, me))
       .filter((tk) => !prefs.actionable || tk.done || !tk.waiting)
       .filter((tk) => (tk.done ? prefs.showDone || (prefs.layout === 'kanban' && !!tk.doneDate && tk.doneDate >= recent) : prefs.status === 'all' || tk.status === prefs.status))
-      .sort(compare(prefs.sort));
-  }, [all, folder, prefs.showDone, prefs.status, prefs.sort, prefs.layout, prefs.mine, prefs.actionable]);
-  const open = filtered.filter((tk) => !tk.done);
-  const done = filtered.filter((tk) => tk.done);
-  const openTotal = all.filter((tk) => !tk.done).length;
+    return rows.sort(compare(prefs.sort, rows, lang));
+  }, [all, folder, prefs.showDone, prefs.status, prefs.sort, prefs.layout, prefs.mine, prefs.actionable, lang]);
+  const open = useMemo(() => filtered.filter((tk) => !tk.done), [filtered]);
+  const done = useMemo(() => filtered.filter((tk) => tk.done), [filtered]);
+  const openTotal = useMemo(() => all.filter((tk) => !tk.done).length, [all]);
 
   const folderLabel = (f: string) => (f ? folderDisplayName(f, lang) : t('tasks.folderTop'));
 
@@ -207,6 +233,9 @@ export function TasksView() {
       </div>
       </PageHeader>
       <PageBody>
+      {vault.online && onlineTasks.building && (
+        <LoadBar label={t('online.buildingIndex')} value={onlineTasks.progress} className="mb-3" />
+      )}
 
       {prefs.layout === 'kanban' ? (
         <TaskKanban tasks={filtered} />
@@ -214,7 +243,9 @@ export function TasksView() {
         <div className="card overflow-hidden pb-1">
           <TaskQuickAdd />
           {filtered.length === 0 ? (
-            <div className="empty-sheet"><p className="empty-title">{all.length ? t('tasks.emptyFiltered') : t('tasks.empty')}</p></div>
+            !(vault.online && onlineTasks.building) && (
+              <div className="empty-sheet"><p className="empty-title">{all.length ? t('tasks.emptyFiltered') : t('tasks.empty')}</p></div>
+            )
           ) : (
             <TaskBuckets tasks={open} done={done} compact={prefs.compact} />
           )}

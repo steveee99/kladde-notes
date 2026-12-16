@@ -1,10 +1,11 @@
 import type { JobLog } from './admin/JobLog.js';
 import express, { Request, Response } from 'express';
 import zlib from 'zlib';
-import { APP_VERSION, extractMentions, isAccent, isReleaseBump, trimSlashes, type CommentThreadList } from '@kladde/shared';
+import { APP_VERSION, extractMentions, isAccent, isReleaseBump, isSpaceMode, isValidTag, normalizeTag, trimSlashes, type CommentThreadList, type SpaceMode } from '@kladde/shared';
 import type { ActivityList, NotePerson, MyStorage, AttachmentInfo, AttachmentSearchResponse, CursorAnnounce, DailySettings, DeleteFilesResponse, Me, PresenceAnnounce, PushChange, TrashConflict, TrashList } from '@kladde/shared';
 import { Presence } from './Presence.js';
 import type { SpaceIndexes } from './online/SpaceIndex.js';
+import { executeOnlineOps, parseOnlineOpsRequest } from './online/ops.js';
 import { FILE_URL_RE, attachmentUsageMap } from './cliActions.js';
 import { GroupError, GroupStore } from './GroupStore.js';
 import type { ActivityStore } from './ActivityStore.js';
@@ -26,22 +27,47 @@ import { SiteError, type SiteStore } from './sites/SiteStore.js';
 
 /** Open event streams per user: a ping makes every device pull right away */
 export class LiveUpdates {
-  private readonly clients = new Map<string, Set<Response>>();
+  private readonly clients = new Map<string, Set<{ res: Response; clientId: string }>>();
+  private readonly viewing = new Map<string, string>();
   private readonly onConnectionChange: (() => void)[] = [];
 
   onChange(fn: () => void): void {
     this.onConnectionChange.push(fn);
   }
 
-  add(userId: string, res: Response): void {
+  add(userId: string, res: Response, clientId = ''): void {
     let set = this.clients.get(userId);
     if (!set) this.clients.set(userId, (set = new Set()));
-    set.add(res);
+    const entry = { res, clientId };
+    set.add(entry);
     this.onConnectionChange.forEach((fn) => fn());
     res.on('close', () => {
-      set!.delete(res);
+      set!.delete(entry);
+      if (set!.size === 0) this.clients.delete(userId);
+      if (clientId && ![...set!].some((c) => c.clientId === clientId)) {
+        this.viewing.delete(`${userId}:${clientId}`);
+      }
       this.onConnectionChange.forEach((fn) => fn());
     });
+  }
+
+  hasUser(userId: string): boolean {
+    return (this.clients.get(userId)?.size ?? 0) > 0;
+  }
+
+  setViewing(userId: string, clientId: string, noteId: string | null): void {
+    const key = `${userId}:${clientId}`;
+    if (noteId) this.viewing.set(key, noteId);
+    else this.viewing.delete(key);
+  }
+
+  viewingClients(userId: string, noteId: string): string[] {
+    const prefix = `${userId}:`;
+    const out: string[] = [];
+    for (const [key, openId] of this.viewing) {
+      if (openId === noteId && key.startsWith(prefix)) out.push(key.slice(prefix.length));
+    }
+    return out;
   }
 
   notify(userIds: Iterable<string>): void {
@@ -51,7 +77,17 @@ export class LiveUpdates {
   /** Any live event to all open streams of these users */
   send(userIds: Iterable<string>, event: string, data: unknown): void {
     const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    for (const id of new Set(userIds)) for (const res of this.clients.get(id) ?? []) res.write(frame);
+    for (const id of new Set(userIds)) for (const c of this.clients.get(id) ?? []) c.res.write(frame);
+  }
+
+  /** Sends an event only to specific `clientId` streams of `userId` */
+  sendToClients(userId: string, clientIds: Iterable<string>, event: string, data: unknown): void {
+    const wanted = new Set(clientIds);
+    if (!wanted.size) return;
+    const frame = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const c of this.clients.get(userId) ?? []) {
+      if (c.clientId && wanted.has(c.clientId)) c.res.write(frame);
+    }
   }
 
   /** Users with an open stream and how many devices each has open */
@@ -104,7 +140,7 @@ function sendJson(req: Request, res: Response, body: unknown): void {
     res.type('application/json').send(json);
     return;
   }
-  zlib.gzip(json, { level: 4 }, (err, zipped) => {
+  zlib.gzip(json, { level: 6 }, (err, zipped) => {
     if (err) return void res.type('application/json').send(json);
     res.set({ 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', Vary: 'Accept-Encoding' }).send(zipped);
   });
@@ -229,7 +265,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
       // The device/tab is gone: it no longer has a note open
       if (clientId) presence.leave(req.user!.id, clientId);
     });
-    live.add(req.user!.id, res);
+    live.add(req.user!.id, res, clientId);
   });
 
   // Which note a device/tab has open (heartbeat); everybody who may see the note learns who is there
@@ -256,37 +292,48 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
     res.json({ ok: presence.cursor(req.user!.id, clientId, body.noteId, pos) });
   });
 
-  // `light=1` (online mode): notes without their text, as a catalog; the device fetches texts with POST /sync/notes
+  // `light=1` / `perSpace=1`: notes in online spaces come without their text, as a catalog; the device fetches texts with POST /sync/notes
   router.get('/sync', (req, res) => {
     const light = req.query.light === '1';
+    const perSpace = req.query.perSpace === '1';
+    const compact = (light || perSpace) && req.query.compact === '1';
     const since = Math.max(0, Number(req.query.since) || 0);
-    const pulled = notes.pull(req.user!.id, since, { light });
-    if (light) sendJson(req, res, pulled);
+    const pulled = notes.pull(req.user!.id, since, { light, compact, perSpace });
+    if (light || perSpace) sendJson(req, res, pulled);
     else res.json(pulled);
     // A device that just loaded its catalog soon asks for search and backlinks: build the indexes meanwhile
-    if (light && since === 0 && opts.spaces) {
+    if (since === 0 && opts.spaces && notes.hasOnlineSpace(req.user!.id)) {
       const spaces = opts.spaces;
       const userId = req.user!.id;
-      res.on('finish', () => setTimeout(() => spaces.warm(userId), 50));
+      res.on('finish', () => setTimeout(() => void spaces.warm(userId), 50).unref());
     }
   });
 
   // Full texts of notes a device holds only as catalog entries (opened, or changed by others while open)
   router.post('/sync/notes', express.json({ limit: '256kb' }), (req, res) => {
     const ids = Array.isArray(req.body?.ids) ? (req.body.ids as unknown[]).filter((id): id is string => typeof id === 'string').slice(0, 500) : [];
-    res.json({ notes: notes.fetchNotes(req.user!.id, ids) });
+    const fetched = notes.fetchNotes(req.user!.id, ids);
+    const links = req.query.links === '1' && opts.spaces ? opts.spaces.linksForNotes(req.user!.id, fetched) : undefined;
+    res.json(links ? { notes: fetched, links } : { notes: fetched });
   });
 
   // Online mode: the search overlay and the backlinks of a note, answered from the server's indexes
   router.get('/online/search', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 400) : '';
     const skip = typeof req.query.skip === 'string' && req.query.skip ? req.query.skip.slice(0, 400) : null;
-    res.json({ hits: opts.spaces.search(req.user!.id, q, skip) });
+    const cursor = typeof req.query.cursor === 'string' && req.query.cursor.length <= 256 ? req.query.cursor : undefined;
+    const rawLimit = Number(req.query.limit);
+    const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 200) : undefined;
+    res.json(opts.spaces.searchPaged(req.user!.id, q, skip, { cursor, limit }));
   });
 
   router.get('/online/semantic', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
     const q = typeof req.query.q === 'string' ? req.query.q.slice(0, 400) : '';
     const related = typeof req.query.related === 'string' ? req.query.related.slice(0, 64) : '';
     const skip = typeof req.query.skip === 'string' && req.query.skip ? req.query.skip.slice(0, 400) : null;
@@ -297,36 +344,89 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
   });
 
   router.get('/online/backlinks/:id', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
-    const result = opts.spaces.backlinks(req.user!.id, req.params.id);
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepareForNote(req.user!.id, req.params.id);
+    if (building) return res.status(202).json(building);
+    const rawDepth = Number(req.query.depth);
+    const depth = Number.isFinite(rawDepth) ? Math.min(3, Math.max(0, Math.floor(rawDepth))) : 0;
+    const result = opts.spaces.backlinks(req.user!.id, req.params.id, depth);
     if (!result) return notFound(res);
     res.json(result);
   });
 
   router.get('/online/tasks', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
     const since = Number(req.query.since);
     const sig = typeof req.query.sig === 'string' ? req.query.sig.slice(0, 64) : '';
     sendJson(req, res, opts.spaces.tasks(req.user!.id, Number.isSafeInteger(since) ? since : 0, sig));
   });
 
   router.get('/online/graph', (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
     const have = typeof req.query.have === 'string' ? req.query.have.slice(0, 64) : '';
     sendJson(req, res, opts.spaces.graph(req.user!.id, have));
   });
 
   router.post('/online/query', express.json({ limit: '64kb' }), (req, res) => {
-    if (!opts.spaces) return res.status(404).json({ error: 'Nur im Online-Modus.' });
-    const { src, daily, have } = (req.body ?? {}) as { src?: unknown; daily?: unknown; have?: unknown };
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const building = opts.spaces.prepare(req.user!.id);
+    if (building) return res.status(202).json(building);
+    const { src, daily, have, cursor, limit } = (req.body ?? {}) as { src?: unknown; daily?: unknown; have?: unknown; cursor?: unknown; limit?: unknown };
     if (typeof src !== 'string' || src.length > 8000) return res.status(400).json({ error: 'Ungültige Anfrage.' });
+    if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length > 256)) return res.status(400).json({ error: 'Ungültige Anfrage.' });
     const d = daily as Partial<DailySettings> | null | undefined;
     const settings: DailySettings | null =
       d && typeof d === 'object' && d.enabled === true && typeof d.folder === 'string' && typeof d.format === 'string' && d.folder.length <= 400 && d.format.length <= 100
         ? { enabled: true, folder: d.folder, format: d.format }
         : null;
-    sendJson(req, res, opts.spaces.query(req.user!.id, src, settings, typeof have === 'string' ? have.slice(0, 64) : ''));
+    const pageLimit = typeof limit === 'number' && Number.isFinite(limit) && limit > 0 ? Math.floor(limit) : undefined;
+    sendJson(
+      req,
+      res,
+      opts.spaces.query(req.user!.id, src, settings, typeof have === 'string' ? have.slice(0, 64) : '', {
+        cursor: typeof cursor === 'string' ? cursor : undefined,
+        limit: pageLimit,
+      })
+    );
   });
+
+  router.post('/online/tags/rename', express.json({ limit: '16kb' }), (req, res) => {
+    if (!opts.spaces || !notes.hasOnlineSpace(req.user!.id)) return res.status(404).json({ error: 'Nur im Online-Modus.' });
+    const { from, to } = (req.body ?? {}) as { from?: unknown; to?: unknown };
+    if (typeof from !== 'string' || typeof to !== 'string' || from.length > 200 || to.length > 200) {
+      return res.status(400).json({ error: 'Ungültige Anfrage.' });
+    }
+    const cleanFrom = normalizeTag(from);
+    const cleanTo = normalizeTag(to);
+    if (!cleanFrom || !cleanTo || !isValidTag(cleanFrom) || !isValidTag(cleanTo)) {
+      return res.status(400).json({ error: 'Ungültige Anfrage.' });
+    }
+    res.json({ changed: notes.renameTag(req.user!.id, cleanFrom, cleanTo) });
+  });
+
+  router.post(
+    '/online/ops',
+    express.json({ limit: '64kb' }),
+    handle((req, res) => {
+      // No online-space check: operations queued on a device stay replayable after the mode was changed elsewhere
+      if (!opts.spaces) {
+        res.status(404).json({ error: 'Nur im Online-Modus.' });
+        return;
+      }
+      const parsed = parseOnlineOpsRequest(req.body);
+      if (!parsed) {
+        res.status(400).json({ error: 'Ungültige Anfrage.' });
+        return;
+      }
+      const results = executeOnlineOps(notes, req.user!.id, parsed.ops);
+      if (parsed.single) res.json({ ...results[0], results });
+      else res.json({ results });
+    })
+  );
 
   // Online mode: links to a renamed note are rewritten on the server, in every note the user may edit
   router.post('/sync/relink', express.json({ limit: '16kb' }), (req, res) => {
@@ -696,6 +796,25 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
       }
     });
 
+    // Per-group sync mode override (null = inherit server KLADDE_MODE, 'online', 'offline')
+    router.put('/groups/:id/online-mode', express.json({ limit: '1kb' }), (req, res) => {
+      try {
+        const raw = (req.body as { mode?: unknown } | undefined)?.mode;
+        if (raw !== null && !isSpaceMode(raw)) return res.status(400).json({ error: 'Ungültiger Modus.' });
+        const mode: SpaceMode | null = raw;
+        const details = groups.setOnlineMode(req.user!.id, req.params.id, mode);
+        if (opts.spaces && details.online) {
+          const spaces = opts.spaces;
+          const uid = req.user!.id;
+          setImmediate(() => void spaces.warm(uid));
+        }
+        live.notify(groups.memberIds(req.params.id));
+        res.json(details);
+      } catch (err) {
+        groupError(res, err);
+      }
+    });
+
     router.put('/groups/:id/members', (req, res) => {
       try {
         const target = memberTarget(req.body?.username);
@@ -754,6 +873,7 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
           const used = groupFiles(groupId);
           for (const f of files.listByOwner(groupId)) files.delete(groupId, f.id);
           const members = notes.deleteGroup(userId, groupId);
+          opts.spaces?.drop(groupId);
           // Attachments members uploaded into group notes: gone too, unless their uploader still uses them elsewhere
           const owners = new Set([...used].map((id) => files.meta(id)?.ownerId).filter((o): o is string => !!o));
           for (const owner of owners) dropUnusedAttachments(notes, files, owner, contents);
@@ -1139,6 +1259,32 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
         return;
       }
       users.setAccent(req.user!.id, accent);
+      res.json(toMe(users.getUser(req.user!.id) ?? req.user!));
+    })
+  );
+
+  // Per-account sync mode override (null = inherit server KLADDE_MODE, 'online', 'offline')
+  router.put(
+    '/me/online-mode',
+    express.json({ limit: '1kb' }),
+    handle((req, res) => {
+      if (standalone) {
+        res.status(404).json({ error: 'Im Standalone-Modus nicht verfügbar.' });
+        return;
+      }
+      const raw = (req.body as { mode?: unknown } | undefined)?.mode;
+      if (raw !== null && !isSpaceMode(raw)) {
+        res.status(400).json({ error: 'Ungültiger Modus.' });
+        return;
+      }
+      const mode: SpaceMode | null = raw;
+      users.setOnlineMode(req.user!.id, mode);
+      if (opts.spaces && notes.hasOnlineSpace(req.user!.id)) {
+        const spaces = opts.spaces;
+        const uid = req.user!.id;
+        setImmediate(() => void spaces.warm(uid));
+      }
+      live.notify([req.user!.id, ...notes.shareRecipients(req.user!.id)]);
       res.json(toMe(users.getUser(req.user!.id) ?? req.user!));
     })
   );

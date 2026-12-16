@@ -5,8 +5,8 @@
  */
 import { toastDeleted } from '../lib/undoDelete';
 import { useCallback, useEffect, useState } from 'react';
-import { GROUP_ROLES, ISSUES_FOLDER, canWriteInGroup, findDatabaseNote, isHiddenPath, splitPath, type GroupDetails, type GroupInfo, type GroupRole } from '@kladde/shared';
-import { Activity as ActivityIcon, ArrowLeft, ChevronRight, CornerLeftUp, Folder, FolderInput, FolderPlus, Kanban, Loader2, Plus, Settings, Star, Trash2, Upload, Users, Variables } from '../lib/icons';
+import { GROUP_ROLES, ISSUES_FOLDER, canWriteInGroup, findDatabaseNote, isHiddenPath, splitPath, type GroupDetails, type GroupInfo, type GroupRole, type Me } from '@kladde/shared';
+import { Activity as ActivityIcon, ArrowLeft, ChevronRight, CornerLeftUp, Download, Folder, FolderInput, FolderPlus, Kanban, Loader2, Plus, Settings, Star, Trash2, Upload, Users, Variables } from '../lib/icons';
 import { projectAt } from '../data/tickets';
 import { MakeProjectSheet, ProjectView } from './ProjectView';
 import { MenuButton, type MenuAction } from './ContextMenu';
@@ -25,6 +25,7 @@ import { Sheet } from './Dialogs';
 import { Dropdown } from './Dropdown';
 import { NoteCollection } from './NoteList';
 import { PageBody, PageHeader } from './PageHeader';
+import { SpaceModeControl } from './SpaceModeControl';
 
 export const groupRoleLabel = (role: GroupRole) => t(`groups.role.${role}` as I18nKey);
 const roleHint = (role: GroupRole) => t(`groups.roleHint.${role}` as I18nKey);
@@ -122,7 +123,12 @@ export function GroupView({ groupId, folder = '' }: { groupId: string; folder?: 
   const here = notes.filter((n) => splitPath(n.path).folder === folder && !isHiddenPath(n.path)).sort((a, b) => b.updatedAt - a.updatedAt);
   // A project folder of a group where the owners switched tickets on
   const project = folder ? projectAt({ group: groupId }, folder) : undefined;
-  const canMakeProject = writer && !!folder && !!group.features?.tickets && !findDatabaseNote(folder, notes) && !projectAt({ group: groupId }, `${folder}/${ISSUES_FOLDER}`);
+  const canMakeProject =
+    writer &&
+    !!folder &&
+    !!group.features?.tickets &&
+    !findDatabaseNote(folder, notes.filter((n) => !n.partial).map((n) => vault.full(n.id)!).filter(Boolean)) &&
+    !projectAt({ group: groupId }, `${folder}/${ISSUES_FOLDER}`);
   const subfolders = vault.groupFolders(groupId).filter((f) => (folder ? f.startsWith(`${folder}/`) && !f.slice(folder.length + 1).includes('/') : !f.includes('/')));
   const countIn = (f: string) => notes.filter((n) => !isHiddenPath(n.path) && (splitPath(n.path).folder === f || splitPath(n.path).folder.startsWith(`${f}/`))).length;
   const parent = folder ? (folder.includes('/') ? folder.slice(0, folder.lastIndexOf('/')) : '') : null;
@@ -162,6 +168,12 @@ export function GroupView({ groupId, folder = '' }: { groupId: string; folder?: 
               { icon: Variables, label: t('vars.label'), title: t('vars.menu'), onSelect: () => openDialog({ kind: 'variables', space: `group:${groupId}`, folder }), attrs: { 'data-open-variables': '' } },
               vault.features().activity.enabled && { icon: ActivityIcon, label: t('activity.title'), onSelect: () => navigate(activityPath({ group: groupId })), attrs: { 'data-open-activity': '' } },
               { icon: Settings, label: t('groups.manage'), onSelect: () => navigate(groupManagePath(groupId)) },
+              vault.isSpaceOnline(`g:${groupId}`) && {
+                icon: Download,
+                label: vault.pinLabel(folder, `g:${groupId}`),
+                onSelect: () => void vault.togglePinFolder(folder, `g:${groupId}`),
+                attrs: { 'data-pin-offline': '' },
+              },
               writer && !!folder && !isReadOnly() && {
                 icon: Trash2,
                 label: t('list.deleteFolderBtn'),
@@ -246,13 +258,15 @@ export function GroupView({ groupId, folder = '' }: { groupId: string; folder?: 
 export const groupManagePath = (groupId: string) => `/groups/${encodeURIComponent(groupId)}`;
 
 /** `/groups/<id>`: name, members (as a table, for large groups), figures, leaving and deleting a group */
-export function GroupManageView({ groupId }: { groupId: string }) {
+export function GroupManageView({ groupId, onMe }: { groupId: string; onMe?: (me: Me) => void }) {
   useVault();
   useLang();
   const me = vault.group(groupId);
   const [details, setDetails] = useState<GroupDetails | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const [modeBusy, setModeBusy] = useState(false);
+  const [modeError, setModeError] = useState('');
   const [name, setName] = useState('');
   const [username, setUsername] = useState('');
   const [role, setRole] = useState<GroupRole>('editor');
@@ -401,6 +415,36 @@ export function GroupManageView({ groupId }: { groupId: string }) {
               disabled={!owner || busy}
               label={t('groups.featureTickets')}
               onChange={(on) => void run(() => api(`/groups/${encodeURIComponent(groupId)}/features`, { method: 'PUT', json: { tickets: on } }))}
+            />
+          </div>
+        </section>
+
+        <section className="card p-4 anim-fade-up" data-group-online-mode>
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="min-w-0">
+              <h2 className="mb-1 text-title-m">{t('groups.spaceModeTitle')}</h2>
+              <p className="text-body-m text-muted">{owner ? t('groups.spaceModeDesc') : t('groups.spaceModeMemberHint')}</p>
+            </div>
+            <SpaceModeControl
+              value={details.onlineMode ?? null}
+              defaultOnline={vault.defaultOnline}
+              disabled={!owner}
+              busy={modeBusy}
+              error={modeError}
+              onChange={(mode) => {
+                setModeBusy(true);
+                setModeError('');
+                void run(async () => {
+                  try {
+                    return await vault.switchGroupMode(groupId, mode, onMe);
+                  } catch (err) {
+                    setModeError(err instanceof Error ? err.message : String(err));
+                    return undefined;
+                  } finally {
+                    setModeBusy(false);
+                  }
+                });
+              }}
             />
           </div>
         </section>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { parseQuery, runQuery } from '../src/query';
+import { pageQueryResult, parseQuery, runQuery } from '../src/query';
 import { extractMeta } from '../src/markdown';
 
 const notes = [
@@ -98,5 +98,58 @@ describe('query', () => {
 
   it('extracts meta', () => {
     expect(extractMeta('a/b.md', 'x #Tag `#no` [[Link|Alias]]')).toMatchObject({ title: 'b', folder: 'a', tags: ['tag'], links: ['Link'] });
+  });
+
+  it('pages list, table, grouped, summary, and kanban results with cursor/limit', () => {
+    const many = Array.from({ length: 5 }, (_, i) => ({
+      id: `n-${i}`,
+      path: `1 Projekte/Item ${i}.md`,
+      content: `---\nstatus: ${i % 2 === 0 ? 'aktiv' : 'fertig'}\nprio: ${i + 1}\n---\nText`,
+      createdAt: i,
+      updatedAt: 10 - i,
+    }));
+
+    // Flat table with totals
+    const tableRes = runQuery('TABLE title, sum(prio) FROM "1 Projekte" SORT prio ASC', many);
+    const page1 = pageQueryResult(tableRes, undefined, 2);
+    expect(page1.rows).toHaveLength(2);
+    expect(page1.total).toBe(5);
+    expect(page1.totals).toEqual({ 'sum(prio)': 15 });
+    expect(page1.nextCursor).toBe('2');
+
+    const page2 = pageQueryResult(tableRes, page1.nextCursor, 2);
+    expect(page2.rows).toHaveLength(2);
+    expect(page2.nextCursor).toBe('4');
+
+    const page3 = pageQueryResult(tableRes, page2.nextCursor, 2);
+    expect(page3.rows).toHaveLength(1);
+    expect(page3.nextCursor).toBeUndefined();
+
+    // Summary grouped table
+    const summaryRes = runQuery('TABLE status, count() FROM "1 Projekte" GROUP BY status', many);
+    const sPage1 = pageQueryResult(summaryRes, undefined, 1);
+    expect(sPage1.groups).toHaveLength(1);
+    expect(sPage1.total).toBe(2);
+    expect(sPage1.nextCursor).toBe('1');
+    const sPage2 = pageQueryResult(summaryRes, sPage1.nextCursor, 1);
+    expect(sPage2.groups).toHaveLength(1);
+    expect(sPage2.nextCursor).toBeUndefined();
+
+    // Non-summary grouped table
+    const groupedRes = runQuery('TABLE title, prio FROM "1 Projekte" GROUP BY status', many);
+    const gPage1 = pageQueryResult(groupedRes, undefined, 2);
+    expect(gPage1.rows).toHaveLength(2);
+    expect(gPage1.groups!.reduce((s, g) => s + g.rows.length, 0)).toBe(2);
+    expect(gPage1.nextCursor).toBe('2');
+
+    // Kanban lanes
+    const kanbanRes = runQuery('KANBAN status FROM "1 Projekte"', many);
+    const kPage1 = pageQueryResult(kanbanRes, undefined, 2);
+    expect(kPage1.lanes!.every((l) => l.rows.length <= 2)).toBe(true);
+    expect(kPage1.nextCursor).toBe('2');
+    const kPage2 = pageQueryResult(kanbanRes, kPage1.nextCursor, 2);
+    expect(kPage2.nextCursor).toBeUndefined();
+
+    expect(() => pageQueryResult(tableRes, 'bad-cursor', 2)).toThrow();
   });
 });

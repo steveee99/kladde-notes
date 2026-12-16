@@ -340,6 +340,8 @@ export function applyPendingRestore(opts: { dataDir: string; dbPath: string; bac
   // A WAL left next to the old file would be replayed onto the restored one
   for (const suffix of ['-wal', '-shm', '-journal']) fs.rmSync(`${opts.dbPath}${suffix}`, { force: true });
   fs.renameSync(tmpDb, opts.dbPath);
+  // Drop stale online-index snapshots so they are rebuilt from the restored database
+  fs.rmSync(path.join(opts.dataDir, 'online-index'), { recursive: true, force: true });
 
   for (const sub of BACKUP_FILE_DIRS) {
     const live = path.join(opts.dataDir, sub);

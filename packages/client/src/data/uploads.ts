@@ -150,7 +150,8 @@ class UploadQueue {
 
   private async run() {
     for (const item of this.list()) {
-      if (!this.db || !navigator.onLine || item.error) continue;
+      const db = this.db;
+      if (!db || !navigator.onLine || item.error) continue;
       const link = `${PENDING_SCHEME}${item.id}`;
       // Not in any note (yet): the editor may not have saved it; it waits, and the list offers to discard it
       if (!vault.mentions(link)) continue;
@@ -158,17 +159,19 @@ class UploadQueue {
       try {
         result = await uploadFile(new File([item.blob], item.name, { type: item.mime }));
       } catch (err) {
+        if (this.db !== db) return;
         if (err instanceof ApiError && err.status >= 400 && err.status < 500 && err.status !== 401 && err.status !== 429) {
           item.error = err.message;
-          await this.db?.put('uploads', item);
+          await db.put('uploads', item);
           this.emit();
           continue;
         }
         // Offline again, server unavailable or signed out: try later
         return;
       }
+      if (this.db !== db) return;
       await vault.replaceEverywhere(link, result.url);
-      await this.discard(item.id);
+      if (this.db === db) await this.discard(item.id);
     }
   }
 }

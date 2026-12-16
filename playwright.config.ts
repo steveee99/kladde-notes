@@ -43,7 +43,7 @@ export default defineConfig({
       url: `${baseURL}/health`,
       env: { E2E_PORT: String(PORT), KLADDE_MODE: 'offline' },
       reuseExistingServer: !CI,
-      timeout: 60_000,
+      timeout: PERF ? 180_000 : 60_000,
       stdout: 'ignore',
     },
     {
@@ -51,12 +51,13 @@ export default defineConfig({
       url: `${onlineURL}/health`,
       env: { E2E_PORT: String(ONLINE_PORT), KLADDE_MODE: 'online' },
       reuseExistingServer: !CI,
-      timeout: 60_000,
+      timeout: PERF ? 180_000 : 60_000,
       stdout: 'ignore',
     },
   ],
   projects: [
     { name: 'setup', testMatch: /auth\.setup\.ts/ },
+    { name: 'setup-online', testMatch: /auth\.setup\.ts/, use: { baseURL: onlineURL } },
     {
       name: 'desktop',
       dependencies: ['setup'],
@@ -64,10 +65,9 @@ export default defineConfig({
       use: { viewport: { width: 1280, height: 800 } },
     },
     {
-      // Online mode: its own server, the test signs in there itself; new contexts still read the stored session of `setup`
+      // Online mode: runs the full suite against the KLADDE_MODE=online server
       name: 'online',
-      dependencies: ['setup'],
-      testMatch: /online\.spec\.ts/,
+      dependencies: ['setup-online'],
       use: { viewport: { width: 1280, height: 800 }, baseURL: onlineURL },
     },
     {
@@ -87,7 +87,7 @@ export default defineConfig({
       ? [
           {
             name: 'perf',
-            dependencies: ['setup'],
+            dependencies: [BENCH_ONLINE ? 'setup-online' : 'setup'],
             testMatch: /\.perf\.ts$/,
             // No trace: its DOM snapshots after every action would be part of the measured times
             use: { viewport: { width: 1280, height: 800 }, trace: 'off' as const, screenshot: 'off' as const },

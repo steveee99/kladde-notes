@@ -157,6 +157,19 @@ export function AdminOverviewTab({ onError }: { onError: (msg: string) => void }
             hint={tl(lang, 'admin.tile.storageHint', { db: formatStorage(system.storage.database), files: formatStorage(system.storage.attachments), n: n(counts.attachments) })}
           />
         </Tile>
+        {data.onlineIndex && (
+          <>
+            <Tile Icon={Database} label={tl(lang, 'admin.tile.onlineSpaces')} data="online-spaces">
+              <Big value={n(data.onlineIndex.spacesLoaded)} hint={tl(lang, 'admin.tile.onlineSpacesHint', { notes: n(data.onlineIndex.notesIndexed) })} />
+            </Tile>
+            <Tile Icon={Memory} label={tl(lang, 'admin.tile.onlineMemory')} data="online-memory">
+              <Big
+                value={formatStorage(data.onlineIndex.spaceBytes)}
+                hint={tl(lang, 'admin.tile.onlineMemoryHint', { builds: n(data.onlineIndex.builds.count), avg: formatMs(data.onlineIndex.builds.avgMs) })}
+              />
+            </Tile>
+          </>
+        )}
       </div>
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">

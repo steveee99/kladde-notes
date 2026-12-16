@@ -89,12 +89,16 @@ export interface QueryResult {
   totals?: Record<string, unknown>;
   /** Grouped TABLE of only the group field and aggregates: one row per group instead of the notes */
   summary?: boolean;
-  /** Online mode: the number of rows before the server cut them to `ONLINE_QUERY_ROWS` (totals count all) */
+  /** Online mode: the number of rows before paging or capping (totals count all) */
   total?: number;
+  /** Online mode: cursor for the next page when more rows/groups/lanes remain */
+  nextCursor?: string;
 }
 
 /** Online mode: rows the server sends at most per query (per group or lane), so a query without LIMIT stays small */
 export const ONLINE_QUERY_ROWS = 2000;
+export const DEFAULT_QUERY_PAGE_SIZE = 100;
+export const MAX_QUERY_PAGE_SIZE = 500;
 
 /** Cuts a result to `max` rows (per group and lane) for sending it; `total` keeps the number of rows found */
 export function capQueryResult(result: QueryResult, max = ONLINE_QUERY_ROWS): QueryResult {
@@ -106,6 +110,71 @@ export function capQueryResult(result: QueryResult, max = ONLINE_QUERY_ROWS): Qu
     rows: result.rows.slice(0, max),
     groups: result.groups?.map((g) => ({ ...g, rows: g.rows.slice(0, max) })),
     lanes: result.lanes?.map((l) => ({ ...l, rows: l.rows.slice(0, max) })),
+  };
+}
+
+/** Slices a `QueryResult` into a page of at most `limit` items starting at `cursor` */
+export function pageQueryResult(result: QueryResult, cursor?: string, limit = DEFAULT_QUERY_PAGE_SIZE): QueryResult {
+  let offset = 0;
+  if (cursor !== undefined && cursor !== '') {
+    if (!/^\d+$/.test(cursor)) throw new QueryError('Ungültiger Seitenzeiger.');
+    offset = Number(cursor);
+    if (!Number.isSafeInteger(offset) || offset < 0) throw new QueryError('Ungültiger Seitenzeiger.');
+  }
+  const pageLimit = Math.max(1, Math.min(Math.floor(limit) || DEFAULT_QUERY_PAGE_SIZE, MAX_QUERY_PAGE_SIZE));
+
+  if (result.groups && result.summary) {
+    const total = result.groups.length;
+    const groups = result.groups.slice(offset, offset + pageLimit);
+    const nextCursor = offset + groups.length < total ? String(offset + groups.length) : undefined;
+    return {
+      ...result,
+      groups,
+      total,
+      ...(nextCursor ? { nextCursor } : {}),
+    };
+  }
+
+  if (result.groups) {
+    const total = result.rows.length;
+    const rows = result.rows.slice(offset, offset + pageLimit);
+    const rowSet = new Set(rows);
+    const groups = result.groups
+      .map((g) => ({ ...g, rows: g.rows.filter((r) => rowSet.has(r)) }))
+      .filter((g) => g.rows.length > 0);
+    const nextCursor = offset + rows.length < total ? String(offset + rows.length) : undefined;
+    return {
+      ...result,
+      rows,
+      groups,
+      total,
+      ...(nextCursor ? { nextCursor } : {}),
+    };
+  }
+
+  if (result.lanes) {
+    const total = result.rows.length;
+    const lanes = result.lanes.map((l) => ({ ...l, rows: l.rows.slice(offset, offset + pageLimit) }));
+    const hasMore = result.lanes.some((l) => offset + pageLimit < l.rows.length);
+    const rows = lanes.flatMap((l) => l.rows);
+    const nextCursor = hasMore ? String(offset + pageLimit) : undefined;
+    return {
+      ...result,
+      rows,
+      lanes,
+      total,
+      ...(nextCursor ? { nextCursor } : {}),
+    };
+  }
+
+  const total = result.rows.length;
+  const rows = result.rows.slice(offset, offset + pageLimit);
+  const nextCursor = offset + rows.length < total ? String(offset + rows.length) : undefined;
+  return {
+    ...result,
+    rows,
+    total,
+    ...(nextCursor ? { nextCursor } : {}),
   };
 }
 

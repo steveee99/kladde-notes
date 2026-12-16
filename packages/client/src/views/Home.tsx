@@ -16,7 +16,7 @@ import {
   Pencil,
   Plus,
 } from '../lib/icons';
-import { INBOX_FOLDER, Task, bucketOf, isHiddenPath, isoWeek, projectTitleOf, projectsOf, splitPath, toDateString } from '@kladde/shared';
+import { INBOX_FOLDER, Task, bucketOf, isHiddenPath, isoWeek, projectTitleOfMeta, projectsOf, splitPath, toDateString } from '@kladde/shared';
 import { openDialog } from '../lib/dialogs';
 import { reviewDue } from './Review';
 import { useVault, vault } from '../data/vault';
@@ -160,13 +160,27 @@ export function HomeView() {
   const features = vault.features();
   const dailyNote = features.daily.enabled ? vault.findDailyNote() : undefined;
   const showDailyBtn = features.daily.enabled && (!locked || !!dailyNote);
+  const dueByNote = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const tk of tasks) {
+      if (!tk.due) continue;
+      const prev = map.get(tk.noteId);
+      if (!prev || tk.due < prev) map.set(tk.noteId, tk.due);
+    }
+    return map;
+  }, [tasks]);
   const projects = features.para.enabled
-    ? projectsOf(own, new Date(), roleConfig).sort((a, b) => (a.status === b.status ? b.updatedAt - a.updatedAt : a.status === 'aktiv' ? -1 : 1))
+    ? projectsOf(
+        own.map((n) => vault.full(n.id) ?? n),
+        new Date(),
+        roleConfig,
+        { dueByNote }
+      ).sort((a, b) => (a.status === b.status ? b.updatedAt - a.updatedAt : a.status === 'aktiv' ? -1 : 1))
     : [];
   const todayStr = toDateString(new Date());
   const inboxCount = own.filter((n) => splitPath(n.path).folder === INBOX_FOLDER).length;
   // Database notes (`_database-<uuid>.md`) are folder settings, no notes to go back to
-  const recent = [...notes].filter((n) => !isHiddenPath(n.path)).sort((a, b) => b.updatedAt - a.updatedAt).slice(0, 6);
+  const recent = vault.recentNotes(6, { includeMemory: true });
   const openCount = tasks.filter((tk) => bucketOf(tk) === 'overdue' || bucketOf(tk) === 'today').length;
   const openCountText = openCount === 0 ? t('home.allDoneToday') : openCount === 1 ? t('home.openTodaySingle') : t('home.openTodayPlural', { n: openCount });
   const inboxChipText = inboxCount === 1 ? t('home.inboxSingle') : t('home.inboxPlural', { n: inboxCount });
@@ -285,7 +299,7 @@ export function HomeView() {
                   {inboxNotes.slice(0, 4).map((n) => (
                     <li key={n.id} className="flex items-center gap-3 border-b border-line px-3.5 py-2 last:border-b-0">
                       <button type="button" className="min-w-0 flex-1 text-left outline-none focus-visible:underline" onClick={() => navigate(`/n/${n.id}`)}>
-                        <span className="block truncate text-body-m text-text">{projectTitleOf(n.path, n.content, roleConfig)}</span>
+                        <span className="block truncate text-body-m text-text">{projectTitleOfMeta(n.path, n.meta, roleConfig)}</span>
                         <span className="block font-mono text-[11px] text-muted">{when(n.updatedAt)}</span>
                       </button>
                       <button type="button" className="chip shrink-0" onClick={() => navigate('/inbox')}>
@@ -455,7 +469,7 @@ export function HomeView() {
                     <tr key={n.id} className="cursor-pointer border-b border-line last:border-b-0 hover:bg-raised/60" onClick={() => navigate(`/n/${n.id}`)}>
                       <td className="truncate px-3.5 py-2">
                         <a href={`/n/${n.id}`} onClick={(e) => e.preventDefault()} className="text-text no-underline outline-none focus-visible:underline">
-                          {projectTitleOf(n.path, n.content, roleConfig)}
+                          {projectTitleOfMeta(n.path, n.meta, roleConfig)}
                         </a>
                       </td>
                       <td className="hidden truncate px-3 py-2 text-muted sm:table-cell">{n.group ? vault.groups.find((g) => g.id === n.group)?.name ?? '' : folder.replace(/\//g, ' / ')}</td>

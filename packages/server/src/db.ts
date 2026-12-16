@@ -689,6 +689,20 @@ export const MIGRATIONS: Migration[] = [
       `);
     },
   },
+  {
+    version: 36,
+    description: 'Cached encrypted catalog metadata per note for light pulls in online mode',
+    up: (db) => {
+      db.exec('ALTER TABLE notes ADD COLUMN meta BLOB');
+    },
+  },
+  {
+    version: 37,
+    description: 'Per-space online mode override (null = KLADDE_MODE default, online, or offline)',
+    up: (db) => {
+      db.exec('ALTER TABLE users ADD COLUMN online_mode TEXT');
+    },
+  },
 ];
 
 /** The schema version this build migrates to */

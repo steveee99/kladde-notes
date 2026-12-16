@@ -217,7 +217,7 @@ export function Overview() {
 - **Tables:** `host.ui.Table` is the table of notes, read-only or editable, with badges and row clicks ([details](#tables)).
 - **Inspector:** own tabs next to a note ([details](#inspector-tabs)).
 - **Icons:** a component that draws an SVG in `currentColor`; Material Symbols Rounded, weight 300, fit best.
-- **Notes on the device:** `host.notes` works offline like the app: changes are saved locally and synced. In online mode some notes come without text (`partial`); `host.notes.load(id)` fetches it.
+- **Notes on the device:** `host.notes` works offline like the app: changes are saved locally and synced. Since plugin API **1.7**, `host.notes.list()` and `host.notes.get()` return the same catalog metadata (`title`, `type`, `kind`, `tags`, `aliases`, `status`, `due`, `icon`, `excerpt`, `tasks`) in both offline and online mode. In online mode, unloaded notes carry `partial: true` and `content: ''` — reading `content` on unloaded notes is deprecated; check `note.partial` before reading `content` (an empty string on a partial note means "not loaded", not "empty note") and call `await host.notes.load(id)` when you need the full Markdown text.
 - **Data of your own tables** comes from the server through `host.api` and is therefore online only. What has to work offline belongs in notes.
 - **Errors** in a plugin component show a box with "Reload"; the rest of the app keeps running.
 

@@ -22,6 +22,8 @@
  */
 
 import { NoteMemo, type MemoNote } from './noteMemo.js';
+import { parseFrontmatter } from './markdown.js';
+import type { OnlineTaskNote, OnlineTaskTuple } from './types.js';
 
 export type TaskStatus = 'open' | 'doing' | 'blocked' | 'done';
 
@@ -501,4 +503,59 @@ export function appendTaskLines(content: string, lines: string[]): string {
   const last = body.slice(body.lastIndexOf('\n') + 1);
   const sep = /^\s*[-*+]\s/.test(last) ? '\n' : '\n\n';
   return `${body}${sep}${lines.join('\n')}\n`;
+}
+
+/** What may come before a task's `[` on its line: indentation, a list marker and spaces (the slice holds no newline) */
+const TASK_HINT_PREFIX = /^\s*[-*+]\s+$/;
+const TASK_HINT_MARKS = new Set([' ', 'x', 'X', 'o', 'O', 'h', 'H']);
+
+/**
+ * Fast check for whether `content` might contain any Markdown checkbox task line. Looks only at the first `[` of each
+ * line (a task's checkbox is always the first one), so it stays linear on any input (no backtracking regex over the text).
+ */
+export function hasTaskLineHint(content: string): boolean {
+  let from = 0;
+  for (;;) {
+    const bracket = content.indexOf('[', from);
+    if (bracket < 0) return false;
+    const lineStart = content.lastIndexOf('\n', bracket) + 1;
+    if (
+      content[bracket + 2] === ']' &&
+      TASK_HINT_MARKS.has(content.charAt(bracket + 1)) &&
+      TASK_HINT_PREFIX.test(content.slice(lineStart, bracket))
+    ) {
+      return true;
+    }
+    const lineEnd = content.indexOf('\n', bracket);
+    if (lineEnd < 0) return false;
+    from = lineEnd + 1;
+  }
+}
+
+/**
+ * Extracts compact online task tuples (`OnlineTaskNote`) from `content`, trimming trailing nulls and default `- ` indent.
+ */
+export function extractOnlineTaskNote(id: string, content: string, today = new Date()): OnlineTaskNote {
+  const parsed = parseTasks(content, today);
+  if (!parsed.length) return { id, tasks: [] };
+  const tasks: OnlineTaskTuple[] = parsed.map((t) => {
+    const tuple: OnlineTaskTuple = [
+      t.line,
+      t.status,
+      t.text,
+      t.due,
+      t.repeat,
+      t.time,
+      t.doneDate,
+      t.indent,
+      t.id ?? null,
+      t.after?.join(',') ?? null,
+    ];
+    while (tuple.length > 3 && (tuple[tuple.length - 1] === null || (tuple.length === 8 && tuple[7] === '- '))) {
+      tuple.pop();
+    }
+    return tuple;
+  });
+  const title = parseFrontmatter(content).data.title;
+  return typeof title === 'string' && title ? { id, title, tasks } : { id, tasks };
 }

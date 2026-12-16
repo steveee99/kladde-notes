@@ -1,9 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { isHiddenPath, isExcalidrawNote, pdfNoteOf, remoteNoteOf, projectTitleOf, searchableText, searchNotes, searchSnippet, searchTerms, splitPath } from '@kladde/shared';
+import { isHiddenPath, projectTitleOf, projectTitleOfMeta, searchableText, searchNotes, searchSnippet, searchTerms, splitPath } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { api } from '../lib/api';
-import type { LocalNote } from '../data/db';
+import { pollOnline } from '../data/online';
+import { LoadBar } from './LoadBar';
+import type { CatalogNote, LocalNote } from '../data/db';
 import { CheckSquare, Draw, FileText, FileType2, Psychology, RemoteDoc, SavedSearch, Search as SearchIcon, Users, X } from '../lib/icons';
 import { isReadOnly } from '../lib/readOnly';
 import { openInSide, splitAvailable } from '../lib/panes';
@@ -83,7 +85,7 @@ function matchCommands(commands: Command[], terms: string[]): Command[] {
 }
 
 type Item =
-  | { kind: 'note'; note: LocalNote }
+  | { kind: 'note'; note: CatalogNote }
   | { kind: 'task'; task: TaskRow }
   | { kind: 'command'; command: Command };
 
@@ -127,38 +129,81 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
 
   // Online mode: the device has only the texts it opened, so the server searches (the notes stay in the catalog)
   const [remote, setRemote] = useState<{ key: string; hits: { id: string; snippet: string }[] } | null>(null);
+  const [buildingProgress, setBuildingProgress] = useState<number | null>(null);
+  const [remoteFailed, setRemoteFailed] = useState(false);
+  const [retryTick, setRetryTick] = useState(0);
   const remoteKey = `${terms.join(' ')}|${withMemory}`;
   useEffect(() => {
-    if (!vault.online || commandMode || !terms.length) return;
+    setBuildingProgress(null);
+    setRemoteFailed(false);
+    if (!vault.online || commandMode || !terms.length) {
+      return;
+    }
     let live = true;
+    const ctrl = new AbortController();
     const memory = vault.memoryFolder();
     const timer = setTimeout(() => {
       const skip = !withMemory && memory ? `&skip=${encodeURIComponent(memory)}` : '';
-      api<{ hits: { id: string; snippet: string }[] }>(`/online/search?q=${encodeURIComponent(terms.join(' '))}${skip}`)
-        .then((r) => live && setRemote({ key: remoteKey, hits: r.hits }))
-        .catch(() => {});
+      pollOnline(
+        () => api<{ hits: { id: string; snippet: string }[] } | { building: true; progress: number }>(`/online/search?q=${encodeURIComponent(terms.join(' '))}${skip}`),
+        (p) => live && setBuildingProgress(p),
+        ctrl.signal
+      )
+        .then((r) => {
+          if (!live) return;
+          setBuildingProgress(null);
+          setRemote({ key: remoteKey, hits: r.hits });
+        })
+        .catch(() => {
+          if (live) {
+            setBuildingProgress(null);
+            setRemoteFailed(true);
+          }
+        });
     }, 120);
     return () => {
       live = false;
+      ctrl.abort();
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [remoteKey, commandMode]);
+  }, [remoteKey, commandMode, retryTick]);
   const remoteHits = vault.online && remote?.key === remoteKey ? remote.hits : null;
+  const searchingRemote = vault.online && !commandMode && terms.length > 0 && remoteHits === null && !remoteFailed && buildingProgress === null;
   const snippets = useMemo(() => new Map((remoteHits ?? []).map((h) => [h.id, h.snippet])), [remoteHits]);
 
   const notes = useMemo(() => {
     if (commandMode) return [];
-    const list = vault.list().filter((n) => !isHiddenPath(n.path) && (withMemory || !vault.isMemoryNote(n)));
     const titleOf = (n: LocalNote) => projectTitleOf(n.path, n.content, roleConfig);
-    let ranked: LocalNote[];
-    if (vault.online && terms.length) {
-      // The server's hits, then notes only this device has (not pushed yet) or whose text it holds
-      const allowed = new Set(list);
-      const fromServer = (remoteHits ?? []).map((h) => vault.get(h.id)).filter((n): n is LocalNote => !!n && allowed.has(n));
-      const seen = new Set(fromServer.map((n) => n.id));
-      ranked = [...fromServer, ...searchNotes(list.filter((n) => !n.partial && !seen.has(n.id)), terms, titleOf, undefined, searchableText)];
-    } else ranked = terms.length ? searchNotes(list, terms, titleOf, undefined, searchableText) : [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+    let ranked: CatalogNote[];
+    if (vault.online) {
+      if (!terms.length) {
+        ranked = vault.recentNotes(RECENT, { includeMemory: withMemory });
+      } else {
+        const cached = vault
+          .cachedFullNotes()
+          .filter((n) => !isHiddenPath(n.path) && (withMemory || !vault.isMemoryNote(n)));
+        if (remoteHits === null) {
+          const recentCached = [...cached].sort((a, b) => (b.cachedAt ?? b.updatedAt) - (a.cachedAt ?? a.updatedAt));
+          ranked = searchNotes(recentCached, terms, titleOf, undefined, searchableText);
+        } else {
+          const fromServer = remoteHits
+            .map((h) => vault.get(h.id))
+            .filter((n): n is CatalogNote => !!n && !isHiddenPath(n.path) && (withMemory || !vault.isMemoryNote(n)));
+          const seen = new Set(fromServer.map((n) => n.id));
+          const dirtyLocal = cached.filter((n) => n.dirty && !seen.has(n.id));
+          ranked = dirtyLocal.length ? [...fromServer, ...searchNotes(dirtyLocal, terms, titleOf, undefined, searchableText)] : fromServer;
+        }
+      }
+    } else {
+      const list = vault.list().filter((n) => !isHiddenPath(n.path) && (withMemory || !vault.isMemoryNote(n)));
+      if (terms.length) {
+        const localFull = list.map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n);
+        ranked = searchNotes(localFull, terms, titleOf, undefined, searchableText);
+      } else {
+        ranked = [...list].sort((a, b) => b.updatedAt - a.updatedAt);
+      }
+    }
     const ordered = memoryOn ? [...ranked.filter((n) => !vault.isMemoryNote(n)), ...ranked.filter((n) => vault.isMemoryNote(n))] : ranked;
     return terms.length ? ordered : ordered.slice(0, RECENT);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -170,9 +215,14 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
 
   const tasks = useMemo(() => {
     if (commandMode || !terms.length) return [];
-    return collectTasks(version)
-      .filter((tk) => !tk.done && terms.every((term) => tk.text.toLowerCase().includes(term)))
-      .slice(0, MAX_TASKS);
+    const out: TaskRow[] = [];
+    for (const tk of collectTasks(version)) {
+      if (!tk.done && terms.every((term) => tk.text.toLowerCase().includes(term))) {
+        out.push(tk);
+        if (out.length >= MAX_TASKS) break;
+      }
+    }
+    return out;
   }, [terms, version, commandMode]);
 
   const matchedCommands = useMemo(() => {
@@ -240,7 +290,7 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
     }
   };
 
-  const groupName = (n: LocalNote) => (n.group ? vault.group(n.group)?.name ?? '' : '');
+  const groupName = (n: CatalogNote) => (n.group ? vault.group(n.group)?.name ?? '' : '');
   const rowClass = (isSelected: boolean) =>
     `flex w-full min-w-0 cursor-pointer items-start gap-3 rounded-md px-3 py-2 text-left ${isSelected ? 'bg-line text-text' : 'text-text'}`;
   let index = -1;
@@ -302,7 +352,17 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
         <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5 scrollbar-thin">
           {!commandMode && (
             <div className="flex items-center gap-2 px-3 pb-1 pt-1.5">
-              <p className="min-w-0 flex-1 text-label-m text-muted">{terms.length ? t('search.resultsCount', { n: notes.length }) : ''}</p>
+              <p aria-live="polite" className="min-w-0 flex-1 text-label-m text-muted">
+                {terms.length
+                  ? searchingRemote
+                    ? notes.length > 0
+                      ? `${t('search.resultsCount', { n: notes.length })} · ${t('search.searching')}`
+                      : items.length > 0 || attachmentHits.length > 0
+                        ? t('search.searching')
+                        : ''
+                    : t('search.resultsCount', { n: notes.length })
+                  : ''}
+              </p>
               {terms.length > 0 && !isReadOnly() && (
                 <button
                   type="button"
@@ -328,8 +388,28 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
               )}
             </div>
           )}
-          {items.length === 0 && (terms.length > 0 || commandMode) && !attachmentHits.length && (
-            <p className="px-3 py-8 text-center text-body-m text-muted">{commandMode ? t('palette.noCommands') : t('search.noResults')}</p>
+          {buildingProgress !== null && (
+            <LoadBar label={t('online.buildingIndex')} value={buildingProgress} className="mx-3 mb-2" />
+          )}
+          {remoteFailed && !commandMode && terms.length > 0 && buildingProgress === null && (
+            <div
+              role="alert"
+              className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg bg-red-bg px-3 py-2 text-body-s text-red"
+            >
+              <span>{t('search.remoteFailed')}</span>
+              <button
+                type="button"
+                className="btn-text shrink-0 !px-2 !py-0.5 text-body-s"
+                onClick={() => setRetryTick((n) => n + 1)}
+              >
+                {t('online.retry')}
+              </button>
+            </div>
+          )}
+          {items.length === 0 && buildingProgress === null && (terms.length > 0 || commandMode) && !attachmentHits.length && (
+            <p className="px-3 py-8 text-center text-body-m text-muted">
+              {commandMode ? t('palette.noCommands') : searchingRemote ? t('search.searching') : t('search.noResults')}
+            </p>
           )}
           <div id="search-dialog-results" role="listbox" aria-label={t('common.search')}>
             {sections.map((sec) => (
@@ -381,12 +461,13 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
                   }
                   const n = item.note;
                   const { folder } = splitPath(n.path);
-                  const title = projectTitleOf(n.path, n.content, roleConfig);
+                  const title = projectTitleOfMeta(n.path, n.meta, roleConfig);
                   const icon = vault.noteIcon(n);
-                  const TypeIcon = vault.isMemoryNote(n) ? Psychology : remoteNoteOf(n.content) ? RemoteDoc : pdfNoteOf(n.content) ? FileType2 : isExcalidrawNote(n.content) ? Draw : FileText;
+                  const TypeIcon = vault.isMemoryNote(n) ? Psychology : n.meta.type === 'remote' ? RemoteDoc : n.meta.type === 'pdf' ? FileType2 : n.meta.type === 'excalidraw' ? Draw : FileText;
                   const group = groupName(n);
                   const where = [group, folder ? folderDisplayName(folder, lang) : ''].filter(Boolean).join(' / ');
-                  const snippet = snippets.get(n.id) ?? searchSnippet(searchableText(n), terms);
+                  const full = vault.full(n.id);
+                  const snippet = snippets.get(n.id) ?? (full ? searchSnippet(searchableText(full), terms) : (n.meta.excerpt ?? ''));
                   return (
                     // The option itself is clickable: a button inside an option would be a control in a control (#63);
                     // the keyboard works through the combobox (arrows, Enter)

@@ -4,13 +4,14 @@ import { AccountExportView } from './views/AccountExport';
 import { applyAccentOf } from './lib/accent';
 import { openNoteLink } from './lib/panes';
 import { SplitNoteView } from './views/SplitView';
-import { INBOX_FOLDER, isHiddenPath, Me, projectTitleOf, runQuery, splitPath } from '@kladde/shared';
+import { INBOX_FOLDER, isHiddenPath, Me, projectTitleOfMeta, runQuery, splitPath, ZETTEL_ID_PATTERN, type AutoLinkCandidate } from '@kladde/shared';
 import { api, ApiError, uploadFile } from './lib/api';
 import { match, navigate, usePath } from './lib/router';
 import { loadRemoteEmbed } from './data/remoteNotes';
 import { loadGitlabCard, onRemoteHosts, remoteHosts } from './data/gitlabCards';
 import { variablesOfNote } from './data/variables';
 import { vault } from './data/vault';
+import type { LocalNote } from './data/db';
 import { onlineQueries } from './data/onlineQueries';
 import { uploads } from './data/uploads';
 import { recordVoice } from './views/VoiceRecorder';
@@ -90,8 +91,19 @@ Object.assign(editorHost, {
       openNoteLink(note.id);
     }
   },
-  wikiExists: (title: string) => !!vault.findByTitle(title),
+  wikiExists: (title: string, noteId?: string) => {
+    if (noteId) {
+      const n = vault.get(noteId);
+      const hints = n ? vault.linkHints(noteId, n.version) : undefined;
+      if (hints && title in hints.resolved) return !!hints.resolved[title];
+    }
+    return !!vault.findByTitle(title);
+  },
   openNote: (id: string) => openNoteLink(id),
+  prefetchWiki: (title: string) => {
+    const target = vault.findByTitle(title);
+    if (target) vault.prefetch(target.id);
+  },
   linkPreview: () => vault.features().linkPreview.enabled,
   // ```cockpit blocks: a live widget in its own React root, loaded on first use
   mountCockpit: (el: HTMLElement, src: string, doc: string, scope: Parameters<NonNullable<typeof editorHost.mountCockpit>>[3], onConfigure?: () => void) => {
@@ -139,13 +151,13 @@ Object.assign(editorHost, {
   },
   // Only through the link index (title, frontmatter id, Zettel id); the vault only holds notes this reader may see
   resolveEmbed: (target: string) => {
-    const links = vault.links();
-    const id = links.resolve(target);
+    const id = vault.online ? vault.resolveLink(target) : vault.links().resolve(target);
     const note = id ? vault.get(id) : undefined;
     if (!note || note.deleted) return null;
+    const full = vault.full(note.id);
     // Online mode: only the catalog entry until the text is loaded (read-only meanwhile)
-    if (note.partial) vault.prefetch(note.id);
-    return { id: note.id, title: links.notes.get(note.id)?.title ?? target, content: note.content, canWrite: note.access !== 'read' && !isReadOnly() && !note.partial, variables: variablesOfNote(note) };
+    if (!full) vault.prefetch(note.id);
+    return { id: note.id, title: vault.linkTitleOf(note.id) || target, content: full?.content ?? '', canWrite: note.access !== 'read' && !isReadOnly() && !!full, variables: variablesOfNote(note) };
   },
   loadRemote: loadRemoteEmbed,
   remoteHosts,
@@ -161,11 +173,16 @@ Object.assign(editorHost, {
     // Online mode: over every note on the server (the device has the texts of only the notes it loaded)
     if (vault.online) return onlineQueries.get(src);
     try {
-      return runQuery(src, vault.list(), new Date(), { defaultDue: vault.taskDueResolver() });
+      const full = vault.list().map((n) => vault.full(n.id)).filter((n): n is LocalNote => !!n);
+      return runQuery(src, full, new Date(), { defaultDue: vault.taskDueResolver() });
     } catch (e) {
       return { error: (e as Error).message };
     }
   },
+  loadMoreQuery: (src: string) => {
+    if (vault.online) onlineQueries.loadMore(src);
+  },
+  queryTableView: (src: string) => (vault.online ? onlineQueries.tableView(src) : undefined),
   toggleTask: (id: string, line: number) => void vault.toggleTask(id, line),
   openTask: (id: string, line: number) => openNoteLink(id, `?line=${line + 1}`),
   setFrontmatter: (id: string, updates: Record<string, string | null>) => void vault.setFrontmatter(id, updates),
@@ -174,11 +191,19 @@ Object.assign(editorHost, {
     return vault
       .list()
       .filter((n) => !isHiddenPath(n.path))
-      .map((n) => projectTitleOf(n.path, n.content, rc));
+      .map((n) => projectTitleOfMeta(n.path, n.meta, rc));
   },
   tags: () => vault.tagCounts(),
   people: (noteId: string) => (vault.features().mentions.enabled ? vault.peopleOf(noteId) : []),
-  autoLinkTargets: (excludeId?: string) => vault.links().autoLinkTargets(excludeId),
+  autoLinkTargets: (excludeId?: string) =>
+    vault.online ? autoLinkTargetsOf(excludeId) : vault.links().autoLinkTargets(excludeId),
+  autoLinkCandidates: () => autoLinkCandidatesOf(),
+  autoLinkIndexStamp: () => vault.getAutoLinkStamp(),
+  autoLinkHints: (noteId: string, version?: number) => {
+    const v = version ?? vault.get(noteId)?.version;
+    return v !== undefined ? vault.linkHints(noteId, v) : undefined;
+  },
+  noteVersion: (noteId: string) => vault.get(noteId)?.version ?? 0,
   ticketKeys: () => projectKeys(),
   ticket: (id: string) => {
     const tk = ticketById(id);
@@ -190,6 +215,33 @@ Object.assign(editorHost, {
   pickAttachment: (onPick: (file: UploadedFile) => void) => openDialog({ kind: 'attachment', onPick }),
   recordVoice,
 });
+
+let candidateCache: { stamp: number; items: AutoLinkCandidate[] } | null = null;
+
+/** Titles and Zettel ids of all notes, built from the catalog once per path/title change (not per call) */
+function autoLinkCandidatesOf(excludeId?: string): AutoLinkCandidate[] {
+  const stamp = vault.getAutoLinkStamp();
+  if (!candidateCache || candidateCache.stamp !== stamp) {
+    const items: AutoLinkCandidate[] = [];
+    const rc = vault.roleConfig();
+    for (const n of vault.list()) {
+      if (isHiddenPath(n.path)) continue;
+      const { name } = splitPath(n.path);
+      const title = projectTitleOfMeta(n.path, n.meta, rc).trim();
+      if (title.length >= 2) items.push({ noteId: n.id, name: title, target: title });
+      const zettel = ZETTEL_ID_PATTERN.exec(name)?.[1];
+      if (zettel && zettel !== title) items.push({ noteId: n.id, name: zettel, target: title });
+    }
+    candidateCache = { stamp, items };
+  }
+  return excludeId ? candidateCache.items.filter((c) => c.noteId !== excludeId) : candidateCache.items;
+}
+
+function autoLinkTargetsOf(excludeId?: string): { name: string; target: string }[] {
+  const seen = new Map<string, { name: string; target: string }>();
+  for (const c of autoLinkCandidatesOf(excludeId)) if (!seen.has(c.name.toLowerCase())) seen.set(c.name.toLowerCase(), { name: c.name, target: c.target });
+  return [...seen.values()].sort((a, b) => b.name.length - a.name.length);
+}
 
 function safeDecode(part: string): string {
   try {
@@ -208,6 +260,8 @@ export function App() {
       applyAccentOf(cached);
       vault.standalone = !!cached.standalone;
       vault.online = !!cached.online;
+      vault.ownOnline = cached.ownOnline ?? !!cached.online;
+      vault.defaultOnline = !!cached.defaultOnline;
       vault.defaultFeatures = cached.defaultFeatures ?? {};
       vault.allowedPlugins = cached.plugins;
       vault.actorName = cached.username;
@@ -221,10 +275,12 @@ export function App() {
     vault.standalone = !!user.standalone;
     vault.defaultFeatures = user.defaultFeatures ?? {};
     vault.allowedPlugins = user.plugins;
-    // The server switched between offline and online mode: the vault starts again with the other local store
-    if (vault.online !== !!user.online) {
-      vault.close();
+    vault.defaultOnline = !!user.defaultOnline;
+    // An open vault reconciles mode changes after flushing its local writes.
+    const cached = cachedMe();
+    if (cached?.id !== user.id) {
       vault.online = !!user.online;
+      vault.ownOnline = user.ownOnline ?? !!user.online;
     }
     // Voice notes: the server transcribes when its admin set up a speech-to-text service
     editorHost.transcribe = user.transcription
@@ -232,7 +288,7 @@ export function App() {
           api<{ text: string }>(`${url.replace(/^\/api/, '')}/transcribe`, { method: 'POST', json: { lang: getLang() } }).then((r) => r.text)
       : null;
     try {
-      localStorage.setItem(ME_KEY, JSON.stringify(user));
+      localStorage.setItem(ME_KEY, JSON.stringify({ ...user, online: vault.online, ownOnline: vault.ownOnline }));
     } catch {
       // ignore
     }
@@ -268,6 +324,18 @@ export function App() {
 
   useEffect(() => {
     vault.onUnauthorized = signedOut;
+    vault.onModeInfo = (mode) => {
+      const current = cachedMe();
+      if (!current || (current.online === mode.online && current.ownOnline === mode.ownOnline &&
+        current.onlineMode === mode.onlineMode && current.defaultOnline === mode.defaultOnline)) return;
+      const updated = { ...current, ...mode };
+      try {
+        localStorage.setItem(ME_KEY, JSON.stringify(updated));
+      } catch {
+        // The current session can still use the server's settings.
+      }
+      setMe(updated);
+    };
     vault.onBeforeFlush = () => {
       window.dispatchEvent(new CustomEvent('kladde:flush-note'));
       editorHost.flush();
@@ -345,7 +413,7 @@ export function App() {
   else if (path === '/notes') page = <NoteList mode="all" />;
   else if (path === '/shared' && !me.standalone) page = <NoteList mode="shared" />;
   else if (path === '/groups' && !me.standalone) page = <GroupsView />;
-  else if (groupManage && !me.standalone) page = <GroupManageView key={path} groupId={groupManage.id} />;
+  else if (groupManage && !me.standalone) page = <GroupManageView key={path} groupId={groupManage.id} onMe={signedIn} />;
   else if (groupRoute && !me.standalone) page = <GroupView key={path} groupId={groupRoute.id} folder={groupRoute.folder ?? ''} />;
   else if (path === '/search') page = <SearchView />;
   else if (isAdminPath(path) && !me.standalone) page = <AdminView me={me} />;

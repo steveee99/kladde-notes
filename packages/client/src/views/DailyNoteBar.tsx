@@ -4,15 +4,17 @@ import { ArrowDownToLine, CalendarClock, CalendarDays, ChevronLeft, ChevronRight
 import {
   createDailyDateExtractor,
   isValidDateString,
+  linkTasks,
   parseDate,
   parseTasks,
-  projectTitleOf,
+  projectTitleOfMeta,
   shiftDateString,
   splitPath,
   toDateString,
   isHiddenPath,
 } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
+import { onlineTasks, taskOfTuple } from '../data/onlineTasks';
 import { folderDisplayName, locale, tl, useLang, weekdaysShort } from '../lib/i18n';
 import { useReadOnly } from '../lib/readOnly';
 import { navigate } from '../lib/router';
@@ -397,7 +399,7 @@ export function DailyNoteEmptyView({ date }: { date?: string }) {
               <li key={n.id}>
                 <button className="flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-sm transition-colors hover:bg-surface-container-high/60" onClick={() => navigate(`/n/${n.id}`)}>
                   <FileText size={15} className="shrink-0 text-primary" />
-                  <span className="min-w-0 flex-1 truncate font-medium">{projectTitleOf(n.path, n.content, rc)}</span>
+                  <span className="min-w-0 flex-1 truncate font-medium">{projectTitleOfMeta(n.path, n.meta, rc)}</span>
                   <span className="max-w-[45%] shrink-0 truncate text-xs text-on-surface-variant">
                     {splitPath(n.path).folder ? folderDisplayName(splitPath(n.path).folder, lang) : tl(lang, 'common.topLevelPlain')}
                   </span>
@@ -441,6 +443,9 @@ export function DailyCarryOver({ noteId, date }: { noteId: string; date: string 
   };
   const extractDaily = useMemo(() => createDailyDateExtractor(daily), [daily.folder, daily.format]);
   const dayFmt = useMemo(() => new Intl.DateTimeFormat(loc, { weekday: 'short', day: '2-digit', month: '2-digit' }), [loc]);
+  useEffect(() => {
+    if (vault.online) onlineTasks.want();
+  }, [version]);
 
   const tasks = useMemo(() => {
     const out: { noteId: string; line: number; text: string; date: string; due: string | null }[] = [];
@@ -448,22 +453,39 @@ export function DailyCarryOver({ noteId, date }: { noteId: string; date: string 
       if (n.access !== 'owner' || n.id === noteId) continue;
       const d = extractDaily(n.path);
       if (!d || d >= date) continue;
-      const lines = n.content.split('\n');
-      const depth = (l: string) => /^\s*/.exec(l)![0].length;
-      let parent: { line: number; depth: number } | null = null;
-      for (const tk of parseTasks(n.content)) {
-        // Subtasks of an open task travel with it (takeTaskBlock takes the deeper lines along)
-        if (parent && depth(lines[tk.line]) > parent.depth && lines.slice(parent.line + 1, tk.line).every((l) => l.trim() && depth(l) > parent!.depth)) continue;
+      const full = vault.full(n.id);
+      if (full) {
+        const lines = full.content.split('\n');
+        const depth = (l: string) => /^\s*/.exec(l)![0].length;
+        let parent: { line: number; depth: number } | null = null;
+        for (const tk of parseTasks(full.content)) {
+          // Subtasks of an open task travel with it (takeTaskBlock takes the deeper lines along)
+          if (parent && depth(lines[tk.line]) > parent.depth && lines.slice(parent.line + 1, tk.line).every((l) => l.trim() && depth(l) > parent!.depth)) continue;
+          if (tk.done) continue;
+          parent = { line: tk.line, depth: depth(lines[tk.line]) };
+          // Only the task's name: leftover list/checkbox markers ("- [ ]") are left out
+          const text = tk.text.replace(/^(?:[-*+]?\s*\[[ xXoOhH]?\]\s*|[-*+]\s+)+/, '').trim() || tk.text;
+          out.push({ noteId: n.id, line: tk.line, text, date: d, due: tk.due });
+        }
+        continue;
+      }
+      const remote = onlineTasks.notes.get(n.id);
+      if (!remote) continue;
+      const openParentLines = new Set<number>();
+      for (const tk of linkTasks(remote.tasks.map((tuple) => taskOfTuple(tuple, null)))) {
+        if (tk.parent !== undefined && openParentLines.has(tk.parent)) {
+          openParentLines.add(tk.line);
+          continue;
+        }
         if (tk.done) continue;
-        parent = { line: tk.line, depth: depth(lines[tk.line]) };
-        // Only the task's name: leftover list/checkbox markers ("- [ ]") are left out
+        openParentLines.add(tk.line);
         const text = tk.text.replace(/^(?:[-*+]?\s*\[[ xXoOhH]?\]\s*|[-*+]\s+)+/, '').trim() || tk.text;
         out.push({ noteId: n.id, line: tk.line, text, date: d, due: tk.due });
       }
     }
     return out.sort((a, b) => a.date.localeCompare(b.date) || a.line - b.line);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [version, extractDaily, date, noteId]);
+  }, [version, extractDaily, date, noteId, onlineTasks.stamp]);
 
   if (locked || !tasks.length) return null;
 

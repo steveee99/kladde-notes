@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { completeParents, nextDue, normalizeDueWords, resolveDue, withDependencies, parseTasks, toggleTask, setTaskStatus, bucketOf, setTaskMeta, shortcutDate, takeTaskBlock, appendTaskLines } from '../src/tasks';
+import { completeParents, nextDue, normalizeDueWords, resolveDue, withDependencies, parseTasks, toggleTask, setTaskStatus, bucketOf, setTaskMeta, shortcutDate, takeTaskBlock, appendTaskLines, hasTaskLineHint } from '../src/tasks';
 
 const today = new Date(2026, 10, 8); // 2026-11-08, a Sunday
 
@@ -215,5 +215,32 @@ describe('daily note tasks', () => {
     expect(appendTaskLines('# Heute\n- [ ] x\n', ['- [ ] y'])).toBe('# Heute\n- [ ] x\n- [ ] y\n');
     expect(appendTaskLines('# Heute\n\nText', ['- [ ] y'])).toBe('# Heute\n\nText\n\n- [ ] y\n');
     expect(appendTaskLines('', ['- [ ] y'])).toBe('- [ ] y\n');
+  });
+});
+
+describe('hasTaskLineHint', () => {
+  it('finds task lines anywhere in the text', () => {
+    expect(hasTaskLineHint('- [ ] a')).toBe(true);
+    expect(hasTaskLineHint('# T\n\ntext [link](x)\n  * [x] done')).toBe(true);
+    expect(hasTaskLineHint('intro\n\t+ [h] held')).toBe(true);
+    expect(hasTaskLineHint('a\r\n- [O] b\r\n')).toBe(true);
+  });
+
+  it('agrees with parseTasks on every line it accepts', () => {
+    const samples = ['- [ ] a', '  - [x] b', 'x - [ ] c', '- [a] d', '-[ ] e', '[ ] f', 'text [ ] g', '- [ ]'];
+    for (const s of samples) if (parseTasks(s).length) expect(hasTaskLineHint(s)).toBe(true);
+  });
+
+  it('ignores text without checkbox tasks', () => {
+    expect(hasTaskLineHint('')).toBe(false);
+    expect(hasTaskLineHint('plain\n- item\n[ ] no marker\ntext - [ ] later on the line')).toBe(false);
+    expect(hasTaskLineHint('- [a] not a status')).toBe(false);
+  });
+
+  it('stays fast on adversarial input', () => {
+    const inputs = ['\n'.repeat(200_000), ' '.repeat(200_000), `${'\n -'.repeat(60_000)}x`, '['.repeat(200_000), `${'a['.repeat(100_000)}\n`];
+    const start = Date.now();
+    for (const s of inputs) expect(hasTaskLineHint(s)).toBe(false);
+    expect(Date.now() - start).toBeLessThan(1000);
   });
 });

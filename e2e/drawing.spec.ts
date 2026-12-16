@@ -122,7 +122,7 @@ test('dialogs open above the full screen and Escape closes only them', async ({ 
 });
 
 test('full screen from both panes of the split view covers the whole app', async ({ page }, testInfo) => {
-  test.skip(testInfo.project.name !== 'desktop', 'two panes need a wide screen');
+  test.skip(testInfo.project.name !== 'desktop' && testInfo.project.name !== 'online', 'two panes need a wide screen');
   const title = `Skizze ${uid()}`;
   const drawing = await seed(page.request, `${title}.md`, DRAWING);
   const text = await seed(page.request, `Text ${title}.md`, '# Text\n');

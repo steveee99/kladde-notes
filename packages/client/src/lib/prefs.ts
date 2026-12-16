@@ -58,6 +58,9 @@ if (typeof window !== 'undefined') {
     } else if (e.key === SOURCE_MODE_KEY) {
       sourceMode = readBool(SOURCE_MODE_KEY, false);
       changed = true;
+    } else if (e.key === MAX_CACHED_KEY) {
+      maxCachedPref = readMaxCachedPref();
+      changed = true;
     }
     if (changed) listeners.forEach((l) => l());
   });
@@ -414,4 +417,59 @@ export function setCompleteParents(on: boolean): void {
 
 export function useCompleteParents(): boolean {
   return useSyncExternalStore(subscribe, () => completeParentTasks);
+}
+
+/** Per-device online text cache limit (`null` = adaptive from `navigator.deviceMemory`) */
+export const MAX_CACHED_OPTIONS = [100, 300, 500, 1000] as const;
+const MAX_CACHED_KEY = 'kladde_max_cached';
+
+function readMaxCachedPref(): number | null {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(MAX_CACHED_KEY) : null;
+    if (!raw || raw === 'auto') return null;
+    const n = Number(raw);
+    if (Number.isFinite(n) && n >= 50 && n <= 5000) return Math.round(n);
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+let maxCachedPref: number | null = readMaxCachedPref();
+
+export function adaptiveMaxCached(): number {
+  const mem = typeof navigator !== 'undefined' ? (navigator as { deviceMemory?: number }).deviceMemory : undefined;
+  if (typeof mem !== 'number' || !Number.isFinite(mem)) return 300;
+  if (mem <= 1) return 100;
+  if (mem <= 2) return 200;
+  if (mem <= 4) return 300;
+  if (mem >= 8) return 600;
+  return 300;
+}
+
+export function getMaxCachedPref(): number | null {
+  return maxCachedPref;
+}
+
+export function setMaxCachedPref(n: number | null): void {
+  const next = n !== null && Number.isFinite(n) && n >= 50 ? Math.round(n) : null;
+  if (maxCachedPref === next) return;
+  maxCachedPref = next;
+  try {
+    if (typeof localStorage !== 'undefined') {
+      if (next === null) localStorage.removeItem(MAX_CACHED_KEY);
+      else localStorage.setItem(MAX_CACHED_KEY, String(next));
+    }
+  } catch {
+    // ignore
+  }
+  listeners.forEach((l) => l());
+}
+
+export function useMaxCachedPref(): number | null {
+  return useSyncExternalStore(subscribe, () => maxCachedPref);
+}
+
+export function effectiveMaxCached(): number {
+  return maxCachedPref ?? adaptiveMaxCached();
 }

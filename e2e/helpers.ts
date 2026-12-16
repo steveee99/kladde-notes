@@ -1,22 +1,49 @@
 import { test as base, expect, type APIRequestContext, type Browser, type BrowserContext, type Page, type TestInfo } from '@playwright/test';
+import { randomBytes } from 'crypto';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { E2E_PASSWORD } from './accounts.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 
 /** Stored session of a test account (written by auth.setup.ts) */
-export const authFile = (user: string) => path.join(here, '.auth', `${user}.json`);
+export const authFile = (user: string, online = false) => path.join(here, '.auth', process.env.E2E_PORT ?? '', `${user}${online ? '.online' : ''}.json`);
+
+export const isOnlineProject = (testInfo: TestInfo): boolean =>
+  testInfo.project.name === 'online' || (testInfo.project.name === 'perf' && process.env.BENCH_ONLINE === '1');
 
 /** A suffix that keeps names unique across tests and projects running against the same server */
-export const uid = () => Math.random().toString(36).slice(2, 8);
+export const uid = () => randomBytes(4).toString('hex');
 
 interface Fixtures {
   /** Opens a second, independent browser (own IndexedDB) signed in as `user`, with the project's device settings */
   openAs: (user: string) => Promise<Page>;
+  isolatedPage: Page;
 }
 
 export const test = base.extend<Fixtures>({
-  storageState: authFile('anna'),
+  // eslint-disable-next-line no-empty-pattern
+  storageState: async ({}, use, testInfo) => {
+    await use(authFile('anna', isOnlineProject(testInfo)));
+  },
+  isolatedPage: async ({ browser }, use, testInfo) => {
+    const admin = await newContextAs(browser, testInfo, 'anna');
+    const context = await newContextAs(browser, testInfo);
+    try {
+      const invite = await admin.request.post('/api/admin/invites', { data: { note: 'Isolated browser test' } });
+      expect(invite.ok()).toBe(true);
+      const { code } = (await invite.json()) as { code: string };
+      const registration = await context.request.post('/api/auth/password/register', {
+        data: { username: `e2e_${uid()}`, password: E2E_PASSWORD, inviteCode: code },
+      });
+      expect(registration.ok()).toBe(true);
+      await context.addInitScript(() => localStorage.setItem('kladde_lang', 'en'));
+      await use(await context.newPage());
+    } finally {
+      await admin.close();
+      await context.close();
+    }
+  },
   openAs: async ({ browser }, use, testInfo) => {
     const contexts: BrowserContext[] = [];
     await use(async (user) => {
@@ -30,9 +57,68 @@ export const test = base.extend<Fixtures>({
 
 export { expect };
 
-export async function newContextAs(browser: Browser, testInfo: TestInfo, user: string): Promise<BrowserContext> {
+export async function newContextAs(browser: Browser, testInfo: TestInfo, user?: string): Promise<BrowserContext> {
   const { viewport, hasTouch, isMobile, locale, timezoneId, baseURL } = testInfo.project.use;
-  return browser.newContext({ viewport, hasTouch, isMobile, locale, timezoneId, baseURL, storageState: authFile(user) });
+  return browser.newContext({
+    viewport,
+    hasTouch,
+    isMobile,
+    locale,
+    timezoneId,
+    baseURL,
+    storageState: user ? authFile(user, isOnlineProject(testInfo)) : undefined,
+  });
+}
+
+/**
+ * Clears cached note bodies from `kladde-online-*` IndexedDB stores and reloads so online-mode tests
+ * observe unloaded catalog entries rather than recently written/opened notes.
+ */
+export async function clearOnlineTextCache(page: Page): Promise<void> {
+  if (page.url() === 'about:blank') await page.goto('/');
+  await page.evaluate(async () => {
+    const dbs = await indexedDB.databases();
+    for (const info of dbs) {
+      if (!info.name?.startsWith('kladde-online-')) continue;
+      await new Promise<void>((resolve, reject) => {
+        const req = indexedDB.open(info.name!);
+        req.onerror = () => reject(req.error);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains('notes')) {
+            db.close();
+            resolve();
+            return;
+          }
+          const tx = db.transaction('notes', 'readwrite');
+          const store = tx.objectStore('notes');
+          const cursorReq = store.openCursor();
+          cursorReq.onsuccess = () => {
+            const cur = cursorReq.result;
+            if (!cur) return;
+            const val = cur.value as { path?: string } | undefined;
+            if (!val?.path?.startsWith('.kladde/')) cur.delete();
+            cur.continue();
+          };
+          tx.oncomplete = () => {
+            db.close();
+            resolve();
+          };
+          tx.onerror = () => {
+            db.close();
+            reject(tx.error);
+          };
+        };
+      });
+    }
+  });
+  const pathname = new URL(page.url()).pathname;
+  if (pathname.startsWith('/n/')) {
+    await page.goto('/');
+  } else {
+    await page.reload();
+  }
+  await expectSynced(page);
 }
 
 export async function expectSynced(page: Page): Promise<void> {
@@ -88,7 +174,7 @@ export interface ServerNote {
 
 /** What the server has for the signed-in account of this request context */
 export async function serverNotes(request: APIRequestContext): Promise<ServerNote[]> {
-  const res = await request.get('/api/sync?since=0');
+  const res = await request.get('/api/sync?since=0', { maxRetries: 2 });
   expect(res.ok()).toBe(true);
   return ((await res.json()) as { notes: ServerNote[] }).notes.filter((n) => !n.deleted);
 }

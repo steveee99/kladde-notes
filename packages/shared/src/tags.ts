@@ -1,3 +1,4 @@
+import type { CatalogMeta } from './catalog.js';
 import { extractMeta, mapOutsideCode } from './markdown.js';
 import { trimSlashes } from './util.js';
 
@@ -49,14 +50,16 @@ export interface TagNode {
 export interface TagNote {
   id: string;
   path: string;
-  content: string;
+  content?: string;
+  meta?: CatalogMeta;
 }
 
 /** Ids of the notes per tag (exact tags only) */
 export function notesByTag(notes: TagNote[]): Map<string, string[]> {
   const map = new Map<string, string[]>();
   for (const n of notes) {
-    for (const tag of extractMeta(n.path, n.content).tags) {
+    const tags = n.meta?.tags ?? (n.content !== undefined ? extractMeta(n.path, n.content).tags : []);
+    for (const tag of tags) {
       if (!map.has(tag)) map.set(tag, []);
       map.get(tag)!.push(n.id);
     }

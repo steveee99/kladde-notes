@@ -24,7 +24,7 @@ import {
 import { newUuid } from '../lib/uuid';
 import { isReadOnly } from '../lib/readOnly';
 import { t } from '../lib/i18n';
-import type { LocalNote } from './db';
+import type { CatalogNote, LocalNote } from './db';
 import { spaceOf, vault } from './vault';
 
 /** `own`, `group:<id>` or `user:<name>` (notes shared by someone), like `spaceOf` */
@@ -47,7 +47,7 @@ function refresh(): void {
   }
   const bySpace = new Map<VariableSpace, LocalNote[]>();
   for (const id of ids) {
-    const n = vault.get(id);
+    const n = vault.full(id);
     if (!n) continue;
     const space = spaceOf(n);
     const list = bySpace.get(space);
@@ -74,12 +74,12 @@ export function variablesOfFolder(space: VariableSpace, folder: string): Variabl
   return scope;
 }
 
-export function variablesOfNote(note: LocalNote): VariableScope {
+export function variablesOfNote(note: CatalogNote): VariableScope {
   return variablesOfFolder(spaceOf(note), splitPath(note.path).folder);
 }
 
 /** The variables a note or folder sees, following every change; nothing to look at gives an empty scope */
-export function useVariables(target: LocalNote | { space: VariableSpace; folder: string } | null | undefined): VariableScope {
+export function useVariables(target: CatalogNote | { space: VariableSpace; folder: string } | null | undefined): VariableScope {
   return useSyncExternalStore(vault.subscribe, () => (!target ? EMPTY_VARIABLE_SCOPE : 'space' in target ? variablesOfFolder(target.space, target.folder) : variablesOfNote(target)));
 }
 
@@ -104,7 +104,9 @@ export async function saveVariable(space: VariableSpace, folder: string, name: s
       .filter((n) => !n.deleted && isVariablesPath(n.path) && spaceOf(n) === space && splitPath(n.path).folder === folder)
       .sort((a, b) => (a.path < b.path ? -1 : 1));
   for (const n of notes()) if (n.partial) await vault.ensureFull(n.id);
-  const here = notes().filter((n) => !n.partial && parseVariables(n.content));
+  const here = notes()
+    .map((n) => vault.full(n.id))
+    .filter((n): n is LocalNote => !!n && !!parseVariables(n.content));
   const holders = here.filter((n) => parseVariables(n.content)!.some((d) => variableKey(d.name) === variableKey(name)));
   if (value === null) {
     for (const n of holders) {

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeText, semanticSearch, stemToken } from '../src/semantic';
+import { LinkIndex } from '../src/links';
+import { cleanMarkdownForSearch, normalizeText, semanticSearch, stemToken, tokenize } from '../src/semantic';
 
 const note = (id: string, path: string, content: string, updatedAt = 1_000) => ({
   id,
@@ -113,5 +114,68 @@ describe('semanticSearch', () => {
     );
     const hits = semanticSearch('Docker Backup automatisiert', [longNote]);
     expect(hits[0].snippet).toContain('Docker Backup');
+  });
+
+  it('cleans headings and code fences in linear time', () => {
+    const cleaned = cleanMarkdownForSearch('  ## Zwei  Wörter \n#ohne Leerzeichen\n#   \nText ```ts code\n```');
+    expect(cleaned.headings).toBe('Zwei  Wörter ');
+    expect(cleaned.plain.split('\n')[3].trim()).toBe('Text');
+    expect(cleaned.plain).not.toContain('code');
+
+    // Inputs that made the earlier regexes backtrack: long runs of spaces after a heading mark, many fences on one line
+    const spaces = `# ${' '.repeat(50_000)}x`;
+    const fences = '```'.repeat(50_000);
+    const started = Date.now();
+    expect(cleanMarkdownForSearch(spaces).headings).toBe('x');
+    expect(cleanMarkdownForSearch(fences).plain.trim()).toBe('');
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
+  it('keeps the words of wikilinks and Markdown links in linear time', () => {
+    const plain = (line: string) => cleanMarkdownForSearch(line).plain;
+    expect(plain('a [[Ziel#Abschnitt|Alias]] b')).toBe('a Ziel Abschnitt Alias b');
+    expect(plain('[[Ziel|a|b]] [[|leer]] [[x]y]]')).toBe('Ziel a|b [[|leer]] [[x]y]]');
+    expect(plain('![Bild](a.png) und [Text](https://example.org) [kein] (Link)')).toBe('Bild und Text [kein] (Link)');
+    expect(plain('[a [b](c)')).toBe('a [b');
+
+    const started = Date.now();
+    for (const evil of ['[['.repeat(50_000), '[[x'.repeat(30_000) + ']]', '['.repeat(100_000), '![a]('.repeat(30_000), '[a]'.repeat(40_000)]) {
+      cleanMarkdownForSearch(evil);
+    }
+    expect(Date.now() - started).toBeLessThan(1000);
+  });
+
+  it('exports shared tokenization and reuses precomputed token/stem metadata and LinkIndex', () => {
+    const cleaned = cleanMarkdownForSearch('# Überschrift\nSiehe [[Umzugskosten|Kosten]] #wohnung');
+    expect(cleaned.headings).toContain('Überschrift');
+    expect(tokenize('Häuser & Gärten und der')).toEqual(['haeuser', 'gaerten']);
+
+    const cold = semanticSearch('Mietvertrag Besichtigung', sampleNotes);
+    const linkIndex = new LinkIndex(sampleNotes);
+    const preNotes = sampleNotes.map((n) => {
+      const toks = tokenize(n.content);
+      const stemWeights = new Map<string, number>();
+      for (const t of toks) {
+        const s = stemToken(t);
+        stemWeights.set(s, (stemWeights.get(s) ?? 0) + 1);
+      }
+      return {
+        ...n,
+        precomputed: {
+          title: n.path.split('/').pop()!.replace(/\.md$/, ''),
+          folder: n.path.split('/')[0],
+          tags: [],
+          plainBody: n.content,
+          titleRaw: tokenize(n.path),
+          rawTokens: new Set(toks),
+          stemWeights,
+          titleStems: new Set(tokenize(n.path).map(stemToken)),
+          headingTagStems: new Set<string>(),
+          docLen: Math.max(1, toks.length),
+        },
+      };
+    });
+    const warm = semanticSearch('Mietvertrag Besichtigung', preNotes, { linkIndex, corpusKey: 'precomputed-test' });
+    expect(warm.map((h) => h.note.id)).toEqual(expect.arrayContaining([cold[0].note.id]));
   });
 });

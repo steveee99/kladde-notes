@@ -1,3 +1,5 @@
+import type { CatalogMeta, OnlineCompactCatalog } from './catalog.js';
+import type { QueryResult } from './query.js';
 import type { RemoteSnapshot } from './remoteNote.js';
 
 /** What the signed-in user may do with a note */
@@ -35,6 +37,8 @@ export interface SyncedNote {
    * the note (`POST /api/sync/notes`)
    */
   partial?: boolean;
+  /** Compact metadata for catalog entries (populated in `light=1` pulls and locally via `noteMeta`) */
+  meta?: CatalogMeta;
   /** A remote note with `sync: true`: the copy of its document the server keeps (never in public links or catalogs) */
   remoteSnapshot?: RemoteSnapshot;
 }
@@ -66,12 +70,24 @@ export interface FolderPermissions {
 /** A folder another user shares with the signed-in user */
 export interface SharedFolder extends FolderPermissions {
   owner: string;
+  online?: boolean;
   ownerAvatar?: string | null;
   folder: string;
 }
 
+/** Per-space sync mode override (`null` = inherit server `KLADDE_MODE` default) */
+export type SpaceMode = 'online' | 'offline';
+
+export function isSpaceMode(v: unknown): v is SpaceMode {
+  return v === 'online' || v === 'offline';
+}
+
 export interface PullResponse {
   notes: SyncedNote[];
+  /** Compact tuple + folder prefix tree catalog for `light=1&compact=1` */
+  compact?: OnlineCompactCatalog;
+  /** Signature of visible spaces (groups, folder shares, direct shares); changes trigger a full catalog reload */
+  spaceSig?: string;
   /** Ids the user lost access to (share revoked) */
   revoked: string[];
   cursor: number;
@@ -79,6 +95,32 @@ export interface PullResponse {
   sharedFolders?: SharedFolder[];
   /** All groups the user is a member of (always complete, not only changes) */
   groups?: GroupInfo[];
+  /** Effective online status: true when at least one visible space (own or group) is in online mode */
+  online?: boolean;
+  /** Effective online status of the user's own account space */
+  ownOnline?: boolean;
+  /** Account-level mode override (`null` = inherit server `KLADDE_MODE` default) */
+  ownOnlineMode?: SpaceMode | null;
+  /** Server default (`KLADDE_MODE=online`) */
+  defaultOnline?: boolean;
+}
+
+export interface AutoLinkMatch {
+  from: number;
+  to: number;
+  target: string;
+}
+
+export interface NoteLinkHints {
+  /** Pre-resolved wikilink targets (`[[target]]` -> note id or null if unresolved) */
+  resolved: Record<string, string | null>;
+  /** Plain-text mentions of known note titles/Zettel IDs in the note */
+  autoLinks: AutoLinkMatch[];
+}
+
+export interface FetchNotesResponse {
+  notes: SyncedNote[];
+  links?: Record<string, NoteLinkHints>;
 }
 
 /** A member's role in a group (#58): owners manage the group, editors write, readers only read */
@@ -94,6 +136,10 @@ export interface GroupInfo {
   features?: GroupFeatures;
   /** The group's icon or logo (PNG, JPEG, SVG, …), set by its owners */
   logoUrl?: string;
+  /** Effective mode of this group space (resolved against `KLADDE_MODE`) */
+  online?: boolean;
+  /** Group-level mode override (`null` = inherit server `KLADDE_MODE` default) */
+  onlineMode?: SpaceMode | null;
 }
 
 /** Features a group turns on for all its members, whatever their own settings say */
@@ -191,6 +237,20 @@ export interface OnlineGraph {
   nodes?: OnlineGraphNode[];
   edges?: number[];
 }
+
+export interface OnlineBuildingResponse {
+  building: true;
+  progress: number;
+}
+
+export interface OnlineSearchHit {
+  id: string;
+  snippet: string;
+}
+
+export type OnlineSearchResponse = { hits: OnlineSearchHit[]; nextCursor?: string } | OnlineBuildingResponse;
+
+export type OnlineQueryAnswer = { stamp: string; same?: boolean; result?: QueryResult | { error: string } } | OnlineBuildingResponse;
 
 /** A deleted note in its owner's trash (`GET /api/trash`); restorable until it is purged */
 /** An export of the whole account as a ZIP archive (#93), made in the background and downloadable once */
@@ -298,10 +358,15 @@ export interface Me {
   /** The server can transcribe voice notes (TRANSCRIBE_URL is set) */
   transcription?: boolean;
   /**
-   * Online mode (`KLADDE_MODE=online`): devices keep only a catalog of the notes and load the text of a note when it
-   * opens; nothing works without a connection
+   * Effective online status: true when at least one visible space (own account or a group) is in online mode
    */
   online?: boolean;
+  /** Effective online status of the user's own account space */
+  ownOnline?: boolean;
+  /** Account-level mode override (`null` = inherit server `KLADDE_MODE` default) */
+  onlineMode?: SpaceMode | null;
+  /** Server default (`KLADDE_MODE=online`) */
+  defaultOnline?: boolean;
   /** Server-configured default feature overrides (`DEFAULT_FEATURES`) for new spaces / unset flags */
   defaultFeatures?: Record<string, boolean>;
   /** Only when the build has plugins: the ids of those the person may use (admins: all; Settings → Administration → Permissions) */
@@ -462,6 +527,13 @@ export interface AdminOverview {
   connections: { http: number | null; streams: number; outgoing: number };
   /** Outgoing requests per connected service: running now and the last 10 minutes */
   services: { service: AdminService; running: number; last10m: AdminServiceTotals }[];
+  /** Online-mode space index stats; null in offline mode */
+  onlineIndex?: {
+    spacesLoaded: number;
+    spaceBytes: number;
+    notesIndexed: number;
+    builds: { count: number; avgMs: number | null };
+  } | null;
 }
 
 /** Services the server calls out to, counted for the admin dashboard */

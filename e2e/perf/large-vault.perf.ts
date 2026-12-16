@@ -31,7 +31,7 @@ test('large vault', async ({ browser }, testInfo) => {
     fs.writeFileSync(out, JSON.stringify({ notes: NOTES, online: ONLINE, at: new Date().toISOString(), results }, null, 2));
   };
   const stepTimeout = Number(process.env.BENCH_STEP_TIMEOUT ?? 60_000);
-  // `BENCH_PROFILE=open,typing` (or `1` for the typing): CPU profiles of those steps in test-results/perf-<step>.cpuprofile
+  // `BENCH_PROFILE=open,typing,tick` (or `1` for the typing): CPU profiles of those steps in test-results/perf-<step>.cpuprofile
   // (open them in the Performance panel of Chrome DevTools)
   const profiled = new Set((process.env.BENCH_PROFILE === '1' ? 'typing' : (process.env.BENCH_PROFILE ?? '')).split(',').filter(Boolean));
   const startProfile = async (step: string) => {
@@ -46,18 +46,10 @@ test('large vault', async ({ browser }, testInfo) => {
     };
   };
 
-  // Seed through the sync API, like a device that wrote all of it
+  // The benchmark server seeds the encrypted fixture before startup.
   const context = await newContextAs(browser, testInfo, 'perf');
   const api = context.request;
   const vault = generateVault({ notes: NOTES, links: NOTES * 4, tasks: NOTES * 2 });
-  const existing = ((await (await api.get('/api/sync?since=0')).json()) as { notes: { id: string }[] }).notes.length;
-  if (existing < NOTES) {
-    for (let i = 0; i < vault.length; i += 500) {
-      const changes = vault.slice(i, i + 500).map((n) => ({ ...n, baseVersion: 0, deleted: false }));
-      const res = await api.post('/api/sync', { data: { changes } });
-      expect(res.ok()).toBe(true);
-    }
-  }
 
   const page = await context.newPage();
   const countLocal = () =>
@@ -109,24 +101,34 @@ test('large vault', async ({ browser }, testInfo) => {
   await expect(page.getByRole('region', { name: 'Recently edited' })).toBeVisible();
   record('start from IndexedDB (reload until home)', Date.now() - t);
   // Home shows before the notes are read: wait until the folder tree has them
-  await expect(page.getByRole('complementary', { name: 'Folders' }).getByText(vault[0].path.split('/')[0], { exact: true }).first()).toBeVisible({ timeout: 300_000 });
+  await expect(page.getByRole('complementary', { name: 'Folders' }).getByText(NOTES >= 11 ? 'Journal' : 'Inbox', { exact: true }).first()).toBeVisible({ timeout: 300_000 });
   record('start from IndexedDB (reload until the folder tree is filled)', Date.now() - t);
 
   // 3. Typing in a note with many backlinks: Event Timing gives the time from key press to the next paint
   const target = vault[0];
+  const navigate = (to: string) => page.evaluate((path) => {
+    history.pushState(null, '', path);
+    dispatchEvent(new PopStateEvent('popstate'));
+  }, to);
+  const targetPath = `/n/${target.id}`;
   // Inside the app (like a click on a link), not a new page load: in online mode this loads the note's text
   const stopOpen = await startProfile('open');
   t = Date.now();
-  await page.evaluate((to) => {
-    history.pushState(null, '', to);
-    dispatchEvent(new PopStateEvent('popstate'));
-  }, `/n/${target.id}`);
+  await navigate(targetPath);
   // Checked in the page: Playwright's retries of toContainText build an accessibility snapshot of the whole page each
   // time, which costs seconds with a large folder tree and would be part of the number
   const line = target.content.split('\n').find((l) => l.length > 30 && !l.startsWith('-') && !l.startsWith('#'))!.slice(0, 20);
   await page.waitForFunction((text) => document.querySelector('.cm-content')?.textContent?.includes(text), line, { timeout: 300_000, polling: 'raf' });
   record('open a note (until its text shows)', Date.now() - t);
   await stopOpen?.();
+  if (ONLINE) {
+    await navigate('/');
+    await page.waitForFunction(() => !document.querySelector('.cm-content'));
+    t = Date.now();
+    await navigate(targetPath);
+    await page.waitForFunction((text) => document.querySelector('.cm-content')?.textContent?.includes(text), line, { polling: 'raf' });
+    record('open a cached note (until its text shows)', Date.now() - t);
+  }
   await editor(page).click();
   await page.keyboard.press('ControlOrMeta+End');
   await page.evaluate(() => {
@@ -163,10 +165,27 @@ test('large vault', async ({ browser }, testInfo) => {
 
   // 5. Task page (10,000 tasks)
   t = Date.now();
-  await page.goto('/tasks');
+  await navigate('/tasks');
   await expect(page.getByRole('heading', { level: 1 })).toBeVisible();
   await expect(page.getByRole('checkbox').first()).toBeVisible({ timeout: stepTimeout });
   record('task page (load until first task)', Date.now() - t);
+  if (ONLINE) {
+    const firstBox = page.getByRole('checkbox').first();
+    const opDone = page.waitForResponse((r) => r.url().includes('/api/online/ops') && r.request().method() === 'POST');
+    const stopTickProfile = await startProfile('tick');
+    t = Date.now();
+    await firstBox.click();
+    const response = await opDone;
+    const body = await response.json();
+    // Split the wait: how long the page took to send the request, and how long the server took to answer it
+    const timing = response.request().timing();
+    const sentAfter = timing.startTime - t;
+    const serverMs = timing.responseEnd - timing.requestStart;
+    record('tick a task (operation)', Date.now() - t, `request sent after ${Math.round(sentAfter)} ms, answered in ${Math.round(serverMs)} ms`);
+    expect(response.ok()).toBe(true);
+    expect(body.results[0].status).toBe('ok');
+    await stopTickProfile?.();
+  }
 
   // 6. Knowledge graph
   t = Date.now();
@@ -184,10 +203,29 @@ test('large vault', async ({ browser }, testInfo) => {
   const size = (await (await api.get(syncUrl)).body()).length;
   results[0].note = `${(size / 1e6).toFixed(1)} MB JSON`;
 
+  const SLO_TARGETS_MS: Record<string, number> = {
+    'first sync: stored and home shown': 5000,
+    'start from IndexedDB (reload until the folder tree is filled)': 800,
+    'open a note (until its text shows)': 500,
+    'search overlay: results for "garten budget"': 300,
+    'task page (load until first task)': 400,
+    ...(ONLINE ? { 'tick a task (operation)': 150 } : {}),
+  };
+  const violations = results
+    .filter((r) => SLO_TARGETS_MS[r.name] !== undefined && r.ms > SLO_TARGETS_MS[r.name])
+    .map((r) => ({ name: r.name, ms: r.ms, targetMs: SLO_TARGETS_MS[r.name], overMs: r.ms - SLO_TARGETS_MS[r.name] }));
+
   const width = Math.max(...results.map((r) => r.name.length));
   const lines = results.map((r) => `${r.name.padEnd(width)}  ${String(r.ms).padStart(7)} ms  ${r.note ?? ''}`);
-  console.log(`\nLarge vault: ${NOTES} notes${ONLINE ? ' (online mode)' : ''} · ${testInfo.project.name}\n${lines.join('\n')}\n`);
-  fs.writeFileSync(out, JSON.stringify({ notes: NOTES, online: ONLINE, at: new Date().toISOString(), results }, null, 2));
-  await testInfo.attach('results', { body: JSON.stringify(results, null, 2), contentType: 'application/json' });
+  console.log(`\nLarge vault: ${NOTES} notes${ONLINE ? ' (online mode)' : ''} · ${testInfo.project.name}\n${lines.join('\n')}`);
+  if (violations.length) {
+    console.log(`\nSLO violations (${violations.length}):\n${violations.map((v) => `  - ${v.name}: ${v.ms} ms > ${v.targetMs} ms (+${v.overMs} ms)`).join('\n')}\n`);
+  } else {
+    console.log('\nSLO check: all targets met.\n');
+  }
+  const payload = { notes: NOTES, online: ONLINE, at: new Date().toISOString(), results, violations };
+  fs.writeFileSync(out, JSON.stringify(payload, null, 2));
+  await testInfo.attach('results', { body: JSON.stringify(payload, null, 2), contentType: 'application/json' });
   await context.close();
+  if (process.env.BENCH_SLO_FAIL === '1') expect(violations).toEqual([]);
 });

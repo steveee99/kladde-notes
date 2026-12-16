@@ -1,6 +1,6 @@
 import { DatabaseSync } from 'node:sqlite';
 import crypto from 'crypto';
-import { normalizeAccent, PASSWORD_MIN_LENGTH, USERNAME_PATTERN, type Accent, type AdminUser } from '@kladde/shared';
+import { normalizeAccent, PASSWORD_MIN_LENGTH, USERNAME_PATTERN, type Accent, type AdminUser, type SpaceMode } from '@kladde/shared';
 import { randomToken, sha256 } from './crypto.js';
 
 /** Sessions unused for this long stop working */
@@ -31,6 +31,8 @@ export interface UserRecord {
   accent: Accent;
   /** Optional name shown instead of the username (set by the user, or taken from GitLab) */
   displayName: string | null;
+  /** Per-account sync mode override (`null` = inherit server `KLADDE_MODE`) */
+  onlineMode: SpaceMode | null;
 }
 
 /** A sign-in through another service (e.g. GitLab) linked to an account */
@@ -134,6 +136,7 @@ const toUser = (r: Row): UserRecord => ({
   avatarUrl: r.avatar_id ? `/api/avatars/${r.avatar_id as string}` : null,
   accent: normalizeAccent(r.accent),
   displayName: (r.display_name as string | null) ?? null,
+  onlineMode: r.online_mode === 'online' || r.online_mode === 'offline' ? r.online_mode : null,
 });
 const toCredential = (r: Row): StoredCredential => ({
   id: r.id as string,
@@ -230,6 +233,11 @@ export class UserStore {
   /** Stores the account's accent color (a preset name from `ACCENTS`) */
   setAccent(id: string, accent: Accent): boolean {
     return this.db.prepare('UPDATE users SET accent = ? WHERE id = ? AND is_group = 0').run(accent, id).changes > 0;
+  }
+
+  /** Stores the account's sync mode override (`null` = inherit server `KLADDE_MODE`) */
+  setOnlineMode(id: string, mode: SpaceMode | null): boolean {
+    return this.db.prepare('UPDATE users SET online_mode = ? WHERE id = ? AND is_group = 0').run(mode, id).changes > 0;
   }
 
   /** The last admin cannot lose the role, the admin area would be gone for good */

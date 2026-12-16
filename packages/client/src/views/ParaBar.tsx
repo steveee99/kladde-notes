@@ -10,7 +10,7 @@ import { folderDisplayName, folderLeafDisplayName, projectStatusLabel, t, useLan
 const STATUS_TONE: Record<string, string> = { aktiv: 'text-ok', pausiert: 'text-warn', fertig: 'text-on-surface-variant' };
 
 /** Context actions by PARA role inside an open note: inbox quick-file, project status, archive/restore, Zettel type */
-export function ParaBar({ note }: { note: LocalNote }) {
+export function ParaBar({ note, isOrphan }: { note: LocalNote; isOrphan?: boolean }) {
   useVault();
   const lang = useLang();
   if (note.access !== 'owner') return null;
@@ -81,7 +81,7 @@ export function ParaBar({ note }: { note: LocalNote }) {
               </option>
             ))}
           </ChipSelect>
-          {vault.links().isOrphan(note.id) && (
+          {(isOrphan ?? (!vault.online && vault.links().isOrphan(note.id))) && (
             <span className="chip text-warn" title={t('para.zettelOrphanTitle')}>
               <Unlink size={12} /> {t('para.zettelOrphanBadge')}
             </span>

@@ -1,3 +1,4 @@
+import { SpaceModeControl } from './SpaceModeControl';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { startRegistration } from '@simplewebauthn/browser';
 import {
@@ -19,7 +20,7 @@ import { api, deleteAvatar, setDisplayName, uploadAvatar } from '../lib/api';
 import { useConfluence } from '../lib/confluence';
 import { Lang, locale, setLang, tl, useLang, type I18nKey } from '../lib/i18n';
 import { Dropdown } from './Dropdown';
-import { CODE_COLLAPSE_OPTIONS, setCompleteParents, useCompleteParents, EDITOR_FONT_SIZES, NOTE_WIDTHS, setNoteWidth, useNoteWidth, type NoteWidth, setCodeBlockPrefs, setEditorFontSize, setInboxZero, setLigatures, setPinchZoom, useCodeBlockPrefs, useEditorFontSize, useInboxZero, useLigatures, usePinchZoom } from '../lib/prefs';
+import { adaptiveMaxCached, CODE_COLLAPSE_OPTIONS, MAX_CACHED_OPTIONS, setCompleteParents, setMaxCachedPref, useCompleteParents, useMaxCachedPref, EDITOR_FONT_SIZES, NOTE_WIDTHS, setNoteWidth, useNoteWidth, type NoteWidth, setCodeBlockPrefs, setEditorFontSize, setInboxZero, setLigatures, setPinchZoom, useCodeBlockPrefs, useEditorFontSize, useInboxZero, useLigatures, usePinchZoom } from '../lib/prefs';
 import { setColorSchemeChoice, useColorSchemeChoice } from '../lib/theme';
 import { CODE_THEMES, setCodeTheme, useCodeTheme } from '../lib/codeTheme';
 import { useVault, vault } from '../data/vault';
@@ -249,12 +250,15 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
   const codeBlocks = useCodeBlockPrefs();
   const editorFontSize = useEditorFontSize();
   const noteWidth = useNoteWidth();
+  const maxCached = useMaxCachedPref();
   const colorScheme = useColorSchemeChoice();
   const codeTheme = useCodeTheme();
   const inPanel = useSettingsNavInPanel();
   const path = usePath();
   const [link, setLink] = useState<{ code: string; expiresAt: number } | null>(null);
   const [error, setError] = useState('');
+  const [modeBusy, setModeBusy] = useState(false);
+  const [modeError, setModeError] = useState('');
   const linkUrl = link ? `${location.origin}/link/${link.code}` : '';
 
   // The overview: the navigation as a list, where it is not in the side panel
@@ -312,6 +316,28 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
         {section === 'account' && (
           <>
             <ProfileSection me={me} onMe={onMe} />
+            {!me.standalone && !DEMO && (
+              <SettingRow title={tl(lang, 'settings.spaceModeTitle')} desc={tl(lang, 'settings.spaceModeDesc')}>
+                <SpaceModeControl
+                  testId="data-account-online-mode"
+                  value={me.onlineMode ?? null}
+                  defaultOnline={!!me.defaultOnline}
+                  busy={modeBusy}
+                  error={modeError}
+                  onChange={async (mode) => {
+                    setModeBusy(true);
+                    setModeError('');
+                    try {
+                      await vault.switchAccountMode(mode, onMe);
+                    } catch (e) {
+                      setModeError((e as Error).message);
+                    } finally {
+                      setModeBusy(false);
+                    }
+                  }}
+                />
+              </SettingRow>
+            )}
             {!me.standalone && (
               <section data-security-section>
                 <GroupLabel>{tl(lang, 'settings.securityTitle')}</GroupLabel>
@@ -576,7 +602,7 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
                         last: vault.lastSync ? tl(lang, 'settings.syncLast', { time: new Date(vault.lastSync).toLocaleTimeString(loc, { timeStyle: 'short' }) }) : '',
                       })}
                   <br />
-                  {me.standalone ? tl(lang, 'settings.standaloneNote') : tl(lang, 'settings.syncOfflineNote')}
+                  {me.standalone ? tl(lang, 'settings.standaloneNote') : tl(lang, vault.online ? 'settings.syncOnlineNote' : 'settings.syncOfflineNote')}
                 </>
               }
             >
@@ -589,6 +615,55 @@ export function SettingsView({ me, onMe, onLogout, section }: { me: Me; onMe: (m
             {me.standalone && me.dataDir && (
               <SettingRow title={tl(lang, 'settings.standaloneDataDir')} stacked>
                 <code className="block rounded-md border border-line2 bg-sunken px-3 py-2 font-mono text-xs break-all text-text">{me.dataDir}</code>
+              </SettingRow>
+            )}
+            {me.online && (
+              <SettingRow title={tl(lang, 'settings.onlineCacheTitle')} desc={tl(lang, 'settings.onlineCacheDesc')}>
+                <Dropdown
+                  className="shrink-0 self-start sm:w-56 sm:self-auto"
+                  aria-label={tl(lang, 'settings.onlineCacheTitle')}
+                  value={maxCached === null ? 'auto' : String(maxCached)}
+                  options={[
+                    { value: 'auto', label: tl(lang, 'settings.onlineCacheAuto', { n: adaptiveMaxCached() }) },
+                    ...MAX_CACHED_OPTIONS.map((n) => ({ value: String(n), label: String(n) })),
+                  ]}
+                  onChange={(v) => {
+                    setMaxCachedPref(v === 'auto' ? null : Number(v));
+                    void vault.applyCacheLimit();
+                  }}
+                />
+              </SettingRow>
+            )}
+            {me.online && vault.pinnedFolders().length > 0 && (
+              <SettingRow title={tl(lang, 'settings.pinnedFoldersTitle')} desc={tl(lang, 'settings.pinnedFoldersDesc')} stacked>
+                <ul className="w-full divide-y divide-line rounded-md border border-line2 bg-sunken">
+                  {vault.pinnedFolders().map((key) => {
+                    const sep = key.indexOf('|');
+                    const space = sep >= 0 ? key.slice(0, sep) : '';
+                    const folder = sep >= 0 ? key.slice(sep + 1) : key;
+                    const spaceLabel = space.startsWith('g:')
+                      ? vault.group(space.slice(2))?.name ?? space.slice(2)
+                      : space.startsWith('u:')
+                        ? space.slice(2)
+                        : tl(lang, 'settings.pinnedFoldersOwn');
+                    return (
+                      <li key={key} className="flex items-center justify-between gap-3 px-3 py-2 text-sm">
+                        <span className="min-w-0 break-words">
+                          <span className="text-muted">{spaceLabel} / </span>
+                          <span className="font-medium text-text">{folder || tl(lang, 'settings.pinnedFoldersRoot')}</span>
+                        </span>
+                        <button
+                          type="button"
+                          className="btn-text shrink-0 text-xs"
+                          aria-label={`${tl(lang, 'nav.unpinOffline')}: ${spaceLabel} / ${folder || tl(lang, 'settings.pinnedFoldersRoot')}`}
+                          onClick={() => void vault.unpinFolder(folder, space)}
+                        >
+                          {tl(lang, 'nav.unpinOffline')}
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
               </SettingRow>
             )}
             <SettingRow title={tl(lang, 'settings.filesTitle')} desc={tl(lang, 'settings.filesDesc')}>

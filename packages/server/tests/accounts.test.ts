@@ -98,3 +98,20 @@ describe('migration 2', () => {
     expect(users.getUser('u2')!.isAdmin).toBe(false);
   });
 });
+
+describe('migration 37', () => {
+  it('preserves existing accounts and lets them inherit the server mode', () => {
+    const db = new DatabaseSync(':memory:');
+    try {
+      migrate(db, MIGRATIONS.filter(({ version }) => version <= 36));
+      db.prepare('INSERT INTO users (id, username, username_lower, created_at) VALUES (?, ?, ?, ?)').run('u1', 'anna', 'anna', 1);
+      expect(migrate(db)).toEqual([37]);
+      const users = new UserStore(db);
+      expect(users.getUser('u1')).toMatchObject({ username: 'anna', onlineMode: null });
+      expect(users.setOnlineMode('u1', 'online')).toBe(true);
+      expect(users.getUser('u1')?.onlineMode).toBe('online');
+    } finally {
+      db.close();
+    }
+  });
+});

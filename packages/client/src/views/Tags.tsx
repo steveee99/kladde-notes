@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { buildTagTree, extractMeta, isValidTag, normalizeTag, tagMatches, type TagNode } from '@kladde/shared';
+import { buildTagTree, isValidTag, normalizeTag, tagMatches, type TagNode } from '@kladde/shared';
 import { ChevronDown, ChevronRight, Merge, Pencil, Search, Tags as TagsIcon, X } from '../lib/icons';
 import { useVault, vault } from '../data/vault';
 import { navigate } from '../lib/router';
@@ -93,17 +93,25 @@ function RenameTagSheet({ tag, merge, allTags, onClose }: { tag: string; merge: 
   useLang();
   const [value, setValue] = useState(merge ? '' : tag);
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const target = normalizeTag(value);
   const valid = isValidTag(target) && target !== tag;
   const exists = allTags.includes(target);
   const nested = target.startsWith(`${tag}/`);
-  const affected = vault.ownNotes().filter((n) => extractMeta(n.path, n.content).tags.some((x) => tagMatches(x, tag))).length;
+  const affected = vault.ownNotes().filter((n) => (n.meta.tags ?? []).some((x) => tagMatches(x, tag))).length;
   const submit = async () => {
     if (!valid || busy) return;
     setBusy(true);
-    await vault.renameTag(tag, target);
-    onClose();
-    navigate(`/tags/${encodeURIComponent(target)}`, true);
+    setError(null);
+    try {
+      await vault.renameTag(tag, target);
+      onClose();
+      navigate(`/tags/${encodeURIComponent(target)}`, true);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
   };
   return (
     <Sheet title={merge ? t('tags.mergeTitle', { tag }) : t('tags.renameTitle', { tag })} onClose={onClose}>
@@ -142,6 +150,11 @@ function RenameTagSheet({ tag, merge, allTags, onClose }: { tag: string; merge: 
               : t('tags.willRename', { n: affected })}
           {valid && nested ? ` ${t('tags.nestedHint')}` : ''}
         </p>
+        {error && (
+          <p className="text-body-m text-error" role="alert">
+            {error}
+          </p>
+        )}
         <div className="flex justify-end gap-2 pb-2">
           <button type="button" className="btn-text" onClick={onClose}>
             {t('common.cancel')}
@@ -171,9 +184,9 @@ export function TagsView({ tag }: { tag?: string }) {
   const q = normalizeTag(query);
   const shown = filterTree(tree, q);
   const notes = selected
-    ? own.filter((n) => extractMeta(n.path, n.content).tags.some((x) => tagMatches(x, selected))).sort((a, b) => b.updatedAt - a.updatedAt)
+    ? own.filter((n) => (n.meta.tags ?? []).some((x) => tagMatches(x, selected))).sort((a, b) => b.updatedAt - a.updatedAt)
     : [];
-  const tagged = own.filter((n) => extractMeta(n.path, n.content).tags.length > 0).length;
+  const tagged = own.filter((n) => (n.meta.tags?.length ?? 0) > 0).length;
   const toggle = (x: string) =>
     setExpanded((prev) => {
       const next = new Set(prev);
