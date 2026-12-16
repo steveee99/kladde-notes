@@ -144,13 +144,24 @@ function graphOf(n: IndexedNote, interner: StringInterner): { kind: 0 | 1 | 2; t
 /** Text and, for a synced remote note, the kept copy of its document */
 const searchText = (n: IndexedNote): string => (n.remoteText ? `${n.content}\n${n.remoteText}` : n.content);
 
+/** Cheap fingerprint of what auto-links depend on in a note: its path and its frontmatter block */
+function titleKeyOf(n: { path: string; content: string }): string {
+  const m = /^---\r?\n[\s\S]*?\r?\n---/.exec(n.content.slice(0, 4000));
+  let h = 0;
+  if (m) for (let i = 0; i < m[0].length; i++) h = (Math.imul(h, 31) + m[0].charCodeAt(i)) | 0;
+  return `${n.path}\0${h}`;
+}
+
 class Space {
   readonly notes = new Map<string, IndexedNote>();
   readonly interner = new StringInterner();
   inverted = new InvertedIndex(this.interner);
   private seq = 0;
   private index: LinkIndex | null = null;
-  private automaton: { cursor: number; value: AhoCorasickAutomaton } | null = null;
+  private automaton: { stamp: number; count: number; value: AhoCorasickAutomaton } | null = null;
+  /** Bumped when a note's path or frontmatter changes or notes appear: typing in a body keeps the automaton */
+  private titleStamp = 0;
+  private readonly titleKeys = new Map<string, string>();
   private stale = true;
   usedAt = Date.now();
 
@@ -168,6 +179,11 @@ class Space {
     const prev = this.notes.get(n.id);
     if (prev) this.byteSize -= prev.bytes ?? 0;
     n.bytes = estimateNoteBytes(n);
+    const key = titleKeyOf(n);
+    if (this.titleKeys.get(n.id) !== key) {
+      this.titleKeys.set(n.id, key);
+      this.titleStamp++;
+    }
     this.byteSize += n.bytes;
     this.notes.set(n.id, n);
   }
@@ -177,6 +193,7 @@ class Space {
     if (prev) {
       this.byteSize -= prev.bytes ?? 0;
       this.notes.delete(id);
+      // A replacement puts the note back right away (`putNote` compares); the count check covers real removals
     }
   }
 
@@ -236,6 +253,7 @@ class Space {
     this.usedAt = Date.now();
     if (msg.mode === 'full') {
       this.notes.clear();
+      this.titleKeys.clear();
       this.system.clear();
       this.byteSize = 0;
       for (const id of msg.systemIds) this.system.add(this.interner.intern(id));
@@ -252,6 +270,7 @@ class Space {
     this.seq = Math.max(this.seq, msg.seq);
     for (const id of msg.deletedIds) {
       this.deleteNote(id);
+      this.titleKeys.delete(id);
       this.system.delete(id);
       this.inverted.remove(id);
     }
@@ -372,7 +391,7 @@ class Space {
   }
 
   autoLinkAutomaton(): AhoCorasickAutomaton {
-    if (this.automaton && this.automaton.cursor === this.seq) {
+    if (this.automaton && this.automaton.stamp === this.titleStamp && this.automaton.count === this.notes.size) {
       return this.automaton.value;
     }
     const candidates: AutoLinkCandidate[] = [];
@@ -390,7 +409,7 @@ class Space {
       }
     }
     const value = buildAhoCorasick(candidates);
-    this.automaton = { cursor: this.seq, value };
+    this.automaton = { stamp: this.titleStamp, count: this.notes.size, value };
     return value;
   }
 }
@@ -862,8 +881,6 @@ export class SpaceIndexes {
     const warmVisible: { space: Space; only?: Set<string> }[] = [];
     for (const v of this.store.visibleSpaces(userId)) {
       const space = this.spaces.get(v.ownerId);
-      // A partial set of hints would make links into the omitted space look unresolved.
-      if (space && space.notes.size > 10_000) return undefined;
       if (space && space.notes.size > 0) warmVisible.push({ space, only: v.only });
     }
     if (!warmVisible.length) return undefined;

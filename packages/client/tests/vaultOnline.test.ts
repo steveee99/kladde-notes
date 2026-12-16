@@ -259,6 +259,25 @@ describe('vault in online mode', () => {
     expect(a.vault.findByTitle('Project Alpha')?.id).toBe(targetId);
   });
 
+  it('resolves ids, Zettel prefixes and ties like the LinkIndex and tracks the auto-link stamp', async () => {
+    const zid = id();
+    const idNote = id();
+    s.serverPush([
+      { id: zid, path: 'Notes/202401011200 Idee.md', content: 'x' },
+      { id: idNote, path: 'Notes/Other.md', content: '---\nid: KL-7\n---\n' },
+    ]);
+    const a = await s.device();
+    expect(a.vault.resolveLink('202401011200')).toBe(zid);
+    expect(a.vault.resolveLink('kl-7')).toBe(idNote);
+    expect(a.vault.resolveLink('Other#Heading|Alias')).toBe(idNote);
+    expect(a.vault.resolveLink('missing')).toBeNull();
+    const stamp = a.vault.getAutoLinkStamp();
+    await a.vault.ensureFull(idNote);
+    await a.vault.update(idNote, { title: 'Renamed' });
+    expect(a.vault.getAutoLinkStamp()).not.toBe(stamp);
+    expect(a.vault.resolveLink('Renamed')).toBe(idNote);
+  });
+
   it('prunes revoked cached full notes from IndexedDB when spaceSig changes', async () => {
     const bob = s.ctx.users.createUser('bob');
     const sharedId = id();

@@ -18,7 +18,7 @@ function dragText(item: DragItem): string {
   if (item.kind === 'folder') return item.path;
   const note = vault.get(item.id);
   if (!note) return '';
-  return `[[${vault.links().notes.get(item.id)?.title ?? splitPath(note.path).name}]]`;
+  return `[[${vault.linkTitleOf(item.id) || splitPath(note.path).name}]]`;
 }
 
 export function dragSource(item: DragItem) {

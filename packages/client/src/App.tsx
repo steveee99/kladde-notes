@@ -151,14 +151,13 @@ Object.assign(editorHost, {
   },
   // Only through the link index (title, frontmatter id, Zettel id); the vault only holds notes this reader may see
   resolveEmbed: (target: string) => {
-    const links = vault.links();
-    const id = links.resolve(target);
+    const id = vault.online ? vault.resolveLink(target) : vault.links().resolve(target);
     const note = id ? vault.get(id) : undefined;
     if (!note || note.deleted) return null;
     const full = vault.full(note.id);
     // Online mode: only the catalog entry until the text is loaded (read-only meanwhile)
     if (!full) vault.prefetch(note.id);
-    return { id: note.id, title: links.notes.get(note.id)?.title ?? target, content: full?.content ?? '', canWrite: note.access !== 'read' && !isReadOnly() && !!full, variables: variablesOfNote(note) };
+    return { id: note.id, title: vault.linkTitleOf(note.id) || target, content: full?.content ?? '', canWrite: note.access !== 'read' && !isReadOnly() && !!full, variables: variablesOfNote(note) };
   },
   loadRemote: loadRemoteEmbed,
   remoteHosts,
@@ -196,21 +195,10 @@ Object.assign(editorHost, {
   },
   tags: () => vault.tagCounts(),
   people: (noteId: string) => (vault.features().mentions.enabled ? vault.peopleOf(noteId) : []),
-  autoLinkTargets: (excludeId?: string) => vault.links().autoLinkTargets(excludeId),
-  autoLinkCandidates: () => {
-    const out: AutoLinkCandidate[] = [];
-    const rc = vault.roleConfig();
-    for (const n of vault.list()) {
-      if (isHiddenPath(n.path)) continue;
-      const { name } = splitPath(n.path);
-      const title = projectTitleOfMeta(n.path, n.meta, rc).trim();
-      if (title.length >= 2) out.push({ noteId: n.id, name: title, target: title });
-      const zettel = ZETTEL_ID_PATTERN.exec(name)?.[1];
-      if (zettel && zettel !== title) out.push({ noteId: n.id, name: zettel, target: title });
-    }
-    return out;
-  },
-  autoLinkIndexStamp: () => vault.getPathStamp(),
+  autoLinkTargets: (excludeId?: string) =>
+    vault.online ? autoLinkTargetsOf(excludeId) : vault.links().autoLinkTargets(excludeId),
+  autoLinkCandidates: () => autoLinkCandidatesOf(),
+  autoLinkIndexStamp: () => vault.getAutoLinkStamp(),
   autoLinkHints: (noteId: string, version?: number) => {
     const v = version ?? vault.get(noteId)?.version;
     return v !== undefined ? vault.linkHints(noteId, v) : undefined;
@@ -227,6 +215,33 @@ Object.assign(editorHost, {
   pickAttachment: (onPick: (file: UploadedFile) => void) => openDialog({ kind: 'attachment', onPick }),
   recordVoice,
 });
+
+let candidateCache: { stamp: number; items: AutoLinkCandidate[] } | null = null;
+
+/** Titles and Zettel ids of all notes, built from the catalog once per path/title change (not per call) */
+function autoLinkCandidatesOf(excludeId?: string): AutoLinkCandidate[] {
+  const stamp = vault.getAutoLinkStamp();
+  if (!candidateCache || candidateCache.stamp !== stamp) {
+    const items: AutoLinkCandidate[] = [];
+    const rc = vault.roleConfig();
+    for (const n of vault.list()) {
+      if (isHiddenPath(n.path)) continue;
+      const { name } = splitPath(n.path);
+      const title = projectTitleOfMeta(n.path, n.meta, rc).trim();
+      if (title.length >= 2) items.push({ noteId: n.id, name: title, target: title });
+      const zettel = ZETTEL_ID_PATTERN.exec(name)?.[1];
+      if (zettel && zettel !== title) items.push({ noteId: n.id, name: zettel, target: title });
+    }
+    candidateCache = { stamp, items };
+  }
+  return excludeId ? candidateCache.items.filter((c) => c.noteId !== excludeId) : candidateCache.items;
+}
+
+function autoLinkTargetsOf(excludeId?: string): { name: string; target: string }[] {
+  const seen = new Map<string, { name: string; target: string }>();
+  for (const c of autoLinkCandidatesOf(excludeId)) if (!seen.has(c.name.toLowerCase())) seen.set(c.name.toLowerCase(), { name: c.name, target: c.target });
+  return [...seen.values()].sort((a, b) => b.name.length - a.name.length);
+}
 
 function safeDecode(part: string): string {
   try {

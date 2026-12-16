@@ -11,12 +11,9 @@ import {
   calendarEntries,
   createDailyDateExtractor,
   DATE_FIELDS,
-  extractMeta,
-  NoteMemo,
   parseDate,
   projectTitleOfMeta,
   shiftCalendar,
-  TASK_LINE,
   taskTags,
   toDateString,
   type CalendarEntry,
@@ -65,9 +62,6 @@ function readPrefs(): CalendarPrefs {
     return DEFAULTS;
   }
 }
-
-/** Tags of the note itself, without the ones written in its tasks: those belong to their task only */
-const ownTagMemo = new NoteMemo<string[]>((n) => extractMeta(n.path, n.content.split('\n').filter((l) => !TASK_LINE.test(l)).join('\n')).tags);
 
 const usePhone = () => {
   const query = '(max-width: 639.98px)';
@@ -163,8 +157,6 @@ export function CalendarPlanner({ children }: { children?: ReactNode }) {
       {
         dailyDate,
         noteTags: (id) => {
-          const full = vault.full(id);
-          if (full) return ownTagMemo.get(full);
           const n = byId.get(id);
           if (!n) return [];
           const tTags = taskTagsByNote.get(id);

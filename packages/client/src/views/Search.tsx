@@ -78,7 +78,7 @@ export function SearchView() {
       }
     }
     const local = vault
-      .list()
+      .locallySearchable()
       .filter((n) => {
         if (isHiddenPath(n.path) || seen.has(n.id)) return false;
         const full = vault.full(n.id);

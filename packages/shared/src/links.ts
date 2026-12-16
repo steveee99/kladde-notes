@@ -130,11 +130,96 @@ function sameLinkShape(a: ParsedNote, b: ParsedNote): boolean {
   );
 }
 
+interface LookupMaps {
+  byTitle: Map<string, string>;
+  byId: Map<string, string>;
+  byPath: Map<string, string>;
+}
+
+/**
+ * The one set of rules that decides what a link target resolves to (title, folder name of a project home,
+ * frontmatter title, aliases, id, Zettel prefix, path suffixes). Used by `LinkIndex` and by `CatalogLinkLookup`.
+ */
+function registerLookups(items: { id: string; path: string; p: ParsedNote }[], maps: LookupMaps): void {
+  for (const { id, path, p } of items) {
+    const { title: displayTitle, name, folderLeaf, zid } = p;
+    if (p.isProjectHome) {
+      if (displayTitle && !maps.byTitle.has(displayTitle.toLowerCase())) maps.byTitle.set(displayTitle.toLowerCase(), id);
+      if (folderLeaf && !maps.byTitle.has(folderLeaf.toLowerCase())) maps.byTitle.set(folderLeaf.toLowerCase(), id);
+      if (folderLeaf && !maps.byTitle.has(`${folderLeaf}/${name}`.toLowerCase())) maps.byTitle.set(`${folderLeaf}/${name}`.toLowerCase(), id);
+    } else if (!maps.byTitle.has(name.toLowerCase())) {
+      maps.byTitle.set(name.toLowerCase(), id);
+    }
+    if (p.frontmatterTitle && !maps.byTitle.has(p.frontmatterTitle.toLowerCase())) maps.byTitle.set(p.frontmatterTitle.toLowerCase(), id);
+    if (zid && !maps.byId.has(zid.toLowerCase())) maps.byId.set(zid.toLowerCase(), id);
+    // The full path wins over a shorter suffix of another note
+    maps.byPath.set(path.replace(/\.md$/i, '').toLowerCase(), id);
+  }
+  for (const { id, path, p } of items) {
+    for (const alias of p.aliases) {
+      const key = alias.toLowerCase();
+      if (!maps.byTitle.has(key)) maps.byTitle.set(key, id);
+    }
+    const segments = path.replace(/\.md$/i, '').split('/');
+    for (let i = segments.length - 2; i >= 1; i--) {
+      const key = segments.slice(i).join('/').toLowerCase();
+      if (!maps.byPath.has(key)) maps.byPath.set(key, id);
+    }
+  }
+}
+
+function resolveIn(maps: LookupMaps, link: string): string | null {
+  const key = link.trim().toLowerCase();
+  if (maps.byTitle.has(key)) return maps.byTitle.get(key)!;
+  if (maps.byId.has(key)) return maps.byId.get(key)!;
+  const zid = ZETTEL_ID_PATTERN.exec(key)?.[1];
+  if (zid && maps.byId.has(zid)) return maps.byId.get(zid)!;
+  if (key.includes('/')) {
+    const byPath = resolvePathIn(maps, key);
+    if (byPath) return byPath;
+  }
+  return null;
+}
+
+function resolvePathIn(maps: LookupMaps, path: string): string | null {
+  const key = path
+    .trim()
+    .toLowerCase()
+    .replace(/^\.?\/+/, '')
+    .replace(/\.md$/, '');
+  return maps.byPath.get(key) ?? null;
+}
+
+/** Link lookup over catalog entries only (no text): same answers as `LinkIndex.resolve` for the same notes */
+export class CatalogLinkLookup {
+  private readonly maps: LookupMaps = { byTitle: new Map(), byId: new Map(), byPath: new Map() };
+
+  constructor(notes: { id: string; path: string; meta?: CatalogMeta }[], config: RoleFolderMap = PARA) {
+    registerLookups(
+      notes.filter((n) => !isHiddenPath(n.path)).map((n) => ({ id: n.id, path: n.path, p: parseNote({ id: n.id, path: n.path, meta: n.meta, partial: true }, config) })),
+      this.maps,
+    );
+  }
+
+  resolve(link: string): string | null {
+    return resolveIn(this.maps, link);
+  }
+}
+
+export function buildCatalogLinkLookup(notes: { id: string; path: string; meta?: CatalogMeta }[], config: RoleFolderMap = PARA): CatalogLinkLookup {
+  return new CatalogLinkLookup(notes, config);
+}
+
+export function resolveCatalogLink(lookup: CatalogLinkLookup, link: string): string | null {
+  return lookup.resolve(link);
+}
+
 export class LinkIndex<N extends LinkNote = LinkNote> {
-  private byTitle = new Map<string, string>();
-  private byId = new Map<string, string>();
+  /** @internal lookup tables, read through `resolve` */
+  byTitle = new Map<string, string>();
+  byId = new Map<string, string>();
   /** Path suffixes ("Produkte/index", "AI-Memory/Produkte/index"): [[folder/name]] links and OKF path links (#94) */
-  private byPath = new Map<string, string>();
+  byPath = new Map<string, string>();
   readonly notes = new Map<string, N & { title: string; folder: string; links: string[]; zid: string | null }>();
   private outgoingCache = new Map<string, string[]>();
   private incoming = new Map<string, Set<string>>();
@@ -154,33 +239,12 @@ export class LinkIndex<N extends LinkNote = LinkNote> {
       const isPartial = !!n.partial || n.content === undefined;
       const p = old && old.partial === isPartial && old.content === n.content && old.path === n.path && old.meta === n.meta ? old : parseNote(n, config);
       this.parsed.set(n.id, p);
-      const { title: displayTitle, name, folderLeaf, zid } = p;
-      this.notes.set(n.id, { ...n, title: displayTitle, folder: p.folder, links: p.links, zid });
-      if (p.isProjectHome) {
-        if (displayTitle && !this.byTitle.has(displayTitle.toLowerCase())) this.byTitle.set(displayTitle.toLowerCase(), n.id);
-        if (folderLeaf && !this.byTitle.has(folderLeaf.toLowerCase())) this.byTitle.set(folderLeaf.toLowerCase(), n.id);
-        if (folderLeaf && !this.byTitle.has(`${folderLeaf}/${name}`.toLowerCase())) this.byTitle.set(`${folderLeaf}/${name}`.toLowerCase(), n.id);
-      } else {
-        if (!this.byTitle.has(name.toLowerCase())) this.byTitle.set(name.toLowerCase(), n.id);
-      }
-      if (p.frontmatterTitle && !this.byTitle.has(p.frontmatterTitle.toLowerCase())) this.byTitle.set(p.frontmatterTitle.toLowerCase(), n.id);
-      if (zid && !this.byId.has(zid.toLowerCase())) this.byId.set(zid.toLowerCase(), n.id);
-      const segments = n.path.replace(/\.md$/i, '').split('/');
-      // The full path wins over a shorter suffix of another note
-      this.byPath.set(segments.join('/').toLowerCase(), n.id);
+      this.notes.set(n.id, { ...n, title: p.title, folder: p.folder, links: p.links, zid: p.zid });
     }
-    for (const n of this.notes.values()) {
-      const p = this.parsed.get(n.id)!;
-      for (const alias of p.aliases) {
-        const key = alias.toLowerCase();
-        if (!this.byTitle.has(key)) this.byTitle.set(key, n.id);
-      }
-      const segments = n.path.replace(/\.md$/i, '').split('/');
-      for (let i = segments.length - 2; i >= 1; i--) {
-        const key = segments.slice(i).join('/').toLowerCase();
-        if (!this.byPath.has(key)) this.byPath.set(key, n.id);
-      }
-    }
+    registerLookups(
+      [...this.notes.values()].map((n) => ({ id: n.id, path: n.path, p: this.parsed.get(n.id)! })),
+      this,
+    );
     for (const [id, n] of this.notes) {
       const pathLinks = this.parsed.get(id)!.pathLinks.map((url) => okfLinkTarget(url, n.folder));
       const targets = [
@@ -229,26 +293,12 @@ export class LinkIndex<N extends LinkNote = LinkNote> {
 
   /** Note id for a link target, or null */
   resolve(link: string): string | null {
-    const key = link.trim().toLowerCase();
-    if (this.byTitle.has(key)) return this.byTitle.get(key)!;
-    if (this.byId.has(key)) return this.byId.get(key)!;
-    const zid = ZETTEL_ID_PATTERN.exec(key)?.[1];
-    if (zid && this.byId.has(zid)) return this.byId.get(zid)!;
-    if (key.includes('/')) {
-      const byPath = this.resolvePath(key);
-      if (byPath) return byPath;
-    }
-    return null;
+    return resolveIn(this, link);
   }
 
   /** Note id for a path or path suffix ("Produkte/Foo", "/Produkte/Foo.md"), or null */
   resolvePath(path: string): string | null {
-    const key = path
-      .trim()
-      .toLowerCase()
-      .replace(/^\.?\/+/, '')
-      .replace(/\.md$/, '');
-    return this.byPath.get(key) ?? null;
+    return resolvePathIn(this, path);
   }
 
   outgoing(id: string): string[] {

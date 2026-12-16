@@ -28,8 +28,6 @@ import {
   noteMeta,
   createDailyDateExtractor,
   decodeCompactCatalog,
-  encodeCompactCatalog,
-  ZETTEL_ID_PATTERN,
   actorId,
   addVerification,
   adoptedContent,
@@ -148,6 +146,9 @@ import {
   newDatabaseNoteContent,
   parseDatabase,
   MILESTONE_FOLDER,
+  buildCatalogLinkLookup,
+  resolveCatalogLink,
+  type CatalogLinkLookup,
 } from '@kladde/shared';
 import { api, ApiError, restoreTrash, restoreTrashBatch, setAccountOnlineMode, setGroupOnlineMode } from '../lib/api';
 import { changeTask } from '../lib/taskChange';
@@ -165,6 +166,7 @@ import { onlineQueries } from './onlineQueries';
 import { welcomeNotes } from './welcome';
 
 /** Notes fetched with their text per request */
+const CATALOG_KEY_PREFIX = 'n:';
 const FETCH_BATCH = 500;
 /** In-memory cap for speculatively prefetched note bodies (never written to IndexedDB `notes` store) */
 const MAX_PREFETCHED = 60;
@@ -285,9 +287,7 @@ class Vault {
   private linkLookupCache: {
     pathStamp: number;
     metaStamp: number;
-    byPath: Map<string, string>;
-    byId: Map<string, string>;
-    byTitle: Map<string, string>;
+    lookup: CatalogLinkLookup;
   } | null = null;
   private recentCache: { version: number; includeMemory: boolean; limit: number; items: CatalogNote[] } | null = null;
   private pendingOps: QueuedOp[] = [];
@@ -299,6 +299,10 @@ class Vault {
   private keepRejections = 0;
   private sseOpened = false;
   private catalogSaveTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Catalog entries changed or removed since the last write: only these records go to IndexedDB (#180) */
+  private catalogDirtyIds = new Set<string>();
+  /** The stored catalog is in the older one-record format or unknown: the next write replaces all records */
+  private catalogRewrite = false;
   private indexStamp = 0;
   private indexStampListeners = new Set<() => void>();
   private pinnedSet = new Set<string>();
@@ -372,6 +376,7 @@ class Vault {
     const prev = this.notes.get(note.id);
     this.notes.set(note.id, note);
     this.notesStamp++;
+    if (this.online && this.ready) this.catalogDirtyIds.add(note.id);
     if (note.dirty) this.dirtyIds.add(note.id);
     else this.dirtyIds.delete(note.id);
     if (!note.deleted && isLocalNote(note)) {
@@ -396,6 +401,7 @@ class Vault {
   }
 
   private deleteEntry(id: string): void {
+    if (this.online && this.ready) this.catalogDirtyIds.add(id);
     if (this.notes.delete(id)) {
       this.titleMetaStamp++;
       this.notesStamp++;
@@ -428,7 +434,15 @@ class Vault {
     this.pendingOps = [...storedOps].sort((a, b) => a.order - b.order);
     this.opOrder = this.pendingOps.reduce((m, o) => Math.max(m, o.order), 0);
     if (snapshot?.catalog) {
+      // Older format: read it, and write the per-note records on the next save
       for (const s of decodeCompactCatalog(snapshot.catalog)) {
+        if (!s.deleted) this.setEntry(catalogFromSynced(s));
+      }
+      this.catalogRewrite = true;
+    } else if (this.online && snapshot) {
+      const records = await this.db.getAll('catalog', IDBKeyRange.bound(CATALOG_KEY_PREFIX, `${CATALOG_KEY_PREFIX}\uffff`));
+      if (generation !== this.generation) return;
+      for (const s of records as unknown as SyncedNote[]) {
         if (!s.deleted) this.setEntry(catalogFromSynced(s));
       }
     }
@@ -656,25 +670,72 @@ class Vault {
     }, 1500);
   }
 
+  /** Records to write for the entries changed since the last write (all of them after a full rewrite) */
+  private takeCatalogChanges(): { put: SyncedNote[]; remove: string[]; rewrite: boolean } {
+    const rewrite = this.catalogRewrite;
+    const ids = rewrite ? this.notes.keys() : this.catalogDirtyIds;
+    const put: SyncedNote[] = [];
+    const remove: string[] = [];
+    for (const id of ids) {
+      const n = this.notes.get(id);
+      if (!n || n.deleted || n.path.startsWith(SYSTEM_PREFIX)) remove.push(id);
+      else put.push(toSyncedCatalog(n));
+    }
+    this.catalogDirtyIds = new Set();
+    this.catalogRewrite = false;
+    return { put, remove, rewrite };
+  }
+
   private async flushCatalogSave(): Promise<void> {
     if (!this.online || !this.db || this.memCursor === null) return;
-    const catalogNotes: SyncedNote[] = [];
-    for (const n of this.notes.values()) {
-      if (!n.deleted && !n.path.startsWith(SYSTEM_PREFIX)) catalogNotes.push(toSyncedCatalog(n));
+    const { put, remove, rewrite } = this.takeCatalogChanges();
+    const header: PersistedCatalog = { cursor: this.memCursor, spaceSig: this.spaceSig, sharedFolders: this.sharedFolders, groups: this.groups };
+    try {
+      await this.writeCatalogRecords(put, remove, rewrite, header, this.memCursor);
+    } catch (e) {
+      // Keep what was not written for the next attempt
+      for (const s of put) this.catalogDirtyIds.add(s.id);
+      for (const id of remove) this.catalogDirtyIds.add(id);
+      if (rewrite) this.catalogRewrite = true;
+      throw e;
     }
-    const snapshot: PersistedCatalog = {
-      catalog: encodeCompactCatalog(catalogNotes),
-      cursor: this.memCursor,
-      spaceSig: this.spaceSig,
-      sharedFolders: this.sharedFolders,
-      groups: this.groups,
-    };
-    const tx = this.db.transaction(['catalog', 'meta'], 'readwrite');
-    await Promise.all([
-      tx.objectStore('catalog').put(snapshot, 'snapshot'),
-      tx.objectStore('meta').put(this.memCursor, 'cursor'),
-      tx.done,
-    ]);
+  }
+
+  /** Only changed records, in chunks so a first sync of 100,000 notes does not block the page in one go */
+  private async writeCatalogRecords(put: SyncedNote[], remove: string[], rewrite: boolean, header: PersistedCatalog, cursor: number): Promise<void> {
+    const db = this.db;
+    if (!db) return;
+    const CHUNK = 4000;
+    const records = put.length + remove.length;
+    if (records <= CHUNK && !rewrite) {
+      const tx = db.transaction(['catalog', 'meta'], 'readwrite');
+      this.putCatalogRecords(tx.objectStore('catalog'), put, remove, header);
+      await Promise.all([tx.objectStore('meta').put(cursor, 'cursor'), tx.done]);
+      return;
+    }
+    if (rewrite) {
+      const tx = db.transaction('catalog', 'readwrite');
+      await Promise.all([tx.store.clear(), tx.done]);
+    }
+    for (let i = 0; i < put.length; i += CHUNK) {
+      const tx = db.transaction('catalog', 'readwrite');
+      this.putCatalogRecords(tx.store, put.slice(i, i + CHUNK), [], null);
+      await tx.done;
+    }
+    const tx = db.transaction(['catalog', 'meta'], 'readwrite');
+    this.putCatalogRecords(tx.objectStore('catalog'), [], remove, header);
+    await Promise.all([tx.objectStore('meta').put(cursor, 'cursor'), tx.done]);
+  }
+
+  private putCatalogRecords(store: { put(value: never, key?: string): Promise<unknown>; delete(key: string): Promise<unknown> }, put: SyncedNote[], remove: string[], header: PersistedCatalog | null): void {
+    for (const s of put) void store.put(s as never, `${CATALOG_KEY_PREFIX}${s.id}`);
+    for (const id of remove) void store.delete(`${CATALOG_KEY_PREFIX}${id}`);
+    if (header) void store.put(header as never, 'snapshot');
+  }
+
+  private rewriteAllCatalog(): { put: SyncedNote[]; remove: string[]; rewrite: boolean } {
+    this.catalogRewrite = true;
+    return this.takeCatalogChanges();
   }
 
   private async applyNoteDelta(delta: NoteDeltaEvent): Promise<void> {
@@ -867,20 +928,26 @@ class Vault {
     const queued: QueuedOp = { id: newId(), order: ++this.opOrder, op, createdAt: Date.now(), rollback };
     if (prevTasks) this.opPrevTasks.set(queued.id, prevTasks);
     this.pendingOps.push(queued);
-    this.emit();
 
+    // Persist the op for offline resilience, but do not make the request wait for it (or for the views that
+    // re-render on `emit`): at 100,000 notes those cost more than the request itself.
     const storeNames: ('ops' | 'notes')[] = updatedLocal ? ['ops', 'notes'] : ['ops'];
     const tx = this.db.transaction(storeNames, 'readwrite');
     const writes: Promise<unknown>[] = [tx.objectStore('ops').put(queued)];
     if (updatedLocal) writes.push(tx.objectStore('notes').put(updatedLocal));
     writes.push(tx.done);
-    await Promise.all(writes);
+    const persisted = Promise.all(writes);
 
     if (isOffline) {
+      queueMicrotask(() => this.emit());
+      await persisted;
       this.setState('offline');
       return;
     }
-    await this.flushOps();
+    const flushed = this.flushOps();
+    queueMicrotask(() => this.emit());
+    await persisted;
+    await flushed;
   }
 
   private flushOps(keepRejected = false): Promise<void> {
@@ -1070,6 +1137,15 @@ class Vault {
       if (n && !n.deleted && isLocalNote(n)) out.push(n);
     }
     return out;
+  }
+
+  /**
+   * Notes the browser can search itself: online, only those whose text is loaded (the server answers for the rest);
+   * offline, all of them.
+   */
+  locallySearchable(): CatalogNote[] {
+    const all = this.list();
+    return this.online ? all.filter((n) => isLocalNote(n) || this.prefetched.has(n.id)) : all;
   }
 
   /** Top `limit` most recently updated non-hidden notes in O(N) without sorting the entire 100k catalog */
@@ -1668,40 +1744,27 @@ class Vault {
     const raw = target.trim();
     if (!raw) return null;
     if (!this.linkLookupCache || this.linkLookupCache.pathStamp !== this.pathStamp || this.linkLookupCache.metaStamp !== this.titleMetaStamp) {
-      const byPath = new Map<string, string>();
-      const byId = new Map<string, string>();
-      const byTitle = new Map<string, string>();
-      const config = this.roleConfig();
-      for (const n of this.list()) {
-        if (isHiddenPath(n.path)) continue;
-        const pathNoExt = n.path.replace(/\.md$/i, '').toLowerCase();
-        if (!byPath.has(pathNoExt)) byPath.set(pathNoExt, n.id);
-        const { name } = splitPath(n.path);
-        const nameLower = name.toLowerCase();
-        if (!byTitle.has(nameLower)) byTitle.set(nameLower, n.id);
-        const display = projectTitleOfMeta(n.path, n.meta, config).trim().toLowerCase();
-        if (display && !byTitle.has(display)) byTitle.set(display, n.id);
-        const zettel = ZETTEL_ID_PATTERN.exec(name)?.[1];
-        const metaId = (n.meta.id || zettel || '').trim().toLowerCase();
-        if (metaId && !byId.has(metaId)) byId.set(metaId, n.id);
-        if (n.meta.aliases) {
-          for (const alias of n.meta.aliases) {
-            const a = alias.trim().toLowerCase();
-            if (a && !byTitle.has(a)) byTitle.set(a, n.id);
-          }
-        }
-      }
-      this.linkLookupCache = { pathStamp: this.pathStamp, metaStamp: this.titleMetaStamp, byPath, byId, byTitle };
+      this.linkLookupCache = {
+        pathStamp: this.pathStamp,
+        metaStamp: this.titleMetaStamp,
+        lookup: buildCatalogLinkLookup(this.list(), this.roleConfig()),
+      };
     }
-    const key = raw.replace(/#.*$/, '').replace(/\|.*$/, '').trim().replace(/\.md$/i, '').toLowerCase();
+    const key = raw.replace(/#.*$/, '').replace(/\|.*$/, '').trim().replace(/\.md$/i, '');
     if (!key) return null;
-    return (
-      this.linkLookupCache.byPath.get(key) ??
-      this.linkLookupCache.byId.get(key) ??
-      this.linkLookupCache.byTitle.get(key) ??
-      null
-    );
+    return resolveCatalogLink(this.linkLookupCache.lookup, key);
   }
+
+  /** The title a [[link]] to this note shows (file name, or the project/frontmatter title of a project home) */
+  linkTitleOf(id: string): string {
+    const n = this.get(id);
+    if (!n) return '';
+    if (!this.online) return this.links().notes.get(id)?.title ?? splitPath(n.path).name;
+    return isFolderProjectHome(n.path, this.roleConfig()) ? projectTitleOfMeta(n.path, n.meta, this.roleConfig()) : splitPath(n.path).name;
+  }
+
+  /** Number that changes whenever paths, titles or aliases (everything auto-links depend on) change */
+  getAutoLinkStamp = () => this.pathStamp + this.titleMetaStamp;
 
   findByTitle(title: string): CatalogNote | undefined {
     const id = this.online ? this.resolveLink(title) : this.links().resolve(title);
@@ -3458,18 +3521,18 @@ class Vault {
         for (const id of removed) ops.push(notesStore.delete(id));
       }
       if (catalogDirty) {
-        const catalogNotes: SyncedNote[] = [];
-        for (const n of this.notes.values()) {
-          if (!n.deleted && !n.path.startsWith(SYSTEM_PREFIX)) catalogNotes.push(toSyncedCatalog(n));
+        // Only the entries this pull changed; a full reload (since 0) replaces them all
+        const changes = this.takeCatalogChanges();
+        const rewrite = changes.rewrite || since === 0;
+        const header: PersistedCatalog = { cursor: res.cursor, spaceSig: nextSpaceSig, sharedFolders: this.sharedFolders, groups: this.groups };
+        const catalogStore = tx.objectStore('catalog');
+        if (rewrite) {
+          const all = changes.rewrite ? changes : this.rewriteAllCatalog();
+          void catalogStore.clear();
+          this.putCatalogRecords(catalogStore, all.put, [], header);
+        } else {
+          this.putCatalogRecords(catalogStore, changes.put, changes.remove, header);
         }
-        const snapshot: PersistedCatalog = {
-          catalog: encodeCompactCatalog(catalogNotes),
-          cursor: res.cursor,
-          spaceSig: nextSpaceSig,
-          sharedFolders: this.sharedFolders,
-          groups: this.groups,
-        };
-        ops.push(tx.objectStore('catalog').put(snapshot, 'snapshot'));
       }
       if (storeNames.includes('meta')) {
         const metaStore = tx.objectStore('meta');

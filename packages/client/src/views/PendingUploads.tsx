@@ -35,7 +35,7 @@ export function PendingUploadsCard() {
                   {formatBytes(item.size)} ·{' '}
                   {note ? (
                     <button className="hover:text-primary hover:underline" onClick={() => navigate(`/n/${note.id}`)}>
-                      {vault.links().notes.get(note.id)?.title ?? note.path}
+                      {vault.linkTitleOf(note.id) || note.path}
                     </button>
                   ) : (
                     tl(lang, 'uploads.noNote')

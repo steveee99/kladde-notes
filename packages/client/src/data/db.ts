@@ -36,7 +36,8 @@ export interface PendingUpload {
 }
 
 export interface PersistedCatalog {
-  catalog: OnlineCompactCatalog;
+  /** Older format: the whole catalog in one record. Now one record `n:<id>` per note, the header has none */
+  catalog?: OnlineCompactCatalog;
   cursor: number;
   spaceSig: string | null;
   sharedFolders: SharedFolder[];

@@ -403,3 +403,22 @@ describe('LinkIndex offline vs online catalog parity', () => {
     expect(rebuilt.resolve('A-One')).toBeNull();
   });
 });
+
+describe('CatalogLinkLookup parity', () => {
+  it('resolves like LinkIndex over the same notes', async () => {
+    const { noteMeta } = await import('../src/catalog');
+    const { buildCatalogLinkLookup, resolveCatalogLink } = await import('../src/links');
+    const raw = [
+      { id: 'a', path: 'Notes/Alpha.md', content: '---\ntitle: Fancy Title\naliases: [Al, Shared]\n---\ntext' },
+      { id: 'b', path: 'Notes/Beta.md', content: '---\nid: B-1\naliases: [Shared]\n---\ntext' },
+      { id: 'c', path: 'Notes/202401011200 Zettel.md', content: 'body' },
+      { id: 'd', path: '1 Projekte/Mars/Home.md', content: '---\ntitle: Mars Mission\n---\nx' },
+      { id: 'e', path: 'Other/Alpha.md', content: 'dup' },
+    ];
+    const full = new LinkIndex(raw);
+    const lookup = buildCatalogLinkLookup(raw.map((n) => ({ id: n.id, path: n.path, meta: noteMeta(n.path, n.content) })));
+    for (const key of ['Fancy Title', 'al', 'Shared', 'B-1', '202401011200', '202401011200 Zettel', 'Mars Mission', 'Mars', 'Mars/Home', 'Notes/Alpha', 'Other/Alpha', 'alpha', 'nope', 'Projekte/Mars/Home']) {
+      expect(resolveCatalogLink(lookup, key), key).toBe(full.resolve(key));
+    }
+  });
+});

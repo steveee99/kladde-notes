@@ -54,12 +54,9 @@ import {
   Download,
 } from '../lib/icons';
 import {
-  isExcalidrawNote,
   INBOX_FOLDER,
   isHiddenPath,
   Me,
-  pdfNoteOf,
-  remoteNoteOf,
   projectTitleOfMeta,
   roleOfFolder,
   splitPath,
@@ -1263,7 +1260,7 @@ function sortedByFolder(notes: CatalogNote[], lang: Lang): Map<string, CatalogNo
   return map;
 }
 
-export function Sidebar({ me, onNavigate, isAdmin, headerAction, panel }: { me: Me; onNavigate?: () => void; isAdmin?: boolean; headerAction?: React.ReactNode; panel?: boolean }) {
+export function Sidebar({ me, onNavigate, headerAction, panel }: { me: Me; onNavigate?: () => void; isAdmin?: boolean; headerAction?: React.ReactNode; panel?: boolean }) {
   const version = useVault();
   const lang = useLang();
   const loc = locale(lang);

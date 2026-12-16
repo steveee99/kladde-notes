@@ -12,9 +12,8 @@ const MAX = 8;
 
 /** The [[link]] target of a note: its title, or its path when another note has the same title */
 function linkTargetOf(n: CatalogNote): string {
-  const links = vault.links();
-  const title = links.notes.get(n.id)?.title ?? splitPath(n.path).name;
-  return links.resolve(title) === n.id ? title : n.path.replace(/\.md$/, '');
+  const title = vault.linkTitleOf(n.id) || splitPath(n.path).name;
+  return (vault.online ? vault.resolveLink(title) : vault.links().resolve(title)) === n.id ? title : n.path.replace(/\.md$/, '');
 }
 
 /**
@@ -62,8 +61,9 @@ export function NoteSearchField({ onPick, exclude, label, placeholder, className
 
   const hits = useMemo(() => {
     if (!terms.length) return [];
-    const pool = vault.list().filter((n) => !isHiddenPath(n.path) && !n.path.startsWith('.') && !exclude?.has(n.id) && n.meta.type?.toLowerCase() !== 'ticket');
-    const byId = new Map(pool.map((n) => [n.id, n]));
+    const allowed = (n: CatalogNote) => !isHiddenPath(n.path) && !n.path.startsWith('.') && !exclude?.has(n.id) && n.meta.type?.toLowerCase() !== 'ticket';
+    const pool = vault.locallySearchable().filter(allowed);
+    const byId = { get: (hitId: string) => { const n = vault.get(hitId); return n && !n.deleted && allowed(n) ? n : undefined; } };
     const out: CatalogNote[] = [];
     const seen = new Set<string>();
     if (vault.online && serverHits?.q === queryKey) {
@@ -79,7 +79,7 @@ export function NoteSearchField({ onPick, exclude, label, placeholder, className
     const local = searchNotes(
       pool,
       terms,
-      (n) => vault.links().notes.get(n.id)?.title ?? splitPath(n.path).name,
+      (n) => vault.linkTitleOf(n.id) || splitPath(n.path).name,
       MAX,
       (n) => {
         const full = vault.full(n.id);
@@ -169,7 +169,7 @@ export function NoteSearchField({ onPick, exclude, label, placeholder, className
               >
                 <FileText size={16} className="shrink-0 text-muted" />
                 <span className="min-w-0 flex-1">
-                  <span className="block truncate text-body-m text-text">{vault.links().notes.get(n.id)?.title ?? splitPath(n.path).name}</span>
+                  <span className="block truncate text-body-m text-text">{vault.linkTitleOf(n.id) || splitPath(n.path).name}</span>
                   {where && <span className="block truncate text-label-m text-muted">{where}</span>}
                 </span>
               </li>

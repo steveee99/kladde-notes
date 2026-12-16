@@ -5,6 +5,7 @@
  * The index is rebuilt once per vault change and only parses notes inside project folders (#64).
  */
 import {
+  extractMeta,
   MILESTONE_FOLDER,
   MILESTONE_TYPE,
   RELEASE_NOTES_FOLDER,
@@ -227,7 +228,8 @@ function build(): Index {
   const byNote = new Map(tickets.map((tk) => [tk.note.id, tk]));
   const byId = new Map<string, TicketInfo>();
   for (const tk of tickets) if (tk.meta.id && !tk.meta.provisional && !byId.has(tk.meta.id.toUpperCase())) byId.set(tk.meta.id.toUpperCase(), tk);
-  const links = tickets.length ? vault.links() : null;
+  // Online mode never builds a LinkIndex over the whole catalog: targets resolve through the catalog metadata
+  const links = tickets.length ? (vault.online ? onlineLinkResolver() : vault.links()) : null;
   const today = new Date();
   // Ticket in the same project by id or title (a [[link]] target)
   const ticketIn = (project: ProjectInfo, target: string): TicketInfo | undefined => {
@@ -559,7 +561,7 @@ const refOf = (x: TicketInfo | MilestoneInfo): string => ('category' in x ? (x.m
 function refersTo(target: string, x: TicketInfo | MilestoneInfo): boolean {
   const low = target.trim().toLowerCase();
   if (low === x.title.toLowerCase() || (!!x.meta.id && low === x.meta.id.toLowerCase())) return true;
-  return vault.links().resolve(target) === x.note.id;
+  return (vault.online ? vault.resolveLink(target) : vault.links().resolve(target)) === x.note.id;
 }
 
 /**
@@ -610,4 +612,21 @@ export async function createReleaseNotes(m: MilestoneInfo): Promise<LocalNote> {
   );
   const name = m.meta.release ? `${t('tickets.releaseNotes')} ${m.meta.release}` : `${t('tickets.releaseNotes')} ${m.title}`;
   return createIn(m.project, `${m.project.folder}/${RELEASE_NOTES_FOLDER}`, name, content);
+}
+
+/** `resolve`/`outgoing` over catalog metadata; outgoing links come from the note text when it is loaded (project folders are) */
+function onlineLinkResolver(): { resolve(target: string): string | null; outgoing(id: string): string[] } {
+  return {
+    resolve: (target) => vault.resolveLink(target),
+    outgoing: (id) => {
+      const full = vault.full(id);
+      if (!full) return [];
+      const ids = new Set<string>();
+      for (const l of extractMeta(full.path, full.content).links) {
+        const t = vault.resolveLink(l);
+        if (t && t !== id) ids.add(t);
+      }
+      return [...ids];
+    },
+  };
 }
