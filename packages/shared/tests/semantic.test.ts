@@ -116,6 +116,21 @@ describe('semanticSearch', () => {
     expect(hits[0].snippet).toContain('Docker Backup');
   });
 
+  it('cleans headings and code fences in linear time', () => {
+    const cleaned = cleanMarkdownForSearch('  ## Zwei  Wörter \n#ohne Leerzeichen\n#   \nText ```ts code\n```');
+    expect(cleaned.headings).toBe('Zwei  Wörter ');
+    expect(cleaned.plain.split('\n')[3].trim()).toBe('Text');
+    expect(cleaned.plain).not.toContain('code');
+
+    // Inputs that made the earlier regexes backtrack: long runs of spaces after a heading mark, many fences on one line
+    const spaces = `# ${' '.repeat(50_000)}x`;
+    const fences = '```'.repeat(50_000);
+    const started = Date.now();
+    expect(cleanMarkdownForSearch(spaces).headings).toBe('x');
+    expect(cleanMarkdownForSearch(fences).plain.trim()).toBe('');
+    expect(Date.now() - started).toBeLessThan(500);
+  });
+
   it('exports shared tokenization and reuses precomputed token/stem metadata and LinkIndex', () => {
     const cleaned = cleanMarkdownForSearch('# Überschrift\nSiehe [[Umzugskosten|Kosten]] #wohnung');
     expect(cleaned.headings).toContain('Überschrift');

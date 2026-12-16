@@ -184,10 +184,13 @@ export function cleanMarkdownForSearch(body: string): { headings: string; plain:
   const headings: string[] = [];
   const plainLines: string[] = [];
   for (const rawLine of body.split('\n')) {
-    const h = /^\s{0,3}#{1,6}\s+(.+)$/.exec(rawLine);
-    if (h) headings.push(h[1]);
-    const cleaned = rawLine
-      .replace(/```[^\n]*$/g, ' ')
+    // One whitespace, then the rest trimmed: `\s+(.+)` could split a run of spaces in many ways (CodeQL js/polynomial-redos)
+    const h = /^\s{0,3}#{1,6}\s(.*)$/.exec(rawLine);
+    const heading = h?.[1].trimStart();
+    if (heading) headings.push(heading);
+    // A code fence drops the rest of the line; indexOf instead of a regex tried at every fence
+    const fence = rawLine.indexOf('```');
+    const cleaned = (fence < 0 ? rawLine : `${rawLine.slice(0, fence)} `)
       .replace(/\[\[([^\]|#\n]+)(?:#([^\]|\n]*))?(?:\|([^\]\n]*))?\]\]/g, (_, target, heading, alias) =>
         [target, heading, alias].filter(Boolean).join(' ')
       )
