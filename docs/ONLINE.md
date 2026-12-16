@@ -40,7 +40,7 @@ sets within the available memory because larger sets will need more frequent rel
 
 In the 100,000-note group run with ten concurrent users, the in-process benchmark measured 252.9 MiB RSS and
 77.4 MiB main V8 heap per 10,000 notes after the request load. The cold build used 1,864 ms of process CPU per
-10,000 notes. The measurements include the HTTP harness. The mixed request load used 10,567 ms of process CPU per 10,000 notes.
+10,000 notes. The measurements include the HTTP harness. The mixed request load used 10,567 ms of process CPU per 10,000 notes. These figures come from a harness that shares one process with the server and exceeds the 400 MB heap target at 100,000 notes, so treat them as measurements, not as sizing guidance.
 [Benchmark details](PERFORMANCE.md)
 
 ## Prometheus metrics

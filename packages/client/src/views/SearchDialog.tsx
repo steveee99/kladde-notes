@@ -394,7 +394,7 @@ function SearchDialog({ onClose, commands, initialQuery = '' }: { onClose: () =>
           {remoteFailed && !commandMode && terms.length > 0 && buildingProgress === null && (
             <div
               role="alert"
-              className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg bg-error-container px-3 py-2 text-body-s text-on-error-container"
+              className="mx-3 mb-2 flex items-center justify-between gap-2 rounded-lg bg-red-bg px-3 py-2 text-body-s text-red"
             >
               <span>{t('search.remoteFailed')}</span>
               <button
