@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { projectTitleOfMeta } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { ArrowLeft, ArrowRight, FileText, OpenInFull, SwapHoriz, X } from '../lib/icons';
@@ -16,23 +16,23 @@ import { ResizeHandle } from './SidebarResizeHandle';
  * Two notes side by side (#88): the main pane follows the address, the side pane has its own history,
  * header (back, forward, swap, open as main note, close) and side panel. Phones and narrow windows show one note.
  */
-export function SplitNoteView({ mainId, isNew }: { mainId: string; isNew: boolean }) {
+export function SplitContent({ mainId, children, renderRoute }: { mainId?: string; children: ReactNode; renderRoute: (url: string) => ReactNode }) {
   const side = useSideNote();
   const available = useSplitAvailable();
   const focus = useFocusMode() && vault.features().focus.enabled;
   const width = useWidth(splitPaneWidth);
-  const main = <NoteView key={mainId} id={mainId} isNew={isNew} />;
-  if (!side || !available || focus) return main;
+  if (!side || !available || focus) return children;
+  const route = side.id.startsWith('/') ? side.id : undefined;
   return (
     <div className="flex h-full min-h-0 min-w-0">
       <PaneFrame pane="main" className="min-w-0 flex-1">
-        {main}
+        {children}
       </PaneFrame>
       <div className="relative flex shrink-0 border-l border-outline-variant/60" style={{ width, maxWidth: '62%', minWidth: 0 }}>
         <ResizeHandle store={splitPaneWidth} edge="left" label={t('split.resize')} className="!inset-y-0" />
         <PaneFrame pane="side" className="min-w-0 flex-1" header={<SideHeader id={side.id} mainId={mainId} canBack={side.canBack} canForward={side.canForward} />}>
           {/* The side note keeps its own copy of NoteView, keyed so its state starts fresh for each note */}
-          <NoteView key={`side-${side.id}`} id={side.id} isNew={false} />
+          {route ? renderRoute(route) : <NoteView key={`side-${side.id}`} id={side.id} isNew={false} />}
         </PaneFrame>
       </div>
     </div>
@@ -57,11 +57,12 @@ function PaneFrame({ pane, className = '', header, children }: { pane: Pane; cla
   );
 }
 
-function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId: string; canBack: boolean; canForward: boolean }) {
+function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId?: string; canBack: boolean; canForward: boolean }) {
   useVault();
   useLang();
-  const note = vault.get(id);
-  const title = note ? projectTitleOfMeta(note.path, note.meta, vault.roleConfig()) : t('split.missing');
+  const route = id.startsWith('/') ? id : undefined;
+  const note = route ? undefined : vault.get(id);
+  const title = note ? projectTitleOfMeta(note.path, note.meta, vault.roleConfig()) : route ?? t('split.missing');
   const [over, setOver] = useState(false);
   const btn = 'btn-icon h-9 w-9 shrink-0';
   return (
@@ -98,15 +99,15 @@ function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId: s
         <FileText size={16} className="shrink-0 text-on-surface-variant" />
         <span className="truncate">{title}</span>
       </div>
-      <button type="button" className={btn} onClick={() => swapPanes(mainId)} title={t('split.swap')} aria-label={t('split.swap')}>
+      {mainId && !route && <button type="button" className={btn} onClick={() => swapPanes(mainId)} title={t('split.swap')} aria-label={t('split.swap')}>
         <SwapHoriz size={18} />
-      </button>
+      </button>}
       <button
         type="button"
         className={btn}
         onClick={() => {
           closeSide();
-          navigate(`/n/${id}`);
+          navigate(route ?? `/n/${id}`);
         }}
         title={t('split.openMain')}
         aria-label={t('split.openMain')}

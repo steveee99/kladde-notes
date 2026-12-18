@@ -10,6 +10,6 @@ describe('cockpit types', () => {
     const field: FieldFromClient = { key: 'a', label: 'A', type: 'text' };
     const param: PluginCockpitParam = { key: 'p', label: 'P', type: 'text' };
     expect([same.id, field.key, param.key]).toEqual(['1', 'a', 'p']);
-    expect(PLUGIN_API_VERSION).toBe('1.7.0');
+    expect(PLUGIN_API_VERSION).toBe('1.8.0');
   });
 });

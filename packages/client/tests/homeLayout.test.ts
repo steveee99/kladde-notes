@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { arrangeHome, balanceColumns, moveHomeKey, normalizeHomeLayout, orderedHomeKeys, setHomeHidden } from '../src/lib/homeLayout';
+import { arrangeHome, balanceColumns, homeRows, isHomeWide, moveHomeKey, normalizeHomeLayout, orderedHomeKeys, setHomeHidden, setHomeWide } from '../src/lib/homeLayout';
 
 const keys = (list: { key: string }[]) => list.map((e) => e.key);
 const entries = ['tasks', 'week', 'recent', 'plugin:logbook:today'].map((key) => ({ key }));
 
 describe('home layout', () => {
   it('normalizes garbage into the default layout', () => {
-    expect(normalizeHomeLayout(null)).toEqual({ order: [], hidden: [] });
-    expect(normalizeHomeLayout('x')).toEqual({ order: [], hidden: [] });
-    expect(normalizeHomeLayout({ order: ['a', 'a', 5, 'Bad Key', 'plugin:x:y'], hidden: 'nope' })).toEqual({ order: ['a', 'plugin:x:y'], hidden: [] });
+    expect(normalizeHomeLayout(null)).toEqual({ order: [], hidden: [], wide: [], narrow: [] });
+    expect(normalizeHomeLayout('x')).toEqual({ order: [], hidden: [], wide: [], narrow: [] });
+    expect(normalizeHomeLayout({ order: ['a', 'a', 5, 'Bad Key', 'plugin:x:y'], hidden: 'nope', wide: ['week', 'week', 7], narrow: ['Bad Key', 'tasks'] })).toEqual({ order: ['a', 'plugin:x:y'], hidden: [], wide: ['week'], narrow: ['tasks'] });
   });
 
   it('keeps the incoming order by default (plugins after Kladde’s boxes)', () => {
@@ -40,4 +40,15 @@ describe('home layout', () => {
     expect(balanceColumns(list)).toEqual({ left: ['n0', 'n3'], right: ['n1', 'n2'] });
     expect(balanceColumns([])).toEqual({ left: [], right: [] });
   });
+  it('balances each section between wide boxes and preserves the chosen order on small screens', () => {
+    const boxes = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((key) => ({ key, node: key, weight: 1, wide: key === 'f' }));
+    const layout = normalizeHomeLayout({ order: ['b', 'a', 'c'], hidden: ['g'], wide: ['c'] });
+    const arranged = arrangeHome(boxes, layout);
+    const rows = (singleColumn = false) => homeRows(arranged, layout, singleColumn).map((row) => row.columns.map(keys));
+    expect(rows()).toEqual([[['b'], ['a']], [['c']], [['d'], ['e']], [['f']]]);
+    expect(rows(true)).toEqual([[['b']], [['a']], [['c']], [['d']], [['e']], [['f']]]);
+    expect(isHomeWide(setHomeWide(layout, 'f', false), 'f', true)).toBe(false);
+    expect(isHomeWide(setHomeWide(layout, 'f', true), 'f')).toBe(true);
+  });
+
 });

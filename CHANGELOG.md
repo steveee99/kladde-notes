@@ -4,6 +4,13 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: Add personal and group quick links to the home screen and control which shortcuts and sources appear across devices.
+- New: Set any home screen box to full width in Settings → Home screen.
+
+### Plugin API
+
+- 1.8.0 (additions only): `quickLinks` on `defineClientPlugin` contributes home screen shortcuts, and `PluginHomeWidget.wide` suggests a full-width box.
+
 ## [2.43.0] – 2026-12-16
 
 - Changed: In online mode (`KLADDE_MODE=online`), note lists, tags, calendar planner, daily task carry-over, home project cards, weekly review, web-clip/recipe duplicate checks, memory overview, saved search counts, custom note-type property renames, and note search fields now work over all notes (including unloaded catalog entries), and renaming or merging tags runs as a server operation across all matching notes.

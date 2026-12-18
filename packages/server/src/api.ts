@@ -785,6 +785,16 @@ export function apiRouter(users: UserStore, notes: NoteStore, files: FileStore, 
       });
     }
 
+    router.put('/groups/:id/quick-links', (req, res) => {
+      try {
+        const result = notes.setGroupQuickLinks(req.user!.id, req.params.id, req.body?.links, req.body?.version);
+        live.notify(groups.memberIds(req.params.id));
+        res.json(result);
+      } catch (err) {
+        groupError(res, err);
+      }
+    });
+
     // Features the owners switch on for every member (tickets and milestones)
     router.put('/groups/:id/features', (req, res) => {
       try {

@@ -270,6 +270,23 @@ describe('home boxes and cockpit views of plugins (plugin API 1.6)', () => {
     error.mockRestore();
   });
 
+  it('normalizes plugin quick links and applies guards only on Home', async () => {
+    const { pluginQuickLinkSources } = await import('../src/plugins/registry');
+    const custom = { ...logbook, quickLinks: [
+      { id: 'view', label: { de: 'Ansicht', en: 'View' }, href: '/p/logbook' },
+      { id: 'conditional', label: 'Conditional', href: '/tasks', when: () => false },
+      { id: 'conditional', label: 'Duplicate', href: '/tasks' },
+      { id: 'unsafe', label: 'Unsafe', href: '//example.org' },
+    ] };
+    setInstalledPlugins([installed({ plugin: custom })]);
+    expect(pluginQuickLinkSources('en', true)).toEqual([]);
+    setInstalledPlugins([installed({ plugin: custom, defaultEnabled: true })]);
+    expect(pluginQuickLinkSources('en', false)[0].links.map((link) => link.id)).toEqual(['view', 'conditional']);
+    expect(pluginQuickLinkSources('en', true)).toEqual([{
+      key: 'plugin:logbook', name: 'Logbook', links: [{ id: 'view', label: 'View', href: '/p/logbook' }],
+    }]);
+  });
+
   it('shows a crashing home box as a small error state', async () => {
     const { PluginHomeContent, pluginHomeWidgets } = await import('../src/plugins/registry');
     const Boom = () => {

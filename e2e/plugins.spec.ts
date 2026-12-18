@@ -43,6 +43,18 @@ test('a plugin home box can be hidden under Settings → Home screen, and a plug
   await page.waitForTimeout(400);
   expect(await axe(page)).toEqual([]);
 
+  const quickLinks = page.getByRole('region', { name: 'Quick links' });
+  await expect(quickLinks.getByRole('link', { name: /Logbook/ })).toHaveAttribute('href', '/p/logbook');
+  await page.goto('/settings/home');
+  const wide = page.getByRole('button', { name: 'Full width for Logbook', exact: true });
+  await expect(wide).toHaveAttribute('aria-pressed', 'true');
+  await wide.click();
+  await expect(wide).toHaveAttribute('aria-pressed', 'false');
+  await page.getByRole('switch', { name: 'Show links from Logbook' }).click();
+  await page.goto('/');
+  await expect(quickLinks.getByRole('link', { name: /Logbook/ })).toHaveCount(0);
+  await expect(box).toBeVisible();
+
   // Hide it, then show it again
   await page.goto('/settings/home');
   const row = page.locator('[data-home-box="plugin:logbook:today"]');

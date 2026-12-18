@@ -71,6 +71,27 @@ describe('groups (#58)', () => {
     expect(() => groups.create(anna.id, '   ')).toThrow(GroupError);
   });
 
+  it('syncs encrypted quick links only to current members and accepts edits only from owners', () => {
+    const { db, notes, groups, anna, ben, cleo } = setup();
+    const group = groups.create(anna.id, 'Team');
+    groups.setMember(anna.id, group.id, ben.id, 'reader');
+    const before = notes.pull(ben.id, 0).cursor;
+    const links = [{ id: 'repo', label: 'Team repository', href: 'https://example.org/team', icon: 'GitBranch' }];
+    expect(lastOwner(() => notes.setGroupQuickLinks(ben.id, group.id, links, 0))).toBe(403);
+    expect(lastOwner(() => notes.setGroupQuickLinks(cleo.id, group.id, links, 0))).toBe(404);
+    expect(lastOwner(() => notes.setGroupQuickLinks(anna.id, group.id, [{ ...links[0], href: '//example.org' }], 0))).toBe(400);
+    expect(notes.setGroupQuickLinks(anna.id, group.id, links, 0)).toEqual({ links, version: 1 });
+    expect(lastOwner(() => notes.setGroupQuickLinks(anna.id, group.id, [], 0))).toBe(409);
+    const stored = db.prepare('SELECT group_quick_links FROM users WHERE id = ?').get(group.id)!.group_quick_links as Uint8Array;
+    expect(Buffer.from(stored).includes(Buffer.from(links[0].href))).toBe(false);
+    expect(notes.pull(ben.id, before).groups).toEqual([expect.objectContaining({ quickLinks: links, quickLinksVersion: 1 })]);
+    expect(notes.pull(ben.id, before).cursor).toBeGreaterThan(before);
+    expect(notes.pull(cleo.id, 0).groups).toEqual([]);
+    groups.removeMember(anna.id, group.id, ben.id);
+    expect(notes.pull(ben.id, before).groups).toEqual([]);
+    expect(notes.setGroupQuickLinks(anna.id, group.id, [], 1)).toEqual({ links: [], version: 2 });
+  });
+
   it('members see group notes according to their role; the group owns them', () => {
     const { notes, groups, anna, ben, cleo } = setup();
     const g = groups.create(anna.id, 'Team');

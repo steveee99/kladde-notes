@@ -12,10 +12,10 @@ import { NoteCollection, ViewSwitch } from './NoteList';
 import { AttachmentHitList, useAttachmentSearch } from './AttachmentHits';
 import { PageBody } from './PageHeader';
 
-export function SearchView() {
+export function SearchView({ initialQuery = '' }: { initialQuery?: string }) {
   const version = useVault();
   const lang = useLang();
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(initialQuery);
   const [serverHits, setServerHits] = useState<{ q: string; ids: string[] } | null>(null);
   const [serverLoading, setServerLoading] = useState(false);
   const [buildingProgress, setBuildingProgress] = useState<number | null>(null);

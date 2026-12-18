@@ -71,3 +71,4 @@ export * from './atlassian.js';
 export * from './processEdit.js';
 export * from './access.js';
 export * from './ops.js';
+export * from './quickLinks.js';

@@ -353,6 +353,26 @@ function LogbookHome({ compact }: PluginHomeWidgetProps) {
 - A crashing component shows a small error state inside its box; the rest of the home screen is not affected.
 - Users hide and order all boxes (Kladde's and plugins') under Settings → Home screen (the synced setting `homeLayout`).
 
+## Home screen quick links
+
+Since plugin API **1.8** (`"@kladde/plugin-api": "^1.8.0"`). Set `quickLinks` on `defineClientPlugin` to add tiles for users who are allowed to use the plugin and have enabled it.
+
+```tsx
+quickLinks: [{
+  id: 'logbook',
+  label: { de: 'Logbuch', en: 'Logbook' },
+  href: '/p/logbook',
+  icon: 'FileText',
+  when: (host) => host.notes.list().length > 0,
+}],
+```
+
+- Use a stable, unique ID of up to 64 lowercase letters, digits, hyphens or underscores, starting with a letter or digit.
+- Use an app-relative route beginning with a single slash, or an absolute HTTP(S) URL. Web links open in a new tab.
+- The optional icon uses a generated host icon name. Supported names include `Activity`, `Briefcase`, `CalendarDays`, `Code`, `ExternalLink`, `FileText`, `Folder`, `GitBranch`, `Globe`, `Kanban`, `Link2`, `ListChecks`, `Search` and `Users`.
+- An optional `when(host)` guard must return true for the tile to show on Home. Failed guards hide their tile. Users can hide individual links or the plugin's whole source independently of the guard.
+- Set `wide: true` on a `PluginHomeWidget` to suggest spanning both columns. A setting chosen by the user overrides this default in either direction.
+
 ## Cockpit views
 
 Since plugin API **1.6**. `cockpitViews` on `defineClientPlugin` adds ways to draw the rows of a cockpit widget, next to Kladde's lists, tables, pies and so on. A widget stores the view as `view: "plugin:<id>:<name>"` and its settings in `viewOptions`.

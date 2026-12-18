@@ -11,6 +11,7 @@ import {
   Gamepad,
   Inbox,
   Kanban,
+  Link2,
   List,
   ListChecks,
   Pencil,
@@ -20,7 +21,7 @@ import { INBOX_FOLDER, Task, bucketOf, isHiddenPath, isoWeek, projectTitleOfMeta
 import { openDialog } from '../lib/dialogs';
 import { reviewDue } from './Review';
 import { useVault, vault } from '../data/vault';
-import { navigate } from '../lib/router';
+import { appUrl, navigate } from '../lib/router';
 import { useReadOnly } from '../lib/readOnly';
 import { formatDue } from '../editor/widgets';
 import { PageBody, PageHeader } from './PageHeader';
@@ -35,7 +36,10 @@ import { openCapture } from '../lib/capture';
 import { WeekStrip } from './WeekStrip';
 import { HomeMergeRequests } from './HomeMergeRequests';
 import { PluginHomeContent, visiblePluginHomeWidgets } from '../plugins/registry';
-import { arrangeHome, balanceColumns } from '../lib/homeLayout';
+import { arrangeHome, homeRows } from '../lib/homeLayout';
+import { QuickLinks } from './QuickLinks';
+import { quickLinkSettings, quickLinkSources } from '../data/quickLinks';
+import { safeUrl } from '@kladde/shared';
 
 /** Cockpit-styled box for a home page widget */
 export function HomeBox({
@@ -58,6 +62,7 @@ export function HomeBox({
   /** The heading links here (an app path) */
   href?: string;
 }) {
+  const url = safeUrl(href);
   return (
     <section aria-labelledby={labelId} className={`card flex min-w-0 flex-col ${className}`}>
       <div className="flex items-center gap-2 border-b border-line px-3.5 py-2">
@@ -66,11 +71,11 @@ export function HomeBox({
         </span>
         <div className="flex min-w-0 flex-1 items-baseline gap-2">
           <h2 id={labelId} className="min-w-0 truncate text-title-s text-text">
-            {href ? (
-              <a href={href} className="outline-none hover:underline focus-visible:underline" onClick={(e) => {
+            {url ? (
+              <a href={appUrl(url)} className="outline-none hover:underline focus-visible:underline" onClick={(e) => {
                 if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
                 e.preventDefault();
-                navigate(href);
+                navigate(url);
               }}>
                 {label}
               </a>
@@ -90,6 +95,7 @@ export function HomeBox({
 interface HomeWidgetEntry {
   key: string;
   weight: number;
+  wide?: boolean;
   node: ReactNode;
 }
 
@@ -100,12 +106,18 @@ const subscribePhone = (l: () => void) => {
   return () => phoneQuery?.removeEventListener('change', l);
 };
 const usePhone = () => useSyncExternalStore(subscribePhone, () => !!phoneQuery?.matches);
+const columnsQuery = typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia('(min-width: 1024px)') : null;
+const subscribeColumns = (listener: () => void) => {
+  columnsQuery?.addEventListener('change', listener);
+  return () => columnsQuery?.removeEventListener('change', listener);
+};
 
 export function HomeView() {
   const version = useVault();
   const lang = useLang();
   const inboxZero = useInboxZero();
   const phone = usePhone();
+  const twoColumns = useSyncExternalStore(subscribeColumns, () => !!columnsQuery?.matches);
   const locked = useReadOnly();
   const habitsList = vault.features().habits.enabled ? loadHabits() : [];
   const [best, setBest] = useState(minigameBest);
@@ -491,6 +503,7 @@ export function HomeView() {
     return {
       key: item.key,
       weight: item.weight,
+      wide: item.widget.wide === true,
       node: (
         <HomeBox key={item.key} icon={item.Icon} labelId={labelId} label={item.label} href={item.href}>
           <PluginHomeContent item={item} compact={phone} />
@@ -498,8 +511,30 @@ export function HomeView() {
       ),
     };
   });
-  const arranged = arrangeHome([tasksEntry, ...secondary, ...pluginEntries], vault.homeLayout());
-  const { left, right } = balanceColumns(arranged);
+  const settings = quickLinkSettings();
+  const links = quickLinkSources(lang, true).filter((source) => !settings.hiddenSources.includes(source.key)).flatMap((source) =>
+    source.links.flatMap((link) => {
+      const key = `${source.key}:${link.id}`;
+      return settings.hiddenLinks.includes(key) ? [] : [{ ...link, key, source: source.key === 'personal' ? undefined : source.name }];
+    })
+  );
+  const quickLinksEntry: HomeWidgetEntry = {
+    key: 'quick-links',
+    weight: 1.1,
+    wide: true,
+    node: (
+      <HomeBox icon={Link2} label={t('quickLinks.title')} labelId="home-quick-links-heading" aside={
+        <button type="button" className="btn-icon h-7 w-7" aria-label={t('quickLinks.manage')} title={t('quickLinks.manage')} onClick={() => navigate('/settings/home#quick-links-settings')}>
+          <Pencil size={15} />
+        </button>
+      }>
+        <QuickLinks links={links} />
+      </HomeBox>
+    ),
+  };
+  const homeLayout = vault.homeLayout();
+  const arranged = arrangeHome([quickLinksEntry, tasksEntry, ...secondary, ...pluginEntries], homeLayout);
+  const rows = homeRows(arranged, homeLayout, !twoColumns);
 
   return (
     <div>
@@ -554,7 +589,7 @@ export function HomeView() {
           )}
         </div>
       </PageHeader>
-      <PageBody className="grid grid-cols-1 items-start gap-6 pb-24 lg:grid-cols-2">
+      <PageBody className="flex flex-col gap-6 pb-24">
         {arranged.length === 0 ? (
           <p className="text-body-m text-muted lg:col-span-2">
             {t('home.allHidden')}{' '}
@@ -563,10 +598,11 @@ export function HomeView() {
             </a>
           </p>
         ) : (
-          <>
-            <div className="flex min-w-0 flex-col gap-6">{left}</div>
-            <div className="flex min-w-0 flex-col gap-6">{right}</div>
-          </>
+          rows.map((row) => (
+            <div key={row.key} className={row.columns.length === 2 ? 'grid grid-cols-2 items-start gap-6' : 'min-w-0'}>
+              {row.columns.map((column, i) => <div key={i} className="flex min-w-0 flex-col gap-6">{column.map((entry) => <div key={entry.key} className="min-w-0">{entry.node}</div>)}</div>)}
+            </div>
+          ))
         )}
       </PageBody>
     </div>

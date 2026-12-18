@@ -80,7 +80,7 @@ export default defineConfig({
     {
       name: 'phone',
       dependencies: ['setup'],
-      testMatch: /(layout|notes|a11y|drawing)\.spec\.ts/,
+      testMatch: /(layout|notes|a11y|drawing|quickLinks)\.spec\.ts/,
       use: { viewport: { width: 390, height: 844 }, ...touch },
     },
     ...(PERF

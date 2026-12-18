@@ -3,19 +3,20 @@ import { createRoot } from 'react-dom/client';
 import { AccountExportView } from './views/AccountExport';
 import { applyAccentOf } from './lib/accent';
 import { openNoteLink } from './lib/panes';
-import { SplitNoteView } from './views/SplitView';
+import { SplitContent } from './views/SplitView';
+import { NoteView } from './views/NoteView';
 import { INBOX_FOLDER, isHiddenPath, Me, projectTitleOfMeta, runQuery, splitPath, ZETTEL_ID_PATTERN, type AutoLinkCandidate } from '@kladde/shared';
 import { api, ApiError, uploadFile } from './lib/api';
-import { match, navigate, usePath } from './lib/router';
+import { PaneRouteContext, match, navigate, usePath, useSearch } from './lib/router';
 import { loadRemoteEmbed } from './data/remoteNotes';
 import { loadGitlabCard, onRemoteHosts, remoteHosts } from './data/gitlabCards';
 import { variablesOfNote } from './data/variables';
-import { vault } from './data/vault';
+import { useVault, vault } from './data/vault';
 import type { LocalNote } from './data/db';
 import { onlineQueries } from './data/onlineQueries';
 import { uploads } from './data/uploads';
 import { recordVoice } from './views/VoiceRecorder';
-import { getLang } from './lib/i18n';
+import { getLang, t } from './lib/i18n';
 import { editorHost, type UploadedFile } from './editor/host';
 import { openDialog } from './lib/dialogs';
 import { isReadOnly } from './lib/readOnly';
@@ -253,6 +254,7 @@ function safeDecode(part: string): string {
 
 export function App() {
   const path = usePath();
+  const search = useSearch();
   // The account from the last visit shows the app at once (also after an update reload); /auth/me confirms it below
   const [me, setMe] = useState<Me | null | undefined>(() => {
     const cached = cachedMe();
@@ -371,86 +373,112 @@ export function App() {
     );
 
   setPluginUser(me);
-  let page: React.ReactNode;
-  const note = match(path, '/n/:id');
-  const dailyDate = match(path, '/daily/:date');
-  const weekDate = match(path, '/week/:date');
-  const monthDate = match(path, '/month/:date');
-  const tagRoute = match(path, '/tags/:tag');
-  const groupRoute = match(path, '/g/:id') ?? match(path, '/g/:id/:folder');
-  const groupManage = match(path, '/groups/:id');
-  if (note) page = <SplitNoteView mainId={note.id} isNew={location.search.includes('new=1')} />;
-  else if (path === '/daily') page = <DailyNoteEmptyView key="today" />;
-  else if (dailyDate) page = <DailyNoteEmptyView key={dailyDate.date} date={dailyDate.date} />;
-  else if (weekDate) page = <PeriodicEmptyView key={`w${weekDate.date}`} kind="week" date={weekDate.date} />;
-  else if (monthDate) page = <PeriodicEmptyView key={`m${monthDate.date}`} kind="month" date={monthDate.date} />;
-  else if (path === '/calendar') page = <CalendarView />;
-  else if (path === '/habits') page = <HabitsView />;
-  else if (path === '/cockpit' || path.startsWith('/cockpit/')) page = <CockpitView id={match(path, '/cockpit/:id')?.id} />;
-  // A Jira ticket opened by a click: a note that is never saved
-  else if (match(path, '/jira/:key') && /^[A-Z][A-Z0-9_]*-\d+$/.test(decodeURIComponent(match(path, '/jira/:key')!.key)))
-    page = <JiraTicketPage key={path} ticketKey={decodeURIComponent(match(path, '/jira/:key')!.key)} />;
-  else if (path === '/processes' || path.startsWith('/processes/')) page = <ProcessesView path={path} />;
-  else if (path.startsWith('/p/')) page = <PluginRoute path={path} />;
-  else if (path === '/notifications' && !me.standalone) page = <NotificationsView />;
-  else if (path === '/activity' && !me.standalone) {
-    const q = new URLSearchParams(location.search);
-    const group = q.get('group');
-    page = group ? <ActivityView key={`g${group}`} scope={{ group }} /> : <ActivityView key={location.search} scope={{ owner: q.get('owner') ?? '', folder: q.get('folder') ?? '' }} />;
-  }
-  else if (path === '/inbox' || path === `/f/${encodeURIComponent(INBOX_FOLDER)}`) page = <InboxView />;
-  // "Share → Kladde" from another app (PWA share target)
-  else if (path === '/share') page = <ShareCaptureView key={location.search} />;
-  // The web clipper bookmarklet: opens the clip dialog for the page it came from
-  else if (path === '/clip') page = <ClipRoute key={location.search} />;
-  else if (path === '/tasks') page = <TasksView />;
-  else if (path === '/projects') page = <ProjectsView />;
-  else if (path === '/graph') page = <GraphView />;
-  else if (path === '/tags') page = <TagsView />;
-  else if (tagRoute) page = <TagsView key={tagRoute.tag} tag={tagRoute.tag} />;
-  else if (path === '/review') page = <ReviewView />;
-  else if (path.startsWith('/f/')) page = <NoteList key={path} mode="folder" folder={decodeURIComponent(path.slice(3))} />;
-  else if (path === '/notes') page = <NoteList mode="all" />;
-  else if (path === '/shared' && !me.standalone) page = <NoteList mode="shared" />;
-  else if (path === '/groups' && !me.standalone) page = <GroupsView />;
-  else if (groupManage && !me.standalone) page = <GroupManageView key={path} groupId={groupManage.id} onMe={signedIn} />;
-  else if (groupRoute && !me.standalone) page = <GroupView key={path} groupId={groupRoute.id} folder={groupRoute.folder ?? ''} />;
-  else if (path === '/search') page = <SearchView />;
-  else if (isAdminPath(path) && !me.standalone) page = <AdminView me={me} />;
-  else if (path === '/settings/home') page = <HomeSettingsView />;
-  else if (path === '/settings/types') page = <NoteTypesView />;
-  else if (path === '/settings/templates') page = <TemplatesView />;
-  else if (path === '/settings/export') page = <AccountExportView />;
-  else if (path === '/settings/mcp') page = <McpSettingsView />;
-  else if (path === '/settings/credentials' && !me.standalone) page = <CredentialsSettingsView />;
-  else if (path === '/settings/confluence') page = <ConfluenceSettingsView />;
-  else if (path === '/settings/import' && !me.standalone) page = <ImportSettingsView />;
-  else if (path === '/settings/calendar' && !me.standalone) page = <CalendarSettingsView />;
-  else if (path === '/settings/webhooks' && !me.standalone) page = <WebhookSettingsView />;
-  else if (path === '/settings/shortcuts' && !me.standalone) page = <ShortcutsSettingsView />;
-  else if (path === '/settings/notifications' && !me.standalone) page = <NotificationSettingsView />;
-  else if (path === '/files' || path === '/settings/files') page = <FilesView />;
-  else if (path === '/trash' || path === '/settings/trash') page = <TrashView />;
-  else if (settingsSectionOf(path))
-    page = (
-      <SettingsView
-        section={settingsSectionOf(path)}
-        me={me}
-        onMe={signedIn}
-        onLogout={async () => {
-          await api('/auth/logout', { method: 'POST', json: {} }).catch(() => {});
-          signedOut();
-          navigate('/', true);
-        }}
-      />
-    );
-  else page = <HomeView />;
+  const renderPage = (path: string, search: string): React.ReactNode => {
+    let page: React.ReactNode;
+    const note = match(path, '/n/:id');
+    const dailyDate = match(path, '/daily/:date');
+    const weekDate = match(path, '/week/:date');
+    const monthDate = match(path, '/month/:date');
+    const tagRoute = match(path, '/tags/:tag');
+    const groupRoute = match(path, '/g/:id') ?? match(path, '/g/:id/:folder');
+    const groupManage = match(path, '/groups/:id');
+    const jira = match(path, '/jira/:key');
+    if (note) page = <NoteView key={note.id} id={note.id} isNew={new URLSearchParams(search).get('new') === '1'} />;
+    else if (path === '/daily') page = <DailyNoteEmptyView key="today" />;
+    else if (dailyDate) page = <DailyNoteEmptyView key={dailyDate.date} date={dailyDate.date} />;
+    else if (weekDate) page = <PeriodicEmptyView key={`w${weekDate.date}`} kind="week" date={weekDate.date} />;
+    else if (monthDate) page = <PeriodicEmptyView key={`m${monthDate.date}`} kind="month" date={monthDate.date} />;
+    else if (path === '/calendar') page = <CalendarView />;
+    else if (path === '/habits') page = <HabitsView />;
+    else if (path === '/cockpit' || path.startsWith('/cockpit/')) page = <CockpitView id={match(path, '/cockpit/:id')?.id} />;
+    // A Jira ticket opened by a click: a note that is never saved
+    else if (jira && /^[A-Z][A-Z0-9_]*-\d+$/.test(jira.key)) page = <JiraTicketPage key={path} ticketKey={jira.key} />;
+    else if (path === '/processes' || path.startsWith('/processes/')) page = <ProcessesView path={path} />;
+    else if (path.startsWith('/p/')) page = <PluginRoute path={path} />;
+    else if (path === '/notifications' && !me.standalone) page = <NotificationsView />;
+    else if (path === '/activity' && !me.standalone) {
+      const q = new URLSearchParams(search);
+      const group = q.get('group');
+      page = group ? <ActivityView key={`g${group}`} scope={{ group }} /> : <ActivityView key={search} scope={{ owner: q.get('owner') ?? '', folder: q.get('folder') ?? '' }} />;
+    }
+    else if (path === '/inbox' || path === `/f/${encodeURIComponent(INBOX_FOLDER)}`) page = <InboxView />;
+    // "Share → Kladde" from another app (PWA share target)
+    else if (path === '/share') page = <ShareCaptureView key={search} />;
+    // The web clipper bookmarklet: opens the clip dialog for the page it came from
+    else if (path === '/clip') page = <ClipRoute key={search} />;
+    else if (path === '/tasks') page = <TasksView />;
+    else if (path === '/projects') page = <ProjectsView />;
+    else if (path === '/graph') page = <GraphView />;
+    else if (path === '/tags') page = <TagsView />;
+    else if (tagRoute) page = <TagsView key={tagRoute.tag} tag={tagRoute.tag} />;
+    else if (path === '/review') page = <ReviewView />;
+    else if (path.startsWith('/f/')) page = <NoteList key={path} mode="folder" folder={decodeURIComponent(path.slice(3))} />;
+    else if (path === '/notes') page = <NoteList mode="all" />;
+    else if (path === '/shared' && !me.standalone) page = <NoteList mode="shared" />;
+    else if (path === '/groups' && !me.standalone) page = <GroupsView />;
+    else if (groupManage && !me.standalone) page = <GroupManageView key={path} groupId={groupManage.id} onMe={signedIn} />;
+    else if (groupRoute && !me.standalone) page = <GroupView key={path} groupId={groupRoute.id} folder={groupRoute.folder ?? ''} />;
+    else if (path === '/search') {
+      const id = new URLSearchParams(search).get('saved');
+      page = id ? <SavedSearchPage key={id} id={id} /> : <SearchView />;
+    }
+    else if (isAdminPath(path) && !me.standalone) page = <AdminView me={me} />;
+    else if (path === '/settings/home') page = <HomeSettingsView />;
+    else if (path === '/settings/types') page = <NoteTypesView />;
+    else if (path === '/settings/templates') page = <TemplatesView />;
+    else if (path === '/settings/export') page = <AccountExportView />;
+    else if (path === '/settings/mcp') page = <McpSettingsView />;
+    else if (path === '/settings/credentials' && !me.standalone) page = <CredentialsSettingsView />;
+    else if (path === '/settings/confluence') page = <ConfluenceSettingsView />;
+    else if (path === '/settings/import' && !me.standalone) page = <ImportSettingsView />;
+    else if (path === '/settings/calendar' && !me.standalone) page = <CalendarSettingsView />;
+    else if (path === '/settings/webhooks' && !me.standalone) page = <WebhookSettingsView />;
+    else if (path === '/settings/shortcuts' && !me.standalone) page = <ShortcutsSettingsView />;
+    else if (path === '/settings/notifications' && !me.standalone) page = <NotificationSettingsView />;
+    else if (path === '/files' || path === '/settings/files') page = <FilesView />;
+    else if (path === '/trash' || path === '/settings/trash') page = <TrashView />;
+    else if (settingsSectionOf(path))
+      page = (
+        <SettingsView
+          section={settingsSectionOf(path)}
+          me={me}
+          onMe={signedIn}
+          onLogout={async () => {
+            await api('/auth/logout', { method: 'POST', json: {} }).catch(() => {});
+            signedOut();
+            navigate('/', true);
+          }}
+        />
+      );
+    else page = <HomeView />;
+    return page;
+  };
+
+  const renderSideRoute = (href: string) => {
+    const url = new URL(href, location.origin);
+    const route = { path: url.pathname, search: url.search };
+    return <PaneRouteContext.Provider key={href} value={route}>{renderPage(route.path, route.search)}</PaneRouteContext.Provider>;
+  };
+
+  const page = renderPage(path, search);
+  const mainNote = match(path, '/n/:id');
+  const content = mainNote || path === '/'
+    ? <SplitContent mainId={mainNote?.id} renderRoute={renderSideRoute}>{page}</SplitContent>
+    : page;
 
   return (
     <Shell me={me} isAdmin={!me.standalone && me.isAdmin}>
-      <Suspense fallback={<PageLoading />}>{page}</Suspense>
+      <Suspense fallback={<PageLoading />}>{content}</Suspense>
     </Shell>
   );
+}
+
+function SavedSearchPage({ id }: { id: string }) {
+  useVault();
+  const saved = vault.savedSearches().find((item) => item.id === id);
+  if (!saved) return <p className="p-5 text-body-m text-muted">{t('quickLinks.missingSearch')}</p>;
+  if (saved.kind === 'tasks') return <TasksView filters={saved.filters ?? {}} />;
+  return <SearchView initialQuery={saved.q} />;
 }
 
 /** Shown for a moment while a page loads on first use */
