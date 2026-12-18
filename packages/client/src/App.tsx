@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AccountExportView } from './views/AccountExport';
 import { applyAccentOf } from './lib/accent';
 import { openNoteLink } from './lib/panes';
-import { SplitContent } from './views/SplitView';
+import { CockpitSplitView, SplitContent } from './views/SplitView';
 import { NoteView } from './views/NoteView';
 import { INBOX_FOLDER, isHiddenPath, Me, projectTitleOfMeta, runQuery, splitPath, ZETTEL_ID_PATTERN, type AutoLinkCandidate } from '@kladde/shared';
 import { api, ApiError, uploadFile } from './lib/api';
@@ -11,12 +11,12 @@ import { PaneRouteContext, match, navigate, usePath, useSearch } from './lib/rou
 import { loadRemoteEmbed } from './data/remoteNotes';
 import { loadGitlabCard, onRemoteHosts, remoteHosts } from './data/gitlabCards';
 import { variablesOfNote } from './data/variables';
-import { useVault, vault } from './data/vault';
+import { vault } from './data/vault';
 import type { LocalNote } from './data/db';
 import { onlineQueries } from './data/onlineQueries';
 import { uploads } from './data/uploads';
 import { recordVoice } from './views/VoiceRecorder';
-import { getLang, t } from './lib/i18n';
+import { getLang } from './lib/i18n';
 import { editorHost, type UploadedFile } from './editor/host';
 import { openDialog } from './lib/dialogs';
 import { isReadOnly } from './lib/readOnly';
@@ -418,10 +418,7 @@ export function App() {
     else if (path === '/groups' && !me.standalone) page = <GroupsView />;
     else if (groupManage && !me.standalone) page = <GroupManageView key={path} groupId={groupManage.id} onMe={signedIn} />;
     else if (groupRoute && !me.standalone) page = <GroupView key={path} groupId={groupRoute.id} folder={groupRoute.folder ?? ''} />;
-    else if (path === '/search') {
-      const id = new URLSearchParams(search).get('saved');
-      page = id ? <SavedSearchPage key={id} id={id} /> : <SearchView />;
-    }
+    else if (path === '/search') page = <SearchView />;
     else if (isAdminPath(path) && !me.standalone) page = <AdminView me={me} />;
     else if (path === '/settings/home') page = <HomeSettingsView />;
     else if (path === '/settings/types') page = <NoteTypesView />;
@@ -462,23 +459,18 @@ export function App() {
 
   const page = renderPage(path, search);
   const mainNote = match(path, '/n/:id');
-  const content = mainNote || path === '/'
-    ? <SplitContent mainId={mainNote?.id} renderRoute={renderSideRoute}>{page}</SplitContent>
-    : page;
+  const cockpit = path === '/cockpit' || path.startsWith('/cockpit/');
+  const content = cockpit
+    ? <CockpitSplitView renderRoute={renderSideRoute}>{page}</CockpitSplitView>
+    : mainNote || path === '/'
+      ? <SplitContent mainId={mainNote?.id} renderRoute={renderSideRoute}>{page}</SplitContent>
+      : page;
 
   return (
     <Shell me={me} isAdmin={!me.standalone && me.isAdmin}>
       <Suspense fallback={<PageLoading />}>{content}</Suspense>
     </Shell>
   );
-}
-
-function SavedSearchPage({ id }: { id: string }) {
-  useVault();
-  const saved = vault.savedSearches().find((item) => item.id === id);
-  if (!saved) return <p className="p-5 text-body-m text-muted">{t('quickLinks.missingSearch')}</p>;
-  if (saved.kind === 'tasks') return <TasksView filters={saved.filters ?? {}} />;
-  return <SearchView initialQuery={saved.q} />;
 }
 
 /** Shown for a moment while a page loads on first use */

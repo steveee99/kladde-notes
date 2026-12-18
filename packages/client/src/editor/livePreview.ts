@@ -267,6 +267,7 @@ function build(state: EditorState): DecorationSet {
 
   // Frontmatter: the Markdown parser would read its closing "---" as a heading underline
   let fmEnd = 0;
+  let cockpitFrontmatter: string | undefined;
   if (doc.lines > 1 && doc.line(1).text === '---') {
     for (let l = 2; l <= doc.lines; l++) {
       if (doc.line(l).text === '---') {
@@ -472,7 +473,7 @@ function build(state: EditorState): DecorationSet {
             return false;
           }
           if (!editing && !foreign && langInfo === 'cockpit') {
-            blockWidget(node, Decoration.replace({ widget: new CockpitBlockWidget(body, lang), block: true }));
+            blockWidget(node, Decoration.replace({ widget: new CockpitBlockWidget(body, lang, cockpitFrontmatter ??= doc.sliceString(0, fmEnd), variables), block: true }));
             return false;
           }
           if (!editing && (langInfo === 'mermaid' || langInfo === 'mindmap')) {
@@ -725,7 +726,7 @@ function build(state: EditorState): DecorationSet {
 const previewField = StateField.define<DecorationSet>({
   create: (state) => build(state),
   update(value, tr) {
-    if (tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refreshEffect) || e.is(focusEffect) || e.is(toggleCalloutEffect) || e.is(toggleCodeFoldEffect) || e.is(setAutoLinksEffect)) || syntaxTree(tr.state) !== syntaxTree(tr.startState) || tr.state.readOnly !== tr.startState.readOnly) {
+    if (tr.docChanged || tr.selection || tr.effects.some((e) => e.is(refreshEffect) || e.is(focusEffect) || e.is(toggleCalloutEffect) || e.is(toggleCodeFoldEffect) || e.is(setAutoLinksEffect)) || syntaxTree(tr.state) !== syntaxTree(tr.startState) || tr.state.readOnly !== tr.startState.readOnly || tr.state.facet(variablesFacet) !== tr.startState.facet(variablesFacet)) {
       return build(tr.state);
     }
     return value;

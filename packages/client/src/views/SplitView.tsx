@@ -20,21 +20,38 @@ export function SplitContent({ mainId, children, renderRoute }: { mainId?: strin
   const side = useSideNote();
   const available = useSplitAvailable();
   const focus = useFocusMode() && vault.features().focus.enabled;
-  const width = useWidth(splitPaneWidth);
   if (!side || !available || focus) return children;
-  const route = side.id.startsWith('/') ? side.id : undefined;
   return (
     <div className="flex h-full min-h-0 min-w-0">
       <PaneFrame pane="main" className="min-w-0 flex-1">
         {children}
       </PaneFrame>
-      <div className="relative flex shrink-0 border-l border-outline-variant/60" style={{ width, maxWidth: '62%', minWidth: 0 }}>
-        <ResizeHandle store={splitPaneWidth} edge="left" label={t('split.resize')} className="!inset-y-0" />
-        <PaneFrame pane="side" className="min-w-0 flex-1" header={<SideHeader id={side.id} mainId={mainId} canBack={side.canBack} canForward={side.canForward} />}>
-          {/* The side note keeps its own copy of NoteView, keyed so its state starts fresh for each note */}
-          {route ? renderRoute(route) : <NoteView key={`side-${side.id}`} id={side.id} isNew={false} />}
-        </PaneFrame>
-      </div>
+      <SideFrame side={side} mainId={mainId} renderRoute={renderRoute} />
+    </div>
+  );
+}
+
+/** Dashboard navigation can open a note beside the cockpit without remounting its live filters. */
+export function CockpitSplitView({ children, renderRoute }: { children: ReactNode; renderRoute: (url: string) => ReactNode }) {
+  const available = useSplitAvailable();
+  const side = useSideNote();
+  return (
+    <div className="flex h-full min-h-0 min-w-0">
+      <div className="min-w-0 flex-1 overflow-y-auto">{children}</div>
+      {available && side && <SideFrame side={side} renderRoute={renderRoute} />}
+    </div>
+  );
+}
+
+function SideFrame({ side, mainId, renderRoute }: { side: NonNullable<ReturnType<typeof useSideNote>>; mainId?: string; renderRoute: (url: string) => ReactNode }) {
+  const width = useWidth(splitPaneWidth);
+  const route = side.id.startsWith('/') ? side.id : undefined;
+  return (
+    <div className="relative flex min-w-0 shrink-0 border-l border-outline-variant/60" style={{ width, maxWidth: '62%' }}>
+      <ResizeHandle store={splitPaneWidth} edge="left" label={t('split.resize')} className="!inset-y-0" />
+      <PaneFrame pane="side" className="min-w-0 flex-1" header={<SideHeader id={side.id} mainId={mainId} canBack={side.canBack} canForward={side.canForward} />}>
+        {route ? renderRoute(route) : <NoteView key={side.id} id={side.id} isNew={false} />}
+      </PaneFrame>
     </div>
   );
 }
@@ -99,9 +116,11 @@ function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId?: 
         <FileText size={16} className="shrink-0 text-on-surface-variant" />
         <span className="truncate">{title}</span>
       </div>
-      {mainId && !route && <button type="button" className={btn} onClick={() => swapPanes(mainId)} title={t('split.swap')} aria-label={t('split.swap')}>
-        <SwapHoriz size={18} />
-      </button>}
+      {mainId && !route && (
+        <button type="button" className={btn} onClick={() => swapPanes(mainId)} title={t('split.swap')} aria-label={t('split.swap')}>
+          <SwapHoriz size={18} />
+        </button>
+      )}
       <button
         type="button"
         className={btn}

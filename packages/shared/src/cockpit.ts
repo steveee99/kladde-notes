@@ -18,6 +18,8 @@
  */
 import type { AtlassianInstanceInfo, JenkinsCredentialInfo, SimulatorCredentialsInfo } from './atlassian.js';
 import { parseFrontmatter } from './markdown.js';
+import { safeUrl } from './util.js';
+import { fixedVariableScope, resolveVariableUrl } from './variables.js';
 import { parseYaml, type YamlValue } from './yaml.js';
 
 // ------------------------------------------------------------------ notes
@@ -255,8 +257,8 @@ export interface CockpitWidgetAction {
   position?: CockpitActionPosition;
 }
 
-export type CockpitLayoutKind = 'heading' | 'divider' | 'filter';
-export const COCKPIT_LAYOUT_KINDS: CockpitLayoutKind[] = ['heading', 'divider', 'filter'];
+export type CockpitLayoutKind = 'heading' | 'divider' | 'filter' | 'nav';
+export const COCKPIT_LAYOUT_KINDS: CockpitLayoutKind[] = ['heading', 'divider', 'filter', 'nav'];
 
 /**
  * A field of a quick filter: what it shows and the dashboard variable it writes. The choice lives only while the
@@ -310,7 +312,23 @@ export type CockpitComputedVar =
 export const COCKPIT_COMPUTED_FROM = ['map', 'since', 'source'] as const;
 export const COCKPIT_MAX_COMPUTED = 12;
 
-/** Visual grouping or separator tile inside a cockpit dashboard */
+export const COCKPIT_MAX_NAV_BUTTONS = 24;
+export const COCKPIT_NAV_TONES = ['accent', 'green', 'amber', 'red', 'violet', 'neutral'] as const;
+export const COCKPIT_NAV_STYLES = ['filled', 'tonal', 'outlined'] as const;
+export const COCKPIT_NAV_LAYOUTS = ['row', 'grid'] as const;
+export const COCKPIT_NAV_SIZES = ['compact', 'normal', 'large'] as const;
+
+export interface CockpitNavButton {
+  label: string;
+  destination: string;
+  icon?: CockpitActionIcon;
+  color: string;
+  style: (typeof COCKPIT_NAV_STYLES)[number];
+  tooltip?: string;
+  hideWhenEmpty?: boolean;
+}
+
+/** A layout tile inside a cockpit dashboard */
 export interface CockpitLayoutWidget {
   id: string;
   kind: CockpitLayoutKind;
@@ -320,6 +338,9 @@ export interface CockpitLayoutWidget {
   width: number;
   /** Quick filter (`kind: 'filter'`): its fields */
   fields?: CockpitFilterField[];
+  buttons?: CockpitNavButton[];
+  layout?: (typeof COCKPIT_NAV_LAYOUTS)[number];
+  size?: (typeof COCKPIT_NAV_SIZES)[number];
 }
 
 export interface CockpitWidget {
@@ -370,7 +391,7 @@ export interface CockpitWidget {
 export type CockpitDashboardItem = CockpitWidget | CockpitLayoutWidget;
 
 export const isLayoutWidget = (w: CockpitDashboardItem): w is CockpitLayoutWidget =>
-  'kind' in w && (w.kind === 'heading' || w.kind === 'divider' || w.kind === 'filter');
+  'kind' in w && (w.kind === 'heading' || w.kind === 'divider' || w.kind === 'filter' || w.kind === 'nav');
 
 /** A quick filter of a dashboard */
 export const isFilterWidget = (w: CockpitDashboardItem): w is CockpitLayoutWidget & { kind: 'filter'; fields: CockpitFilterField[] } => isLayoutWidget(w) && w.kind === 'filter';
@@ -1236,10 +1257,10 @@ function normalizeWidgetActions(raw: unknown): CockpitWidgetAction[] {
   return out;
 }
 
-/** A visual grouping/separator widget from untrusted JSON; null when it is not one */
+/** A layout widget from untrusted JSON; null when it is not one */
 export function normalizeLayoutWidget(raw: unknown, extra?: readonly CockpitSourceDef[]): CockpitLayoutWidget | null {
   const w = obj(raw);
-  if (!w || (w.kind !== 'heading' && w.kind !== 'divider' && w.kind !== 'filter')) return null;
+  if (!w || (w.kind !== 'heading' && w.kind !== 'divider' && w.kind !== 'filter' && w.kind !== 'nav')) return null;
   const kind = w.kind;
   const title = clean(w.title, 120);
   if (kind === 'heading' && !title) return null;
@@ -1252,6 +1273,11 @@ export function normalizeLayoutWidget(raw: unknown, extra?: readonly CockpitSour
     ...(subtitle ? { subtitle } : {}),
     width: columnsOf(w.width, COCKPIT_MAX_COLUMNS),
     ...(kind === 'filter' ? { fields } : {}),
+    ...(kind === 'nav' ? {
+      buttons: normalizeNavButtons(w.buttons),
+      layout: w.layout === 'grid' ? 'grid' : 'row',
+      size: w.size === 'compact' || w.size === 'large' ? w.size : 'normal',
+    } : {}),
   };
 }
 
@@ -1545,7 +1571,7 @@ export function shareWidget(w: CockpitDashboardItem): string {
 }
 
 /** A widget as a ```cockpit block for a note (its JSON without id and share marker; `parseCockpitBlock` reads it back) */
-export function cockpitBlockMarkdown(w: CockpitWidget): string {
+export function cockpitBlockMarkdown(w: CockpitDashboardItem): string {
   return '```cockpit\n' + JSON.stringify(stripId(w), null, 2) + '\n```';
 }
 
@@ -1553,7 +1579,7 @@ export function cockpitBlockMarkdown(w: CockpitWidget): string {
 export function dashboardVariables(widgets: readonly CockpitDashboardItem[], computed: readonly CockpitComputedVar[] = []): string[] {
   const defined = definedVariables({ widgets: [...widgets], computed: [...computed] });
   const names = new Set<string>();
-  for (const w of widgets) if (!isLayoutWidget(w)) for (const n of widgetVariables(w)) if (!n.startsWith('this.') && !defined.has(n)) names.add(n);
+  for (const w of widgets) for (const n of widgetVariables(w)) if (!n.startsWith('this.') && !defined.has(n)) names.add(n);
   return [...names];
 }
 
@@ -1617,12 +1643,13 @@ const yamlText = (v: YamlValue | undefined): string | undefined => (typeof v ===
  *
  * where every key that is not a widget key is a parameter of the source.
  */
-export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef[]): CockpitWidget | null {
+export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef[]): CockpitDashboardItem | null {
   const text = src.trim();
   if (!text) return null;
   if (text.startsWith('{')) {
     try {
-      return normalizeWidget(JSON.parse(text), extra);
+      const raw: unknown = JSON.parse(text);
+      return obj(raw)?.kind === 'nav' ? normalizeLayoutWidget(raw, extra) : normalizeWidget(raw, extra);
     } catch {
       return null;
     }
@@ -1633,6 +1660,7 @@ export function parseCockpitBlock(src: string, extra?: readonly CockpitSourceDef
   } catch {
     return null;
   }
+  if (y.kind === 'nav') return normalizeLayoutWidget(y, extra);
   const kind = yamlText(y.source) ?? yamlText(y.kind);
   if (!isCockpitSourceKind(kind)) return null;
   const params: Record<string, unknown> = {};
@@ -1731,14 +1759,22 @@ function scanPlaceholders(
   return out;
 }
 
-/** Names a widget's parameters and custom actions use (`{{var:x}}` as `x`, `{{this.x}}` as `this.x`) */
-export function widgetVariables(w: CockpitWidget): string[] {
+/** Names a widget's parameters, custom actions and navigation buttons use (`{{var:x}}` as `x`, `{{this.x}}` as `this.x`) */
+export function widgetVariables(w: CockpitDashboardItem): string[] {
   const out = new Set<string>();
   const collect = (s: string) =>
     scanPlaceholders(s, (key) => {
       out.add(key);
       return '';
     });
+  if (isLayoutWidget(w)) {
+    for (const b of w.buttons ?? []) {
+      collect(b.label);
+      collect(b.destination);
+      if (b.tooltip) collect(b.tooltip);
+    }
+    return [...out];
+  }
   for (const v of Object.values(w.source.params)) {
     for (const s of Array.isArray(v) ? v : [String(v)]) collect(s);
   }
@@ -1746,6 +1782,110 @@ export function widgetVariables(w: CockpitWidget): string[] {
   for (const f of w.filters) collect(f.value);
   for (const h of w.highlight) collect(h.when.value);
   return [...out];
+}
+
+const NAV_NOTE = /^\[\[([^\[\]\r\n]+)\]\]$/;
+const NAV_NOTE_ID = /^[A-Za-z0-9_-]{8,64}$/;
+
+export type CockpitNavTarget = { kind: 'wiki' | 'note' | 'route' | 'external'; value: string };
+
+/** Classify a filled destination, before it is handed to the app router or used as an href. */
+export function cockpitNavTarget(value: string): CockpitNavTarget | null {
+  const wiki = NAV_NOTE.exec(value);
+  if (wiki?.[1].trim()) return { kind: 'wiki', value: wiki[1].trim() };
+  if (NAV_NOTE_ID.test(value)) return { kind: 'note', value };
+  if (!safeUrl(value) || /[\s\\{}]/.test(value)) return null;
+  try {
+    if (/^\/(?!\/)/.test(value)) {
+      const url = new URL(value, 'https://kladde.invalid');
+      // Reject malformed escapes before the router decodes the path.
+      decodeURI(url.pathname);
+      return url.pathname.startsWith('//') ? null : { kind: 'route', value: url.pathname + url.search + url.hash };
+    }
+    if (!/^https?:\/\/[^/]/i.test(value)) return null;
+    const url = new URL(value);
+    return url.username || url.password ? null : { kind: 'external', value: url.href };
+  } catch {
+    return null;
+  }
+}
+
+export function validNavDestination(destination: string): boolean {
+  const probe = scanPlaceholders(destination, () => 'placeholder', () => 'placeholder');
+  const target = cockpitNavTarget(probe);
+  if (!target || (target.kind === 'wiki' && /[{}]/.test(target.value))) return false;
+  // Placeholders can supply components, never the scheme or authority.
+  if (target.kind === 'external') return /^https?:\/\/[^/?#{}]+(?:[/?#]|$)/i.test(destination);
+  if (target.kind === 'route') return destination.startsWith('/');
+  if (target.kind === 'note') return NAV_NOTE_ID.test(destination);
+  return true;
+}
+
+function normalizeNavButtons(raw: unknown): CockpitNavButton[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, COCKPIT_MAX_NAV_BUTTONS).flatMap((entry): CockpitNavButton[] => {
+    const b = obj(entry);
+    if (!b) return [];
+    const label = clean(b.label, 120);
+    const destination = clean(b.destination, 1200);
+    if (!label || !validNavDestination(destination)) return [];
+    const tooltip = clean(b.tooltip, 240);
+    const icon = COCKPIT_ACTION_ICONS.find((v) => v === b.icon);
+    return [{
+      label,
+      destination,
+      color: isCockpitColor(b.color) ? b.color.toLowerCase() : COCKPIT_NAV_TONES.find((v) => v === b.color) ?? 'accent',
+      style: COCKPIT_NAV_STYLES.find((v) => v === b.style) ?? 'tonal',
+      ...(icon ? { icon } : {}),
+      ...(tooltip ? { tooltip } : {}),
+      ...(b.hideWhenEmpty === true ? { hideWhenEmpty: true } : {}),
+    }];
+  });
+}
+
+export function resolveNavButton(button: CockpitNavButton, vars: Record<string, string>, me?: string) {
+  let missing = false;
+  const read = (key: string, fallback?: string) => {
+    const value = (Object.hasOwn(vars, key) ? vars[key]?.trim() : '') || fallback?.trim() || '';
+    if (!value) missing = true;
+    return value;
+  };
+  const readMe = () => {
+    const value = me?.trim() ?? '';
+    if (!value) missing = true;
+    return value;
+  };
+  const fill = (value: string) => scanPlaceholders(value, read, readMe);
+  const label = fill(button.label).trim();
+  const tooltip = button.tooltip ? fill(button.tooltip).trim() : '';
+  let target: CockpitNavTarget | null = null;
+  if (validNavDestination(button.destination)) {
+    const values: Record<string, string> = {};
+    let emptyDestination = false;
+    const wiki = button.destination.startsWith('[[');
+    let nextSlot = 0;
+    const valueForDestination = (value: string) => {
+      if (!value) emptyDestination = true;
+      if (wiki) return value;
+      const key = `slot${nextSlot++}`;
+      values[key] = value;
+      return `{{var:${key}}}`;
+    };
+    const source = scanPlaceholders(button.destination, (key, fallback) => valueForDestination(read(key, fallback)), () => valueForDestination(readMe()));
+    if (!emptyDestination) {
+      // The URL resolver encodes each value as a component, including the values of me and this.key.
+      const resolved = wiki ? { url: source, complete: true } : resolveVariableUrl(source, fixedVariableScope(values), (value) => {
+        try {
+          return encodeURIComponent(value);
+        } catch {
+          // A lone surrogate has no UTF-8 encoding; fail the final destination check.
+          return '{}';
+        }
+      });
+      if (resolved.complete) target = cockpitNavTarget(resolved.url);
+    }
+  }
+  return { label: label || button.label, tooltip, target, hidden: missing && button.hideWhenEmpty === true };
 }
 
 function fillFilter(f: CockpitFilter, vars: Record<string, string>, me: string | undefined, missing: Set<string>): CockpitFilter {

@@ -646,3 +646,109 @@ test('the segments view splits the width by the sum of a field', async ({ page }
     await page.screenshot({ path: `${process.env.COCKPIT_SHOTS}/segments-${test.info().project.name}.png` });
   }
 });
+
+test('navigation buttons follow filters, work in note blocks and TV mode, and meet contrast requirements', async ({ isolatedPage: page }) => {
+  await enableFeature(page, 'cockpit');
+  const noteTitle = 'Release handbook';
+  const noteId = `${uid()}${uid()}`;
+  const content = [
+    '---', 'job: release/verify', '---', '',
+    '```cockpit',
+    JSON.stringify({ kind: 'nav', title: 'Build tools', buttons: [{ label: 'Job {{this.job}}', destination: 'https://ci.example.com/job/{{this.job}}' }] }),
+    '```',
+  ].join('\n');
+  const now = Date.now();
+  const seed = await page.request.post('/api/sync', {
+    data: { changes: [{ id: noteId, path: `${noteTitle}.md`, baseVersion: 0, content, createdAt: now, updatedAt: now, deleted: false }] },
+  });
+  expect(seed.ok()).toBe(true);
+  const notePath = `/n/${noteId}`;
+  await page.goto(notePath);
+  const block = page.locator('[data-cockpit-block]');
+  await expect(block.getByRole('link', { name: 'Job release/verify' })).toHaveAttribute('href', 'https://ci.example.com/job/release%2Fverify');
+
+  await page.keyboard.press('ControlOrMeta+k');
+  const search = page.locator('[data-command-palette]');
+  await search.locator('[data-search-dialog-input]').fill(noteTitle);
+  page.once('dialog', (dialog) => void dialog.accept('Release notes'));
+  await search.locator('[data-save-search]').click();
+  await expect(search.locator('[data-save-search]')).toHaveText(/Saved/);
+  await page.keyboard.press('Escape');
+  await page.goto('/cockpit');
+  await expect(page.getByRole('heading', { name: 'My day', level: 1 })).toBeVisible();
+  await page.getByRole('button', { name: 'Dashboard actions' }).click();
+  await page.getByRole('menuitem', { name: 'Paste from JSON' }).click();
+  await page.locator('[data-cockpit-paste]').fill(JSON.stringify({
+    kladde: 'cockpit-dashboard',
+    title: 'Release operations',
+    columns: 3,
+    vars: {},
+    computed: [{ name: 'branch', from: 'map', input: 'area', map: [{ key: 'core', value: 'main' }, { key: 'web', value: 'release/web & QA' }] }],
+    widgets: [
+      { kind: 'filter', title: 'Release scope', fields: [{ label: 'Team', type: 'select', var: 'area', options: [{ value: 'core', label: 'Core' }, { value: 'web', label: 'Web' }], default: 'core' }] },
+      { kind: 'nav', title: 'Release shortcuts', size: 'large', buttons: [
+        { label: 'Merge requests · {{var:area}}', destination: 'https://gitlab.example.com/team/app/-/merge_requests?target_branch={{var:branch}}', color: 'accent', style: 'filled', icon: 'mr', hideWhenEmpty: true },
+        { label: 'Read release handbook', destination: '[[Release handbook]]', color: '#8877aa', style: 'filled', icon: 'doc' },
+        { label: 'Tasks · {{var:release}}', destination: '/tasks', color: 'green', style: 'tonal', icon: 'check' },
+        { label: 'Jira board', destination: 'https://jira.example.com/board', color: 'amber', style: 'outlined', icon: 'jira' },
+        { label: 'Search release notes', destination: '/search?saved=Release%20notes', color: 'violet', icon: 'bookmark' },
+      ] },
+    ],
+  }));
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.locator('[data-cockpit-var="release"] input').fill('2.43');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+
+  const nav = page.getByRole('navigation', { name: 'Release shortcuts' });
+  await expect(nav.getByRole('link', { name: 'Merge requests · core' })).toHaveAttribute('href', /target_branch=main$/);
+  await page.locator('[data-filter-option="web"]').click();
+  const external = nav.getByRole('link', { name: 'Merge requests · web' });
+  await expect(external).toHaveAttribute('href', /target_branch=release%2Fweb%20%26%20QA$/);
+  await expect(external).toHaveAttribute('target', '_blank');
+  await expect(external).toHaveAttribute('rel', 'noopener noreferrer');
+  await expect(nav.getByRole('link', { name: 'Read release handbook' })).toHaveAttribute('href', notePath);
+
+  await nav.getByRole('button', { name: 'Actions for "Release shortcuts"' }).click();
+  await page.getByRole('menuitem', { name: 'Edit widget' }).click();
+  const dialog = page.locator('[data-cockpit-editor]');
+  const fields = dialog.getByRole('group', { name: 'Button 4', exact: true });
+  const label = fields.getByRole('textbox', { name: 'Label', exact: true });
+  await label.fill('Jira board {{var:rel');
+  await expect(dialog.getByRole('option', { name: '{{var:release}}' })).toBeVisible();
+  await label.press('Enter');
+  await expect(label).toHaveValue('Jira board {{var:release}}');
+  await fields.getByRole('button', { name: 'Move forward' }).click();
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await expect(nav.getByRole('link').nth(2)).toHaveText('Jira board 2.43');
+
+  await nav.getByRole('link', { name: 'Search release notes' }).click();
+  await expect(search.locator('[data-search-dialog-input]')).toHaveValue(noteTitle);
+  await page.keyboard.press('Escape');
+
+  for (const scheme of ['dark', 'light', 'mocha']) {
+    await page.evaluate((choice) => {
+      document.documentElement.dataset.scheme = choice === 'light' ? 'light' : 'dark';
+      if (choice === 'mocha') document.documentElement.dataset.palette = 'mocha';
+      else delete document.documentElement.dataset.palette;
+    }, scheme);
+    const { violations } = await new AxeBuilder({ page }).include('[data-cockpit-layout="nav"]').withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa']).analyze();
+    expect(violations.map((v) => v.id), scheme).toEqual([]);
+  }
+
+  const dashPath = new URL(page.url()).pathname;
+  await page.goto(`${dashPath}?tv=1`);
+  await expect(page.locator('[data-cockpit-tv]').getByRole('link', { name: 'Tasks · 2.43' })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(nav.getByRole('link')).toHaveCount(5);
+  expect(await nav.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+  await nav.getByRole('link', { name: 'Read release handbook' }).press('Enter');
+  await expect(page).toHaveURL(new RegExp(`${notePath}$`));
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.goto(dashPath);
+  await page.locator('[data-filter-option="web"]').click();
+  await nav.getByRole('link', { name: 'Read release handbook' }).click({ modifiers: ['Control'] });
+  await expect(page.locator('[data-pane="side"]').locator('textarea.note-title')).toHaveValue(noteTitle);
+  await expect(nav.getByRole('link', { name: 'Merge requests · web' })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`${dashPath}$`));
+});

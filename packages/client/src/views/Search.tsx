@@ -6,13 +6,25 @@ import { pollOnline } from '../data/online';
 import { LoadBar } from './LoadBar';
 import { useVault, vault } from '../data/vault';
 import type { CatalogNote } from '../data/db';
-import { tl, useLang } from '../lib/i18n';
-import { navigate } from '../lib/router';
+import { t, tl, useLang } from '../lib/i18n';
+import { navigate, useSearch } from '../lib/router';
 import { NoteCollection, ViewSwitch } from './NoteList';
 import { AttachmentHitList, useAttachmentSearch } from './AttachmentHits';
 import { PageBody } from './PageHeader';
+import { TasksView } from './TasksView';
 
-export function SearchView({ initialQuery = '' }: { initialQuery?: string }) {
+export function SearchView() {
+  const search = useSearch();
+  useVault();
+  const id = new URLSearchParams(search).get('saved');
+  const saved = id ? vault.savedSearches().find((entry) => entry.id === id || entry.name === id) : undefined;
+  if (id && !saved) return <p className="p-5 text-body-m text-muted">{t('quickLinks.missingSearch')}</p>;
+  if (saved?.kind === 'tasks') return <TasksView key={saved.id} filters={saved.filters ?? {}} />;
+  const query = saved?.kind === 'notes' ? saved.q : '';
+  return <NoteSearch key={`${search}:${query}`} initialQuery={query} />;
+}
+
+function NoteSearch({ initialQuery }: { initialQuery: string }) {
   const version = useVault();
   const lang = useLang();
   const [q, setQ] = useState(initialQuery);

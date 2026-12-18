@@ -229,6 +229,25 @@ describe('dashboards and widgets', () => {
     expect(isLayoutWidget(list.dashboard.widgets[1])).toBe(true);
   });
 
+  it('adds and updates navigation widgets and reports normalization warnings', async () => {
+    const d = await ok(anna.id, 'dashboard_create', { title: 'Release links', vars: { ref: 'main' } });
+    const button = { label: 'MRs', destination: 'https://gitlab.example.com/project/-/merge_requests?target_branch={{var:ref}}', color: '#8877AA' };
+    const added = await ok(anna.id, 'dashboard_add_widget', {
+      dashboard: d.id, version: d.version, type: 'nav', layout: 'grid', buttons: [button, { label: 'Broken', destination: 'data:text/plain,no' }],
+    });
+    expect(added.warnings).toContainEqual(expect.stringContaining('Navigation buttons were dropped'));
+    const updated = await ok(anna.id, 'dashboard_update_widget', {
+      dashboard: d.id, version: added.version, widget: added.widget, size: 'large', buttons: [{ ...button, style: 'filled', extra: 'ignored' }],
+    });
+    expect(updated.warnings).toContainEqual(expect.stringContaining('fields were adjusted'));
+    const dashboard = await ok(anna.id, 'dashboard_read', { dashboard: d.id });
+    expect(dashboard.dashboard.widgets).toMatchObject([{ kind: 'nav', layout: 'grid', size: 'large', buttons: [{ ...button, color: '#8877aa', style: 'filled' }] }]);
+    expect(dashboard.dashboard.widgets[0].buttons[0]).not.toHaveProperty('extra');
+
+    const block = await ok(anna.id, 'cockpit_block', { type: 'nav', buttons: [button] });
+    expect(parseCockpitBlock(block.markdown.slice('```cockpit\n'.length, -'\n```'.length))).toMatchObject({ kind: 'nav', buttons: [{ label: 'MRs' }] });
+  });
+
   it('refuses stale versions', async () => {
     const d = await ok(anna.id, 'dashboard_create', { title: 'Konflikt' });
     await ok(anna.id, 'dashboard_add_widget', { dashboard: d.id, version: d.version, type: 'divider' });
@@ -339,7 +358,7 @@ describe('preview and blocks', () => {
     const r = await ok(anna.id, 'cockpit_block', { source: { kind: 'gitlab.mrs', params: { project: '{{this.repo}}' } }, title: 'MRs' });
     expect(r.markdown.startsWith('```cockpit\n')).toBe(true);
     const body = r.markdown.replace(/^```cockpit\n/, '').replace(/\n```$/, '');
-    expect(parseCockpitBlock(body)?.source).toMatchObject({ kind: 'gitlab.mrs', params: { project: '{{this.repo}}' } });
+    expect(parseCockpitBlock(body)).toMatchObject({ source: { kind: 'gitlab.mrs', params: { project: '{{this.repo}}' } } });
     expect(await fail(anna.id, 'cockpit_block', { source: { kind: 'gitlab.nope' } })).toContain('Unbekannte Quelle');
   });
 });
