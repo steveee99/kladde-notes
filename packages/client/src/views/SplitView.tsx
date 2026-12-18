@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useState, type ReactNode } from 'react';
 import { projectTitleOfMeta } from '@kladde/shared';
 import { useVault, vault } from '../data/vault';
 import { ArrowLeft, ArrowRight, FileText, OpenInFull, SwapHoriz, X } from '../lib/icons';
@@ -20,7 +20,6 @@ export function SplitNoteView({ mainId, isNew }: { mainId: string; isNew: boolea
   const side = useSideNote();
   const available = useSplitAvailable();
   const focus = useFocusMode() && vault.features().focus.enabled;
-  const width = useWidth(splitPaneWidth);
   const main = <NoteView key={mainId} id={mainId} isNew={isNew} />;
   if (!side || !available || focus) return main;
   return (
@@ -28,13 +27,31 @@ export function SplitNoteView({ mainId, isNew }: { mainId: string; isNew: boolea
       <PaneFrame pane="main" className="min-w-0 flex-1">
         {main}
       </PaneFrame>
-      <div className="relative flex shrink-0 border-l border-outline-variant/60" style={{ width, maxWidth: '62%', minWidth: 0 }}>
-        <ResizeHandle store={splitPaneWidth} edge="left" label={t('split.resize')} className="!inset-y-0" />
-        <PaneFrame pane="side" className="min-w-0 flex-1" header={<SideHeader id={side.id} mainId={mainId} canBack={side.canBack} canForward={side.canForward} />}>
-          {/* The side note keeps its own copy of NoteView, keyed so its state starts fresh for each note */}
-          <NoteView key={`side-${side.id}`} id={side.id} isNew={false} />
-        </PaneFrame>
-      </div>
+      <SideNoteFrame side={side} mainId={mainId} />
+    </div>
+  );
+}
+
+/** Dashboard navigation can open a note beside the cockpit without remounting its live filters. */
+export function CockpitSplitView({ children }: { children: ReactNode }) {
+  const available = useSplitAvailable();
+  const side = useSideNote();
+  return (
+    <div className="flex h-full min-h-0 min-w-0">
+      <div className="min-w-0 flex-1 overflow-y-auto">{children}</div>
+      {available && side && <SideNoteFrame side={side} />}
+    </div>
+  );
+}
+
+function SideNoteFrame({ side, mainId }: { side: NonNullable<ReturnType<typeof useSideNote>>; mainId?: string }) {
+  const width = useWidth(splitPaneWidth);
+  return (
+    <div className="relative flex min-w-0 shrink-0 border-l border-outline-variant/60" style={{ width, maxWidth: '62%' }}>
+      <ResizeHandle store={splitPaneWidth} edge="left" label={t('split.resize')} className="!inset-y-0" />
+      <PaneFrame pane="side" className="min-w-0 flex-1" header={<SideHeader id={side.id} mainId={mainId} canBack={side.canBack} canForward={side.canForward} />}>
+        <NoteView key={side.id} id={side.id} isNew={false} />
+      </PaneFrame>
     </div>
   );
 }
@@ -57,7 +74,7 @@ function PaneFrame({ pane, className = '', header, children }: { pane: Pane; cla
   );
 }
 
-function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId: string; canBack: boolean; canForward: boolean }) {
+function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId?: string; canBack: boolean; canForward: boolean }) {
   useVault();
   useLang();
   const note = vault.get(id);
@@ -98,9 +115,11 @@ function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId: s
         <FileText size={16} className="shrink-0 text-on-surface-variant" />
         <span className="truncate">{title}</span>
       </div>
-      <button type="button" className={btn} onClick={() => swapPanes(mainId)} title={t('split.swap')} aria-label={t('split.swap')}>
-        <SwapHoriz size={18} />
-      </button>
+      {mainId && (
+        <button type="button" className={btn} onClick={() => swapPanes(mainId)} title={t('split.swap')} aria-label={t('split.swap')}>
+          <SwapHoriz size={18} />
+        </button>
+      )}
       <button
         type="button"
         className={btn}

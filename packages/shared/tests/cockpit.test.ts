@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { assert, describe, expect, it } from 'vitest';
 import {
   applyWidget,
   blankLayoutWidget,
@@ -119,22 +119,24 @@ describe('cockpit model', () => {
 
   it('reads the short YAML form of a block', () => {
     const w = parseCockpitBlock('source: gitlab.mrs\ntitle: Zum Ticket\nproject: {{this.repo}}\nsearch: {{this.jira}}\nscope: all\nfields: [iid, title, status]\nsort: -updated')!;
+    assert(w && !isLayoutWidget(w));
     expect(w.title).toBe('Zum Ticket');
     expect(w.source).toEqual({ kind: 'gitlab.mrs', params: { scope: 'all', project: '{{this.repo}}', state: 'opened', draft: 'any', search: '{{this.jira}}' } });
     expect(w.fields).toEqual(['iid', 'title', 'status']);
     expect(w.sort).toEqual({ field: 'updated', dir: 'desc' });
     expect(widgetVariables(w).sort()).toEqual(['this.jira', 'this.repo']);
     expect(parseCockpitBlock('source: nope')).toBeNull();
-    expect(parseCockpitBlock(JSON.stringify(blankWidget('jira.issues')))?.source.kind).toBe('jira.issues');
+    expect(parseCockpitBlock(JSON.stringify(blankWidget('jira.issues')))).toMatchObject({ source: { kind: 'jira.issues' } });
   });
 
   it('knows repositories and groups of GitLab', () => {
     expect(blankWidget('gitlab.projects').source.params).toEqual({ subgroups: true, archived: 'no' });
     expect(blankWidget('gitlab.groups').source.params).toEqual({ descendants: false });
     const w = parseCockpitBlock('source: gitlab.groups\ngroup: {{this.team}}\ndescendants: true\nfields: [name, parent]')!;
+    assert(w && !isLayoutWidget(w));
     expect(w.source).toEqual({ kind: 'gitlab.groups', params: { group: '{{this.team}}', descendants: true } });
     expect(w.fields).toEqual(['name', 'parent']);
-    expect(parseCockpitBlock('source: gitlab.projects\narchived: maybe')?.source.params.archived).toBe('no');
+    expect(parseCockpitBlock('source: gitlab.projects\narchived: maybe')).toMatchObject({ source: { params: { archived: 'no' } } });
   });
 
   it('compares releases and shows a count as a state', () => {
@@ -142,6 +144,7 @@ describe('cockpit model', () => {
     const w = parseCockpitBlock(
       'source: gitlab.compare\nproject: team/api\nfrom: "10.100"\nto: "10.101"\nview: count\nwidth: 3\nstates:\n  - when: "= 0"\n    label: Vollständig\n    icon: check\n    tone: green\n  - when: "> 0"\n    label: "{{count}} fehlen"\n    icon: warning\n    tone: red\n  - when: "~ 3"\n    label: nope'
     )!;
+    assert(w && !isLayoutWidget(w));
     expect(w.source.params).toEqual({ project: 'team/api', from: '10.100', to: '10.101', cherryPicks: 'match', merges: false });
     expect(w.width).toBe(3);
     expect(w.states).toEqual([
@@ -362,6 +365,7 @@ describe('cockpit model', () => {
       { id: 'docs', label: 'Docs', url: 'https://docs.example.com' },
     ]);
     const round = parseCockpitBlock(cockpitBlockMarkdown(w).slice('```cockpit\n'.length, -'\n```'.length))!;
+    assert(round && !isLayoutWidget(round));
     expect(round.builtInActionsPosition).toBeUndefined();
     expect(round.actions).toEqual(w.actions);
 

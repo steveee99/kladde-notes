@@ -339,11 +339,11 @@ export function encodeUrlValue(value: string): string {
  * A URL with its placeholders filled in. `complete` is false when one of them has no value: such a URL must not be
  * opened. The result is still untrusted, so it goes through `safeUrl` afterwards.
  */
-export function resolveVariableUrl(url: string, scope: VariableScope): { url: string; complete: boolean } {
+export function resolveVariableUrl(url: string, scope: VariableScope, encode = encodeUrlValue): { url: string; complete: boolean } {
   if (!hasVariables(url)) return { url, complete: true };
   let complete = true;
   const out = substitute(url, findPlaceholders(url), scope, (r, p) => {
-    if (isFilled(r)) return encodeUrlValue(r.text);
+    if (isFilled(r)) return encode(r.text);
     complete = false;
     return url.slice(p.from, p.to);
   });

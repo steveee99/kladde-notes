@@ -15,6 +15,11 @@ import {
   COCKPIT_FILTER_OPS,
   COCKPIT_HEATMAP_RUNS,
   COCKPIT_LAYOUT_KINDS,
+  COCKPIT_MAX_NAV_BUTTONS,
+  COCKPIT_NAV_LAYOUTS,
+  COCKPIT_NAV_SIZES,
+  COCKPIT_NAV_STYLES,
+  COCKPIT_NAV_TONES,
   COCKPIT_LIMIT,
   COCKPIT_MAX_COLUMNS,
   COCKPIT_MAX_COMPUTED,
@@ -311,6 +316,29 @@ function jsonArg(args: Obj, key: string): unknown {
   }
 }
 
+const NAV_ARG_KEYS = ['buttons', 'layout', 'size'] as const;
+
+function navWarnings(raw: Obj, item: CockpitDashboardItem): string[] {
+  if (!isLayoutWidget(item) || item.kind !== 'nav') return [];
+  const warnings: string[] = [];
+  if (raw.buttons !== undefined) {
+    const buttons = listOf(raw.buttons);
+    const kept = item.buttons ?? [];
+    if (!Array.isArray(raw.buttons) || buttons.length !== kept.length) {
+      warnings.push(`Navigation buttons were dropped: use an array of up to ${COCKPIT_MAX_NAV_BUTTONS} entries with a label and valid destination.`);
+    }
+    const changed = buttons.length === kept.length && buttons.some((button, index) => {
+      const normalized = kept[index] as unknown as Obj;
+      return isObj(button) && Object.keys(button).some((key) => button[key] !== normalized[key]);
+    });
+    if (changed) warnings.push('Navigation button fields were adjusted or dropped during normalization.');
+  }
+  for (const key of ['layout', 'size'] as const) {
+    if (raw[key] !== undefined && raw[key] !== item[key]) warnings.push(`Navigation ${key} was adjusted to "${item[key]}".`);
+  }
+  return warnings;
+}
+
 /** A dashboard item from tool arguments (`type` data, heading, divider or filter) with the defaults of a new tile */
 function buildItem(args: Obj, columns: number, defs: readonly CockpitSourceDef[], lang: Lang): { item: CockpitDashboardItem; warnings: string[] } {
   const type = str(args, 'type') ?? 'data';
@@ -320,10 +348,10 @@ function buildItem(args: Obj, columns: number, defs: readonly CockpitSourceDef[]
     if (args.fields !== undefined && kind !== 'filter') throw new ToolError('"fields" gibt es nur bei type "filter".');
     const fields = jsonArg(args, 'fields');
     assertRawSources(fields, defs);
-    const raw = { ...blankLayoutWidget(kind, columns, lang), ...pick(args, ['title', 'subtitle', 'width']), ...(fields !== undefined ? { fields } : {}), kind };
+    const raw = { ...blankLayoutWidget(kind, columns, lang), ...pick(args, ['title', 'subtitle', 'width', ...NAV_ARG_KEYS]), ...(fields !== undefined ? { fields } : {}), kind };
     const item = normalizeLayoutWidget(raw, defs);
     if (!item) throw new ToolError('Eine Überschrift braucht "title".');
-    const warnings: string[] = [];
+    const warnings = navWarnings(raw, item);
     if (kind === 'filter' && fields !== undefined) {
       const got = listOf(fields).length;
       const kept = isFilterWidget(item) ? item.fields.length : 0;
@@ -449,11 +477,13 @@ function guideText(): string {
     '- list, table, count, relations, releases and chain need no option. Options that do not fit the view are dropped.',
     '',
     `## Layout tiles (type ${q(COCKPIT_LAYOUT_KINDS)})`,
+    `- nav: buttons (up to ${COCKPIT_MAX_NAV_BUTTONS}) [{label, destination, icon?, color?, style?, tooltip?, hideWhenEmpty?}], layout row/grid, size compact/normal/large, width in columns. Colors: ${q(COCKPIT_NAV_TONES)} or #rrggbb. Styles: ${q(COCKPIT_NAV_STYLES)}. Icons use the action icon names above.`,
+    '- Navigation destinations: HTTP(S) URL with a fixed origin, an internal route such as /cockpit/<id>?tv=1 or /search?saved=<id>, a note ID, or [[note link]]. Labels, URLs, and tooltips support variables; URL placeholder values are encoded as components.',
     '- heading: title (required), subtitle; divider; both with width.',
     `- filter (quick filter): fields (at most ${COCKPIT_MAX_FILTER_FIELDS}) [{ label, var, type: ${q(COCKPIT_FILTER_FIELD_TYPES)}, options: [{value,label}] or source: {kind, params, value, label}, default, on, off }]. Each field writes the dashboard variable \`var\`; multi: values joined by commas, "${FILTER_ALL}" for all; toggle default "on"/"off". Variables of filter fields need no value in vars.`,
     '',
     '## Placeholders',
-    `- {{var:name}} or {{var:name|fallback}} (dashboard variable), {{this.key}} (frontmatter of the note a cockpit block sits in), ${ME_TOKEN} (the signed-in user, in filter and highlight values and action URLs).`,
+    `- {{var:name}} or {{var:name|fallback}} (dashboard variable), {{this.key}} (frontmatter of the note a cockpit block sits in), ${ME_TOKEN} (the signed-in user, in filter and highlight values, action URLs, and navigation buttons).`,
     '- A placeholder without a value makes the widget report missing_var (cockpit_preview shows it).',
     '',
     '## Workflow',
@@ -475,11 +505,18 @@ const filterSchema = {
 };
 
 const widgetProps = {
-  type: { type: 'string', enum: ['data', ...COCKPIT_LAYOUT_KINDS], default: 'data', description: 'data (a source with a view), heading, divider or filter (quick filter)' },
+  type: { type: 'string', enum: ['data', ...COCKPIT_LAYOUT_KINDS], default: 'data', description: 'data (a source with a view), heading, divider, filter (quick filter), or nav (navigation buttons)' },
   source: { type: 'object', description: 'Data widgets: { kind, params } (cockpit_sources)', properties: { kind: { type: 'string' }, params: { type: 'object' } }, required: ['kind'] },
   title: { type: 'string' },
   subtitle: { type: 'string', description: 'Headings only' },
   view: { type: 'string', enum: [...COCKPIT_VIEWS] },
+  layout: { type: 'string', enum: [...COCKPIT_NAV_LAYOUTS] },
+  size: { type: 'string', enum: [...COCKPIT_NAV_SIZES] },
+  buttons: { type: 'array', items: { type: 'object', required: ['label', 'destination'], properties: {
+    label: { type: 'string' }, destination: { type: 'string' }, tooltip: { type: 'string' },
+    icon: { type: 'string', enum: [...COCKPIT_ACTION_ICONS] }, color: { type: 'string' },
+    style: { type: 'string', enum: [...COCKPIT_NAV_STYLES] }, hideWhenEmpty: { type: 'boolean' },
+  } } },
   fields: { type: 'array', description: 'Data widgets: field keys; filter tiles: the filter fields (cockpit_guide)', items: {} },
   filters: { type: 'array', items: filterSchema },
   sort: { type: 'object', properties: { field: { type: 'string' }, dir: { type: 'string', enum: ['asc', 'desc'] } }, required: ['field'] },
@@ -790,7 +827,7 @@ export const COCKPIT_TOOLS: ToolDef[] = [
     name: 'dashboard_add_widget',
     title: 'Kachel hinzufügen',
     description:
-      'Adds one tile to a dashboard: `type` "data" (default; needs `source` {kind, params}), "heading", "divider" or "filter" (quick filter with `fields`). Missing values come from the source\'s defaults (default fields, list view). Put it with `position` (index or {after: <tile id>}, default: the end). Requires the current `version`. Returns the tile id, the new version and `warnings` about everything dropped or adjusted and variables without a value. Set `notify` only when the user explicitly asks for notifications.',
+      'Adds one tile to a dashboard: `type` "data" (default; needs `source` {kind, params}), "heading", "divider" "filter" (quick filter with `fields`), or "nav" (navigation links with `buttons`). Missing values come from the source\'s defaults (default fields, list view). Put it with `position` (index or {after: <tile id>}, default: the end). Requires the current `version`. Returns the tile id, the new version and `warnings` about everything dropped or adjusted and variables without a value. Set `notify` only when the user explicitly asks for notifications.',
     inputSchema: { type: 'object', properties: { ...dashboardParam, ...versionParam, ...widgetProps, ...positionParam, ...langParam }, required: ['dashboard', 'version'] },
     write: true,
     run(args, ctx) {
@@ -832,11 +869,12 @@ export const COCKPIT_TOOLS: ToolDef[] = [
         if (type && type !== stored.kind) throw new ToolError(`Diese Kachel ist ein „${stored.kind}“; der Typ lässt sich nicht ändern.`);
         const fields = args.fields !== undefined ? jsonArg(args, 'fields') : undefined;
         assertRawSources(fields, defs);
-        const raw = { ...stored, ...pick(args, ['title', 'subtitle', 'width']), ...(fields !== undefined ? { fields } : {}), id };
+        const raw = { ...stored, ...pick(args, ['title', 'subtitle', 'width', ...NAV_ARG_KEYS]), ...(fields !== undefined ? { fields } : {}), id };
         const next = normalizeLayoutWidget(raw, defs);
         if (!next) throw new ToolError('Eine Überschrift braucht "title".');
         item = next;
         warnings = next.width > columns ? [`Breite ${next.width} ist größer als die ${columns} Spalten des Dashboards.`] : [];
+        warnings.push(...navWarnings(pick(args, NAV_ARG_KEYS), next));
         if (fields !== undefined && isFilterWidget(next) && listOf(fields).length > next.fields.length) warnings.push(`${listOf(fields).length - next.fields.length} Filterfelder wurden verworfen.`);
       } else {
         const patch = args.source !== undefined ? jsonArg(args, 'source') : undefined;
@@ -957,14 +995,15 @@ export const COCKPIT_TOOLS: ToolDef[] = [
     name: 'cockpit_block',
     title: 'Cockpit-Block für eine Notiz',
     description:
-      'Validates a data widget (same keys as dashboard_add_widget) and returns the ```cockpit block Markdown for it, ready for append_to_note or update_note. In an ordinary note {{this.key}} reads the note\'s frontmatter. Nothing is saved.',
-    inputSchema: { type: 'object', properties: { ...widgetProps }, required: ['source'] },
+      'Validates a data or navigation widget (same keys as dashboard_add_widget) and returns the ```cockpit block Markdown for it, ready for append_to_note or update_note. In an ordinary note {{this.key}} reads the note\'s frontmatter. Nothing is saved.',
+    inputSchema: { type: 'object', properties: { ...widgetProps } },
     write: false,
     run(args, ctx) {
       cockpitOn(ctx);
-      if ((str(args, 'type') ?? 'data') !== 'data') throw new ToolError('Nur Datenkacheln gibt es als Block.');
+      const type = str(args, 'type') ?? 'data';
+      if (type !== 'data' && type !== 'nav') throw new ToolError('Nur Daten- und Navigationskacheln gibt es als Block.');
       const { item, warnings } = buildItem(args, COCKPIT_MAX_COLUMNS, defsOf(ctx), 'de');
-      return { markdown: cockpitBlockMarkdown(item as CockpitWidget), warnings };
+      return { markdown: cockpitBlockMarkdown(item), warnings };
     },
   },
 ];

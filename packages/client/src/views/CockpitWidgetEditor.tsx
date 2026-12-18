@@ -57,6 +57,7 @@ import {
   type CockpitWidget,
   type CockpitWidgetAction,
   type JenkinsCredentialInfo,
+  validNavDestination,
   widgetVariables,
 } from '@kladde/shared';
 import { ensureConnections, useConnections } from '../data/cockpit';
@@ -74,7 +75,9 @@ import { cockpitPlaceholders } from '../lib/placeholderComplete';
 import { PlaceholderInput } from './PlaceholderInput';
 import { Dropdown } from './Dropdown';
 import { Switch } from './Switch';
-import { ACTION_ICONS, LayoutCard, WidgetCard } from './CockpitWidget';
+import { ACTION_ICONS } from './cockpitIcons';
+import { CockpitNavEditor } from './CockpitNavEditor';
+import { LayoutCard, WidgetCard } from './CockpitWidget';
 
 const OP_KEYS: Record<CockpitFilterOp, I18nKey> = {
   eq: 'cockpit.op.eq',
@@ -419,7 +422,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   const w = layout ? null : item;
   const def = w ? sourceDef(w.source.kind, pluginSources) ?? null : null;
   // Offered after `{{`: the variables the widget sees and the ones it already uses
-  const suggestions = useMemo(() => cockpitPlaceholders([...Object.keys(vars), ...(w ? widgetVariables(w) : [])]), [vars, w]);
+  const suggestions = useMemo(() => cockpitPlaceholders([...Object.keys(vars), ...widgetVariables(item)]), [vars, item]);
 
   // The preview asks the server only after typing pauses
   useEffect(() => {
@@ -432,7 +435,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
     const shared = paste?.trim() ? readShared(paste, pluginSources) : null;
     if (shared?.kind !== 'widgets') return null;
     const first = shared.widgets[0];
-    return !allowLayout && isLayoutWidget(first) ? null : first;
+    return !allowLayout && isLayoutWidget(first) && first.kind !== 'nav' ? null : first;
   }, [paste, allowLayout, pluginSources]);
   const applyPaste = () => {
     if (!pasted) return;
@@ -484,9 +487,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   const kindOptions = useMemo(
     () => [
       ...sources.map((s) => ({ value: s.kind, label: s.label[lang], description: s.description[lang] })),
-      ...(allowLayout
-        ? COCKPIT_LAYOUT_KINDS.map((kind) => ({ value: `layout.${kind}`, label: tl(lang, `cockpit.layout.${kind}` as I18nKey), description: tl(lang, `cockpit.layout.${kind}Desc` as I18nKey) }))
-        : []),
+      ...COCKPIT_LAYOUT_KINDS.filter((kind) => allowLayout || kind === 'nav').map((kind) => ({ value: `layout.${kind}`, label: tl(lang, `cockpit.layout.${kind}` as I18nKey), description: tl(lang, `cockpit.layout.${kind}Desc` as I18nKey) })),
     ],
     [sources, allowLayout, lang]
   );
@@ -589,7 +590,9 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
   const typedOptions = (types?: readonly string[]) => (def ? def.fields.filter((f) => !types?.length || types.includes(f.type)).map((f) => ({ value: f.key, label: f.label[lang] })) : []);
 
   const firstField = def?.fields[0]?.key ?? 'title';
-  const canSave = layout ? item.kind !== 'heading' || !!item.title.trim() : !!item.title.trim();
+  const canSave = layout
+    ? (item.kind !== 'heading' || !!item.title.trim()) && (item.kind !== 'nav' || (item.buttons ?? []).every((b) => b.label.trim() && validNavDestination(b.destination.trim())))
+    : !!item.title.trim();
   const save = () => {
     const clean = layout ? normalizeLayoutWidget(item, pluginSources) : normalizeWidget(item, pluginSources);
     if (clean) onSave({ ...clean, id: item.id });
@@ -651,6 +654,12 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
                 </div>
               </div>
               {kindDescription && <p className="-mt-1.5 text-caption text-faint">{kindDescription}</p>}
+
+              {layout && item.kind === 'nav' && (
+                <Section title={tl(lang, 'cockpit.layout.nav')}>
+                  <CockpitNavEditor widget={item} suggestions={suggestions} onChange={patchLayout} />
+                </Section>
+              )}
 
               {layout && item.kind === 'filter' && (
                 <Section title={tl(lang, 'cockpit.filter.fields')}>
@@ -1122,7 +1131,7 @@ export function WidgetEditor({ widget, vars, columns, onSave, onClose }: WidgetE
               </div>
             )}
             <span className="section-label">{tl(lang, 'cockpit.preview')}</span>
-            {isFilterWidget(preview) ? <FilterPreview widget={preview} vars={vars} /> : isLayoutWidget(preview) ? <LayoutCard widget={preview} /> : <WidgetCard widget={preview} vars={vars} />}
+            {isFilterWidget(preview) ? <FilterPreview widget={preview} vars={vars} /> : isLayoutWidget(preview) ? <LayoutCard widget={preview} vars={vars} /> : <WidgetCard widget={preview} vars={vars} />}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 border-t border-line px-5 py-2.5">

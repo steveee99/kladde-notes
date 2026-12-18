@@ -1,5 +1,6 @@
 import { EditorView, WidgetType } from '@codemirror/view';
 import type { Text } from '@codemirror/state';
+import type { VariableScope } from '@kladde/shared';
 import { tl, type Lang } from '../lib/i18n';
 import { editorHost } from './host';
 import { variablesFacet } from './variables';
@@ -47,13 +48,15 @@ export function newCockpitBlock(view: EditorView, pos: number) {
 export class CockpitBlockWidget extends WidgetType {
   constructor(
     readonly src: string,
-    readonly lang: Lang
+    readonly lang: Lang,
+    readonly frontmatter: string,
+    readonly scope: VariableScope | null,
   ) {
     super();
   }
 
   eq(o: CockpitBlockWidget) {
-    return o.src === this.src && o.lang === this.lang;
+    return o.src === this.src && o.lang === this.lang && o.frontmatter === this.frontmatter && o.scope === this.scope;
   }
 
   get estimatedHeight() {

@@ -147,6 +147,7 @@ function WidgetTile({ widget, dashboard, vars, filters, index, canEdit, onEdit, 
     return (
       <LayoutCard
         widget={widget}
+        vars={vars}
         className={span}
         actions={
           <>
@@ -179,6 +180,7 @@ function PasteSheet({
   hasEditableCurrent,
   currentGroup,
   currentVars,
+  currentDefined,
   onClose,
   onWidgets,
   onDashboard,
@@ -187,6 +189,7 @@ function PasteSheet({
   currentGroup?: string;
   /** The variables of the open dashboard (pasted widgets that use one of them need no value) */
   currentVars?: Record<string, string>;
+  currentDefined?: ReadonlySet<string>;
   onClose: () => void;
   onWidgets: (w: CockpitDashboardItem[], targetGroup: string | null | undefined, vars: Record<string, string>) => void;
   onDashboard: (d: CockpitDashboard, group?: string) => void;
@@ -212,7 +215,7 @@ function PasteSheet({
       return names.map((n) => [n, shared.dashboard.vars[n] ?? '']);
     }
     return dashboardVariables(widgets)
-      .filter((n) => !(intoCurrent && currentVars?.[n]?.trim()))
+      .filter((n) => !(intoCurrent && (currentDefined?.has(n) || currentVars?.[n]?.trim())))
       .map((n) => [n, '']);
   };
 
@@ -225,7 +228,7 @@ function PasteSheet({
 
   const usedBy = (name: string) =>
     widgets
-      .filter((w) => !isLayoutWidget(w) && widgetVariables(w).includes(name))
+      .filter((w) => widgetVariables(w).includes(name))
       .map((w) => w.title)
       .join(', ');
 
@@ -341,10 +344,7 @@ function VarsSheet({ dashboard, focus, current, onClose, onSave }: {
   const used = useMemo(() => {
     const defined = definedVariables(dashboard);
     const names = new Set(Object.keys(dashboard.vars).filter((n) => !defined.has(n)));
-    for (const w of dashboard.widgets) {
-      if (isLayoutWidget(w)) continue;
-      for (const n of widgetVariables(w)) if (!n.startsWith('this.') && !defined.has(n)) names.add(n);
-    }
+    for (const n of dashboardVariables(dashboard.widgets, dashboard.computed)) names.add(n);
     if (focus) names.add(focus);
     return [...names];
   }, [dashboard, focus]);
@@ -491,6 +491,10 @@ function NewDashboardSheet({ onClose, onCreate }: { onClose: () => void; onCreat
                   aria-pressed={active}
                   onClick={() => {
                     setTemplate(c.id);
+                    if (c.id === 'jira' && connections?.jira?.url) {
+                      const jiraUrl = connections.jira.url;
+                      setValues((v) => ({ jiraUrl, ...v }));
+                    }
                     setTouched(false);
                   }}
                   className={`flex min-w-0 items-start gap-2.5 rounded-lg border px-3 py-2.5 text-left ${active ? 'border-acc-line bg-acc-bg' : 'border-line hover:bg-raised'}`}
@@ -518,6 +522,7 @@ function NewDashboardSheet({ onClose, onCreate }: { onClose: () => void; onCreat
                 <input
                   id={id}
                   className="input"
+                  type={p.kind === 'url' ? 'url' : 'text'}
                   value={values[p.var] ?? ''}
                   maxLength={300}
                   required={p.required}
@@ -630,7 +635,8 @@ export function CockpitView({ id }: { id?: string }) {
       </>
     );
 
-  const noConnection = connections && !connections.gitlab && !connections.jira && !connections.jenkins && !(connections.jenkinsInstances?.length);
+  const dataWidgetCount = d?.widgets.filter((w) => !isLayoutWidget(w)).length ?? 0;
+  const noConnection = (!d || dataWidgetCount > 0) && connections && !connections.gitlab && !connections.jira && !connections.jenkins && !(connections.jenkinsInstances?.length);
   const menu: MenuAction[] = [
     { icon: Plus, label: tl(lang, 'cockpit.newDashboard'), onSelect: () => setDialog({ kind: 'new' }) },
     { icon: ClipboardPaste, label: tl(lang, 'cockpit.paste'), onSelect: () => setDialog({ kind: 'paste' }) },
@@ -676,7 +682,6 @@ export function CockpitView({ id }: { id?: string }) {
       : []),
   ];
 
-  const widgetCount = d ? d.widgets.filter((w) => !isLayoutWidget(w)).length : 0;
   const tvCols = d ? Math.max(1, Math.min(COCKPIT_MAX_COLUMNS, d.columns)) : 2;
 
   return (
@@ -695,7 +700,7 @@ export function CockpitView({ id }: { id?: string }) {
             <p className="card m-auto p-6 text-body-m text-muted">{tl(lang, 'cockpit.noWidgets')}</p>
           ) : (
             <div
-              className="grid min-h-0 flex-1 gap-2.5 overflow-hidden"
+              className="grid min-h-0 flex-1 gap-2.5 overflow-y-auto overflow-x-hidden"
               style={{
                 gridTemplateColumns: `repeat(${tvCols}, minmax(0, 1fr))`,
                 gridTemplateRows: tvRowTemplate(d.widgets, tvCols),
@@ -708,7 +713,7 @@ export function CockpitView({ id }: { id?: string }) {
                 return isFilterWidget(w) && filters ? (
                   <FilterBar key={`${current.noteId}-${w.id}`} widget={w} state={filters} style={style} />
                 ) : isLayoutWidget(w) ? (
-                  <LayoutCard key={`${current.noteId}-${w.id}`} widget={w} style={style} className="!py-0.5" />
+                  <LayoutCard key={`${current.noteId}-${w.id}`} widget={w} vars={vars} style={style} className="!py-0.5" />
                 ) : (
                   <WidgetCard
                     key={`${current.noteId}-${w.id}`}
@@ -730,7 +735,7 @@ export function CockpitView({ id }: { id?: string }) {
         <>
           <PageHeader
             title={d?.title ?? tl(lang, 'cockpit.title')}
-            subtitle={d ? tl(lang, 'cockpit.subtitle', { n: widgetCount }) : tl(lang, 'cockpit.intro')}
+            subtitle={d ? (dataWidgetCount ? tl(lang, 'cockpit.subtitle', { n: dataWidgetCount }) : undefined) : tl(lang, 'cockpit.intro')}
             actions={
               <>
                 {list.length > 1 && (
@@ -742,7 +747,7 @@ export function CockpitView({ id }: { id?: string }) {
                     options={list.map((x) => ({ value: x.noteId, label: x.group ? `${x.dashboard.title} · ${vault.group(x.group)?.name ?? ''}` : x.dashboard.title }))}
                   />
                 )}
-                {d && (
+                {d && dataWidgetCount > 0 && (
                   <button
                     type="button"
                     className="btn-icon"
@@ -828,6 +833,7 @@ export function CockpitView({ id }: { id?: string }) {
           hasEditableCurrent={!!d && canEdit}
           currentGroup={current?.group}
           currentVars={d?.vars}
+          currentDefined={d && definedVariables(d)}
           onClose={() => setDialog(null)}
           onDashboard={(next, group) => void create(next, group)}
           onWidgets={(widgets, targetGroup, vars) => {

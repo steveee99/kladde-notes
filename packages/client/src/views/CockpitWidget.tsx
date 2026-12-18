@@ -1,3 +1,5 @@
+import { ACTION_ICONS } from './cockpitIcons';
+import { CockpitNav } from './CockpitNav';
 /**
  * One cockpit widget (dashboard tile or ```cockpit block in a note): asks the server for its rows, shows them as a
  * list, a table, a count or a board, keeps the last rows while offline and explains what is missing (a connection,
@@ -44,28 +46,21 @@ import {
   Activity,
   AlertTriangle,
   Ban,
-  Bookmark,
   BugReport,
   CheckCircle2,
   Clock,
   CloudOff,
-  Code,
-  Dashboard,
   Database,
   Extension,
   ExternalLink,
   FileText,
   GitBranch,
-  Globe,
   Info,
   Merge,
   RefreshCw,
-  SlidersHorizontal,
-  Star,
   SwapHoriz,
   Ticket,
   Users,
-  Zap,
 } from '../lib/icons';
 import { compareText, locale, tl, useLang, type I18nKey, type Lang } from '../lib/i18n';
 import { openTicketNote } from '../data/jiraNotes';
@@ -1069,31 +1064,9 @@ export interface WidgetCardProps {
   style?: CSSProperties;
 }
 
-export const ACTION_ICONS: Record<CockpitActionIcon, typeof ExternalLink> = {
-  compare: SwapHoriz,
-  mr: Merge,
-  branch: GitBranch,
-  jobs: BugReport,
-  project: GitBranch,
-  group: Users,
-  jira: Ticket,
-  link: ExternalLink,
-  globe: Globe,
-  activity: Activity,
-  code: Code,
-  doc: FileText,
-  zap: Zap,
-  clock: Clock,
-  settings: SlidersHorizontal,
-  dashboard: Dashboard,
-  database: Database,
-  check: CheckCircle2,
-  star: Star,
-  bookmark: Bookmark,
-};
-
 /** A visual grouping or separator card in a cockpit dashboard */
-export function LayoutCard({ widget: w, actions, className = '', style }: { widget: CockpitLayoutWidget; actions?: ReactNode; className?: string; style?: CSSProperties }) {
+export function LayoutCard({ widget: w, vars, actions, className = '', style }: { widget: CockpitLayoutWidget; vars?: Record<string, string>; actions?: ReactNode; className?: string; style?: CSSProperties }) {
+  if (w.kind === 'nav') return <CockpitNav widget={w} vars={vars} actions={actions} className={className} style={style} />;
   if (w.kind === 'divider') {
     return (
       <div
