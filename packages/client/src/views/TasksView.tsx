@@ -38,9 +38,9 @@ interface TaskPagePrefs {
 const PREFS_KEY = TASK_PREFS_KEY;
 const DEFAULTS: TaskPagePrefs = { layout: 'list', compact: false, status: 'all', folder: '*', sort: 'due', showDone: false, mine: false, actionable: false };
 
-function readPrefs(): TaskPagePrefs {
+function readPrefs(filters?: Record<string, unknown>): TaskPagePrefs {
   try {
-    const raw = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') as Partial<TaskPagePrefs>;
+    const raw = (filters ?? JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}')) as Partial<TaskPagePrefs>;
     return {
       layout: raw.layout === 'kanban' ? 'kanban' : 'list',
       compact: raw.compact === true,
@@ -91,10 +91,10 @@ function compare(sort: Sort, rows: TaskRow[], lang: string): (a: TaskRow, b: Tas
   };
 }
 
-export function TasksView() {
+export function TasksView({ filters }: { filters?: Record<string, unknown> }) {
   const version = useDeferredValue(useVault());
   const lang = useLang();
-  const [prefs, setPrefsState] = useState(readPrefs);
+  const [prefs, setPrefsState] = useState(() => readPrefs(filters));
   const setPrefs = (patch: Partial<TaskPagePrefs>) =>
     setPrefsState((p) => {
       const next = { ...p, ...patch };

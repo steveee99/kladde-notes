@@ -105,7 +105,7 @@ describe('migration 37', () => {
     try {
       migrate(db, MIGRATIONS.filter(({ version }) => version <= 36));
       db.prepare('INSERT INTO users (id, username, username_lower, created_at) VALUES (?, ?, ?, ?)').run('u1', 'anna', 'anna', 1);
-      expect(migrate(db)).toEqual([37]);
+      expect(migrate(db, MIGRATIONS.filter(({ version }) => version <= 37))).toEqual([37]);
       const users = new UserStore(db);
       expect(users.getUser('u1')).toMatchObject({ username: 'anna', onlineMode: null });
       expect(users.setOnlineMode('u1', 'online')).toBe(true);

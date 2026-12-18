@@ -34,7 +34,8 @@ export default defineClientPlugin({
   // A tab in the inspector next to logbook notes (plugin API 1.3)
   inspector: [{ id: 'entry', label: { de: 'Logbuch', en: 'Logbook' }, types: ['plugin:logbook:entry'], component: LogbookInspector }],
   // A box on the home screen (plugin API 1.6); it needs the cockpit data of its own source
-  home: [{ id: 'today', label: { de: 'Logbuch', en: 'Logbook' }, weight: 1, href: '/p/logbook', component: LogbookHome }],
+  home: [{ id: 'today', label: { de: 'Logbuch', en: 'Logbook' }, weight: 1, wide: true, href: '/p/logbook', component: LogbookHome }],
+  quickLinks: [{ id: 'logbook', label: { de: 'Logbuch', en: 'Logbook' }, href: '/p/logbook', icon: 'FileText' }],
   // Own view for cockpit widgets (plugin API 1.6): a gauge over a text or state field
   cockpitViews: [
     {

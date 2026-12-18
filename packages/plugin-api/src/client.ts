@@ -118,6 +118,17 @@ export interface PluginInspectorPanel {
   component: ComponentType<PluginInspectorProps>;
 }
 
+/** A home screen shortcut. The host checks the URL and draws the tile. */
+export interface PluginQuickLink {
+  id: string;
+  label: Localized;
+  /** An app route beginning with /, or an absolute HTTP(S) URL. */
+  href: string;
+  /** A name from the host's quick link icon picker. */
+  icon?: string;
+  when?(host: KladdeHost): boolean;
+}
+
 /** What a home screen box gets */
 export interface PluginHomeWidgetProps {
   /** Narrow screen (phones): show less */
@@ -130,6 +141,8 @@ export interface PluginHomeWidgetProps {
  * and switched on; a crashing component shows a small error state in its box. Since plugin API 1.6.
  */
 export interface PluginHomeWidget {
+  /** Suggests a full-width box. An explicit account preference wins. Since plugin API 1.8. */
+  wide?: boolean;
   /** Unique within the plugin, `a–z`, `0–9`, `-` (1–32); the box's key is `plugin:<plugin id>:<id>` */
   id: string;
   label: Localized;
@@ -211,6 +224,8 @@ export interface ClientPlugin {
   inspector?: PluginInspectorPanel[];
   /** Boxes on the home screen (since plugin API 1.6) */
   home?: PluginHomeWidget[];
+  /** Quick navigation tiles on the home screen (since plugin API 1.8). */
+  quickLinks?: PluginQuickLink[];
   /** Own views for cockpit widgets (since plugin API 1.6) */
   cockpitViews?: PluginCockpitView[];
   /** Contents of the settings tab of its card while it is on */

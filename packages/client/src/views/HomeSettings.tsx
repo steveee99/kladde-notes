@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { localize } from '@kladde/plugin-api/client';
-import { BUILTIN_HOME_BOXES, moveHomeKey, orderedHomeKeys, setHomeHidden, type HomeLayout } from '../lib/homeLayout';
-import { ArrowDown, ArrowUp, Clock, Flame, Gamepad, Inbox, ListChecks, CalendarDays, Activity, Briefcase, Merge } from '../lib/icons';
+import { BUILTIN_HOME_BOXES, isHomeWide, moveHomeKey, orderedHomeKeys, setHomeHidden, setHomeWide, type HomeLayout } from '../lib/homeLayout';
+import { ArrowDown, ArrowUp, Clock, Flame, Gamepad, Inbox, ListChecks, CalendarDays, Activity, Briefcase, Link2, Merge, WidthNormal } from '../lib/icons';
 import type { Icon } from '../lib/icons';
 import { tl, useLang, type I18nKey } from '../lib/i18n';
 import { useReadOnly } from '../lib/readOnly';
@@ -9,9 +9,10 @@ import { showToast } from '../lib/toast';
 import { useVault, vault } from '../data/vault';
 import { pluginHomeWidgets } from '../plugins/registry';
 import { PageBody, PageHeader, Panel } from './PageHeader';
+import { QuickLinkSettingsPanel } from './QuickLinkSettings';
 import { Switch } from './Switch';
 
-const BUILTIN_ICONS: Record<string, Icon> = { tasks: ListChecks, mrs: Merge, week: CalendarDays, inbox: Inbox, habits: Flame, heatmap: Activity, minigame: Gamepad, projects: Briefcase, recent: Clock };
+const BUILTIN_ICONS: Record<string, Icon> = { 'quick-links': Link2, tasks: ListChecks, mrs: Merge, week: CalendarDays, inbox: Inbox, habits: Flame, heatmap: Activity, minigame: Gamepad, projects: Briefcase, recent: Clock };
 
 /** Settings → Home screen: which boxes the home screen shows and in which order (the synced setting `homeLayout`) */
 export function HomeSettingsView() {
@@ -28,9 +29,10 @@ export function HomeSettingsView() {
       key: b.key,
       label: tl(lang, b.label as I18nKey),
       Icon: BUILTIN_ICONS[b.key] ?? ListChecks,
+      wide: b.key === 'quick-links',
       caption: b.feature && !features[b.feature]?.enabled ? tl(lang, 'home.settings.needsFeature') : '',
     }));
-    const extra = plugins.map((p) => ({ key: p.key as string, label: p.label, Icon: p.Icon, caption: tl(lang, 'home.settings.plugin', { name: localize(p.entry.plugin.name, lang) }) }));
+    const extra = plugins.map((p) => ({ key: p.key as string, label: p.label, Icon: p.Icon, wide: p.widget.wide === true, caption: tl(lang, 'home.settings.plugin', { name: localize(p.entry.plugin.name, lang) }) }));
     const all = [...own, ...extra];
     const order = orderedHomeKeys(
       all.map((b) => b.key),
@@ -60,7 +62,7 @@ export function HomeSettingsView() {
           label={tl(lang, 'home.settings.list')}
           labelId="home-settings-heading"
           aside={
-            <button type="button" className="btn-outlined" disabled={off || (!layout.order.length && !layout.hidden.length)} onClick={() => void save({ order: [], hidden: [] })}>
+            <button type="button" className="btn-outlined" disabled={off || (!layout.order.length && !layout.hidden.length && !layout.wide?.length && !layout.narrow?.length)} onClick={() => void save({ order: [], hidden: [] })}>
               {tl(lang, 'home.settings.reset')}
             </button>
           }
@@ -83,12 +85,19 @@ export function HomeSettingsView() {
                   <button type="button" className="btn-icon h-8 w-8" disabled={off || i === boxes.length - 1} aria-label={tl(lang, 'home.settings.moveDown', { name: b.label })} title={tl(lang, 'home.settings.moveDown', { name: b.label })} onClick={() => void save(moveHomeKey(layout, keys, b.key, 1))}>
                     <ArrowDown size={16} />
                   </button>
+                  <button type="button" className="btn-icon h-8 w-8 aria-pressed:bg-acc-bg aria-pressed:text-acc-hi" disabled={off}
+                    aria-pressed={isHomeWide(layout, b.key, b.wide)}
+                    aria-label={tl(lang, 'home.settings.wide', { name: b.label })} title={tl(lang, 'home.settings.wide', { name: b.label })}
+                    onClick={() => void save(setHomeWide(layout, b.key, !isHomeWide(layout, b.key, b.wide)))}>
+                    <WidthNormal size={17} />
+                  </button>
                   <Switch checked={shown} disabled={off} label={`${tl(lang, 'home.settings.shown')}: ${b.label}`} onChange={(on) => void save(setHomeHidden(layout, b.key, !on))} />
                 </li>
               );
             })}
           </ul>
         </Panel>
+        <QuickLinkSettingsPanel />
       </PageBody>
     </div>
   );

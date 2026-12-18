@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import { normalizeQuickLinks, type QuickLink } from '@kladde/shared';
+import { GroupError } from './GroupStore.js';
 import { CatalogMeta, encodeCompactCatalog, noteMeta, GroupInfo, GroupMoveRequest, GroupRole, canWriteInGroup, groupMovePath, NoteRelease, NoteReleaseInfo, ReleaseBump, NoteVersion, NoteVersionInfo, FolderPermissions, FolderShares, NoteAccess, NoteShare, NoteShares, PublicNote, type PublicSiteNote, isHiddenPath, isSpaceMode, isValidTag, keepRemoteBody, normalizeTag, PullResponse, PushChange, PushResult, renameTag, SharedFolder, type SpaceMode, SYSTEM_PREFIX, SyncedNote, TrashEntry, MAX_NOTE_BYTES, MAX_EMBED_DEPTH, LinkIndex, PublicEmbed, cleanPath, cleanReleaseNote, assignTicketNumber, canTransition, isSchemaPath, isTicketContent, parseProject, runAutomations, setTicketFields, hasVariables, isVariablesPath, isNoteTypePath, noteTypesOf, findNoteType, customTypeOf, writeNoteType, propertyPosition, type NoteType, usedVariables, variableDefinitions, variableScope, type VariableDefinitions, type VariableScope, subtaskProgress, ticketEvents, ticketMeta, workflowStatus, type ProjectConfig, contentHash, embedsOf, extractMeta, numberedTicketId, parseGroupFeatures, fillReleasePlaceholders, formatSemVer, nextVersion, parseSemVer, publicRemoteContent, remoteNoteOf, type RemoteSource, type RemoteSnapshot, splitPath, renameWikiLinks, applyOnlineOpContent, extractOnlineTaskNote, hasTaskLineHint, parseDatabase, type DbProperty, type OnlineOp, type OnlineOpNoteDelta, type OnlineOpResult, type TagRenameOp } from '@kladde/shared';
 import { DataCipher, randomToken } from './crypto.js';
 import { transaction } from './db.js';
@@ -292,12 +294,12 @@ export class NoteStore {
   }
 
   /** Groups the user is a member of, by name */
-  groupsOf(userId: string): GroupInfo[] {
+  groupsOf(userId: string, includeQuickLinks = false): GroupInfo[] {
     const rows = this.db
       .prepare(
-        'SELECT users.id, users.username, users.group_features, users.avatar_id, users.online_mode, group_members.role FROM group_members JOIN users ON users.id = group_members.group_id WHERE group_members.user_id = ?'
+        `SELECT users.id, users.username, users.group_features, users.avatar_id, users.online_mode, group_members.role${includeQuickLinks ? ', users.group_quick_links, users.group_quick_links_version' : ''} FROM group_members JOIN users ON users.id = group_members.group_id WHERE group_members.user_id = ?`
       )
-      .all(userId) as { id: string; username: string; group_features: string | null; avatar_id: string | null; online_mode: string | null; role: GroupRole }[];
+      .all(userId) as { id: string; username: string; group_features: string | null; avatar_id: string | null; online_mode: string | null; role: GroupRole; group_quick_links?: Uint8Array | null; group_quick_links_version?: number }[];
     return rows
       .map((r) => {
         const onlineMode: SpaceMode | null = isSpaceMode(r.online_mode) ? r.online_mode : null;
@@ -306,12 +308,34 @@ export class NoteStore {
           name: r.username,
           role: r.role,
           features: parseGroupFeatures(r.group_features),
+          ...(includeQuickLinks && r.group_quick_links && {
+            quickLinks: this.cipher.decryptJson<QuickLink[]>(r.group_quick_links, `group-quick-links:${r.id}`),
+            quickLinksVersion: r.group_quick_links_version,
+          }),
           ...(r.avatar_id ? { logoUrl: `/api/avatars/${r.avatar_id}` } : {}),
           onlineMode,
           online: onlineMode ? onlineMode === 'online' : this.defaultOnline,
         };
       })
       .sort((a, b) => a.name.localeCompare(b.name, 'de') || a.id.localeCompare(b.id));
+  }
+
+  setGroupQuickLinks(userId: string, groupId: string, raw: unknown, version: unknown): { links: QuickLink[]; version: number } {
+    return transaction(this.db, () => {
+      const role = this.groupRole(groupId, userId);
+      if (!role) throw new GroupError('Diese Gruppe gibt es nicht.', 404);
+      if (role !== 'owner') throw new GroupError('Nur Eigentümer der Gruppe dürfen das.', 403);
+      const links = normalizeQuickLinks(raw);
+      if (!Array.isArray(raw) || links.length !== raw.length || typeof version !== 'number' || !Number.isSafeInteger(version) || version < 0) {
+        throw new GroupError('Ungültige Schnelllinks.');
+      }
+      const updated = this.db.prepare(
+        'UPDATE users SET group_quick_links = ?, group_quick_links_version = group_quick_links_version + 1 WHERE id = ? AND is_group = 1 AND group_quick_links_version = ?'
+      ).run(this.cipher.encryptJson(links, `group-quick-links:${groupId}`), groupId, version);
+      if (!updated.changes) throw new GroupError('Die Schnelllinks wurden inzwischen geändert.', 409);
+      this.nextSeq();
+      return { links, version: version + 1 };
+    });
   }
 
   // ------------------------------------------------------------------ ticket numbers
@@ -1176,7 +1200,7 @@ export class NoteStore {
       revoked: revoked.map((r) => r.note_id).filter((id) => !sentIds.has(id) && !this.canSee(id, userId)),
       cursor,
       sharedFolders: this.sharedWith(userId, perSpace),
-      groups: this.groupsOf(userId),
+      groups: this.groupsOf(userId, true),
     };
   }
 

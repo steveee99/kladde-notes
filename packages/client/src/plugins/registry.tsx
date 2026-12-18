@@ -1,7 +1,7 @@
 import { Component, Suspense, type ComponentType, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
-import { noteMeta, splitPath, type CockpitPluginViewDef, type FeatureSettings, type Me } from '@kladde/shared';
-import { KladdeHostContext, localize, PluginRequestError, type KladdeHost, type PluginBlock, type PluginClientNote, type PluginCockpitView, type PluginHomeWidget, type PluginIconProps, type PluginInspectorPanel } from '@kladde/plugin-api/client';
+import { noteMeta, normalizeQuickLinks, splitPath, type CockpitPluginViewDef, type FeatureSettings, type Me } from '@kladde/shared';
+import { KladdeHostContext, localize, PluginRequestError, type KladdeHost, type PluginBlock, type PluginClientNote, type PluginCockpitView, type PluginHomeWidget, type PluginIconProps, type PluginInspectorPanel, type PluginQuickLink } from '@kladde/plugin-api/client';
 import { api, ApiError } from '../lib/api';
 import { getLang, tl, type Lang } from '../lib/i18n';
 import type { Icon, IconProps } from '../lib/icons';
@@ -288,6 +288,22 @@ export function visiblePluginHomeWidgets(lang: Lang = getLang(), features?: Feat
       const href = typeof w.href === 'string' && (w.href === own || w.href.startsWith(`${own}/`) || /^\/n\/[A-Za-z0-9_-]+$/.test(w.href)) ? w.href : undefined;
       return { ...item, weight, ...(href ? { href } : {}) };
     });
+}
+
+export function pluginQuickLinkSources(lang: Lang, checkVisibility: boolean) {
+  return enabledPlugins().flatMap((entry) => {
+    const { plugin } = entry;
+    const definitions = new Map<string, PluginQuickLink>();
+    for (const link of plugin.quickLinks ?? []) {
+      if (!definitions.has(link.id)) definitions.set(link.id, link);
+    }
+    const links = normalizeQuickLinks([...definitions.values()].map((link) => ({ ...link, label: localize(link.label, lang) })))
+      .filter((link) => {
+        const definition = definitions.get(link.id);
+        return !checkVisibility || !definition?.when || guarded(entry, `quick link ${link.id}`, () => definition.when!(hostFor(entry)) === true, false);
+      });
+    return links.length ? [{ key: `plugin:${plugin.id}`, name: localize(plugin.name, lang), links }] : [];
+  });
 }
 
 /** The content of a plugin's home box with its host and an error state inside the box */

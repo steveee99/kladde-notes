@@ -16,41 +16,41 @@ import { ResizeHandle } from './SidebarResizeHandle';
  * Two notes side by side (#88): the main pane follows the address, the side pane has its own history,
  * header (back, forward, swap, open as main note, close) and side panel. Phones and narrow windows show one note.
  */
-export function SplitNoteView({ mainId, isNew }: { mainId: string; isNew: boolean }) {
+export function SplitContent({ mainId, children, renderRoute }: { mainId?: string; children: ReactNode; renderRoute: (url: string) => ReactNode }) {
   const side = useSideNote();
   const available = useSplitAvailable();
   const focus = useFocusMode() && vault.features().focus.enabled;
-  const main = <NoteView key={mainId} id={mainId} isNew={isNew} />;
-  if (!side || !available || focus) return main;
+  if (!side || !available || focus) return children;
   return (
     <div className="flex h-full min-h-0 min-w-0">
       <PaneFrame pane="main" className="min-w-0 flex-1">
-        {main}
+        {children}
       </PaneFrame>
-      <SideNoteFrame side={side} mainId={mainId} />
+      <SideFrame side={side} mainId={mainId} renderRoute={renderRoute} />
     </div>
   );
 }
 
 /** Dashboard navigation can open a note beside the cockpit without remounting its live filters. */
-export function CockpitSplitView({ children }: { children: ReactNode }) {
+export function CockpitSplitView({ children, renderRoute }: { children: ReactNode; renderRoute: (url: string) => ReactNode }) {
   const available = useSplitAvailable();
   const side = useSideNote();
   return (
     <div className="flex h-full min-h-0 min-w-0">
       <div className="min-w-0 flex-1 overflow-y-auto">{children}</div>
-      {available && side && <SideNoteFrame side={side} />}
+      {available && side && <SideFrame side={side} renderRoute={renderRoute} />}
     </div>
   );
 }
 
-function SideNoteFrame({ side, mainId }: { side: NonNullable<ReturnType<typeof useSideNote>>; mainId?: string }) {
+function SideFrame({ side, mainId, renderRoute }: { side: NonNullable<ReturnType<typeof useSideNote>>; mainId?: string; renderRoute: (url: string) => ReactNode }) {
   const width = useWidth(splitPaneWidth);
+  const route = side.id.startsWith('/') ? side.id : undefined;
   return (
     <div className="relative flex min-w-0 shrink-0 border-l border-outline-variant/60" style={{ width, maxWidth: '62%' }}>
       <ResizeHandle store={splitPaneWidth} edge="left" label={t('split.resize')} className="!inset-y-0" />
       <PaneFrame pane="side" className="min-w-0 flex-1" header={<SideHeader id={side.id} mainId={mainId} canBack={side.canBack} canForward={side.canForward} />}>
-        <NoteView key={side.id} id={side.id} isNew={false} />
+        {route ? renderRoute(route) : <NoteView key={side.id} id={side.id} isNew={false} />}
       </PaneFrame>
     </div>
   );
@@ -77,8 +77,9 @@ function PaneFrame({ pane, className = '', header, children }: { pane: Pane; cla
 function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId?: string; canBack: boolean; canForward: boolean }) {
   useVault();
   useLang();
-  const note = vault.get(id);
-  const title = note ? projectTitleOfMeta(note.path, note.meta, vault.roleConfig()) : t('split.missing');
+  const route = id.startsWith('/') ? id : undefined;
+  const note = route ? undefined : vault.get(id);
+  const title = note ? projectTitleOfMeta(note.path, note.meta, vault.roleConfig()) : route ?? t('split.missing');
   const [over, setOver] = useState(false);
   const btn = 'btn-icon h-9 w-9 shrink-0';
   return (
@@ -115,7 +116,7 @@ function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId?: 
         <FileText size={16} className="shrink-0 text-on-surface-variant" />
         <span className="truncate">{title}</span>
       </div>
-      {mainId && (
+      {mainId && !route && (
         <button type="button" className={btn} onClick={() => swapPanes(mainId)} title={t('split.swap')} aria-label={t('split.swap')}>
           <SwapHoriz size={18} />
         </button>
@@ -125,7 +126,7 @@ function SideHeader({ id, mainId, canBack, canForward }: { id: string; mainId?: 
         className={btn}
         onClick={() => {
           closeSide();
-          navigate(`/n/${id}`);
+          navigate(route ?? `/n/${id}`);
         }}
         title={t('split.openMain')}
         aria-label={t('split.openMain')}

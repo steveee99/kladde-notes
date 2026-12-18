@@ -132,6 +132,8 @@ export interface GroupInfo {
   name: string;
   /** The signed-in user's role */
   role: GroupRole;
+  quickLinks?: import('./quickLinks.js').QuickLink[];
+  quickLinksVersion?: number;
   /** Features the group's owners switched on for every member */
   features?: GroupFeatures;
   /** The group's icon or logo (PNG, JPEG, SVG, …), set by its owners */

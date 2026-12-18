@@ -10,6 +10,8 @@ export interface HomeLayout {
   /** Keys in the order the user chose; boxes not listed follow in their default order */
   order: string[];
   hidden: string[];
+  wide?: string[];
+  narrow?: string[];
 }
 
 const KEY_RE = /^[a-z][a-z0-9:_-]{0,80}$/;
@@ -18,7 +20,7 @@ const keys = (raw: unknown): string[] => [...new Set(Array.isArray(raw) ? raw.fi
 /** The setting as stored (anything else gives the default layout) */
 export function normalizeHomeLayout(raw: unknown): HomeLayout {
   const o = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
-  return { order: keys(o.order), hidden: keys(o.hidden) };
+  return { order: keys(o.order), hidden: keys(o.hidden), wide: keys(o.wide), narrow: keys(o.narrow) };
 }
 
 /** Drops hidden boxes; chosen keys come first in their order, the rest keeps its incoming order (Kladde's own, then plugins) */
@@ -47,6 +49,18 @@ export function moveHomeKey(layout: HomeLayout, allKeys: string[], key: string, 
 export function setHomeHidden(layout: HomeLayout, key: string, hidden: boolean): HomeLayout {
   const rest = layout.hidden.filter((k) => k !== key);
   return { ...layout, hidden: hidden ? [...rest, key] : rest };
+}
+
+export function isHomeWide(layout: HomeLayout, key: string, preferred = false): boolean {
+  return layout.wide?.includes(key) || (!layout.narrow?.includes(key) && preferred);
+}
+
+export function setHomeWide(layout: HomeLayout, key: string, wide: boolean): HomeLayout {
+  const update = (list: string[] | undefined, include: boolean) => [
+    ...(list ?? []).filter((item) => item !== key),
+    ...(include ? [key] : []),
+  ];
+  return { ...layout, wide: update(layout.wide, wide), narrow: update(layout.narrow, !wide) };
 }
 
 /** The box order of the settings page: every key in the user's order, hidden ones included */
@@ -80,8 +94,29 @@ export function balanceColumns<N>(entries: HomeBalanceEntry<N>[]): { left: N[]; 
   return { left, right };
 }
 
+export function homeRows<T extends HomeBalanceEntry<unknown> & { key: string; wide?: boolean }>(entries: T[], layout: HomeLayout, singleColumn = false) {
+  const rows: ({ key: string; columns: T[][] })[] = [];
+  let section: T[] = [];
+  const flush = () => {
+    if (!section.length) return;
+    const { left, right } = balanceColumns(section.map((entry) => ({ weight: entry.weight, node: entry })));
+    rows.push({ key: section[0].key, columns: [left, right] });
+    section = [];
+  };
+  if (singleColumn) return entries.map((entry) => ({ key: entry.key, columns: [[entry]] }));
+  for (const entry of entries) {
+    if (isHomeWide(layout, entry.key, entry.wide)) {
+      flush();
+      rows.push({ key: entry.key, columns: [[entry]] });
+    } else section.push(entry);
+  }
+  flush();
+  return rows;
+}
+
 /** Kladde's own boxes in their default order, for the settings page */
 export const BUILTIN_HOME_BOXES: { key: string; label: I18nKey; feature?: 'cockpit' | 'habits' | 'heatmap' | 'minigame' | 'para' }[] = [
+  { key: 'quick-links', label: 'quickLinks.title' },
   { key: 'tasks', label: 'home.tasksTitle' },
   { key: 'mrs', label: 'home.mr.title', feature: 'cockpit' },
   { key: 'week', label: 'home.weekTitle' },

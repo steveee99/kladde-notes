@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from 'react';
+import { createContext, useContext, useSyncExternalStore } from 'react';
 
 /**
  * Where the app lives: `/` normally, a sub path such as `/kladde-notes/` for the GitHub Pages demo.
@@ -38,25 +38,31 @@ export function navigate(to: string, replace = false): void {
   });
 }
 
+export const PaneRouteContext = createContext<{ path: string; search: string } | null>(null);
+
 export function usePath(): string {
-  return useSyncExternalStore(
+  const route = useContext(PaneRouteContext);
+  const path = useSyncExternalStore(
     (l) => {
       listeners.add(l);
       return () => listeners.delete(l);
     },
     currentPath
   );
+  return route?.path ?? path;
 }
 
 /** The current query string (`?…`), updated on `navigate` and `popstate` */
 export function useSearch(): string {
-  return useSyncExternalStore(
+  const route = useContext(PaneRouteContext);
+  const search = useSyncExternalStore(
     (l) => {
       listeners.add(l);
       return () => listeners.delete(l);
     },
     () => location.search
   );
+  return route?.search ?? search;
 }
 
 export function match(path: string, pattern: string): Record<string, string> | null {

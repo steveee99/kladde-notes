@@ -746,7 +746,9 @@ test('navigation buttons follow filters, work in note blocks and TV mode, and me
 
   await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(dashPath);
+  await page.locator('[data-filter-option="web"]').click();
   await nav.getByRole('link', { name: 'Read release handbook' }).click({ modifiers: ['Control'] });
   await expect(page.locator('[data-pane="side"]').locator('textarea.note-title')).toHaveValue(noteTitle);
+  await expect(nav.getByRole('link', { name: 'Merge requests · web' })).toBeVisible();
   await expect(page).toHaveURL(new RegExp(`${dashPath}$`));
 });

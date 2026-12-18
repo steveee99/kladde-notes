@@ -703,6 +703,13 @@ export const MIGRATIONS: Migration[] = [
       db.exec('ALTER TABLE users ADD COLUMN online_mode TEXT');
     },
   },
+  {
+    version: 38,
+    description: 'Encrypted group quick links and their revision',
+    up: (db) => {
+      db.exec('ALTER TABLE users ADD COLUMN group_quick_links BLOB; ALTER TABLE users ADD COLUMN group_quick_links_version INTEGER NOT NULL DEFAULT 0');
+    },
+  },
 ];
 
 /** The schema version this build migrates to */

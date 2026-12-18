@@ -4,7 +4,13 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: Add personal and group quick links to the home screen and control which shortcuts and sources appear across devices.
+- New: Set any home screen box to full width in Settings → Home screen.
 - New: Cockpit dashboards and note blocks can display navigation buttons that follow live variables and quick filters. Style and arrange links to notes, saved searches, app views, and external services.
+
+### Plugin API
+
+- 1.8.0 (additions only): `quickLinks` on `defineClientPlugin` contributes home screen shortcuts, and `PluginHomeWidget.wide` suggests a full-width box.
 
 ## [2.43.0] – 2026-12-16
 
