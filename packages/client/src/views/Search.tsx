@@ -7,15 +7,29 @@ import { LoadBar } from './LoadBar';
 import { useVault, vault } from '../data/vault';
 import type { CatalogNote } from '../data/db';
 import { tl, useLang } from '../lib/i18n';
-import { navigate } from '../lib/router';
+import { navigate, useSearch } from '../lib/router';
+import { openSavedSearch } from '../lib/savedSearch';
 import { NoteCollection, ViewSwitch } from './NoteList';
 import { AttachmentHitList, useAttachmentSearch } from './AttachmentHits';
 import { PageBody } from './PageHeader';
 
 export function SearchView() {
+  const search = useSearch();
+  useVault();
+  const id = new URLSearchParams(search).get('saved');
+  const saved = id ? vault.savedSearches().find((entry) => entry.id === id || entry.name === id) : undefined;
+  const taskView = saved?.kind === 'tasks' ? saved : undefined;
+  useEffect(() => {
+    if (taskView) openSavedSearch(taskView);
+  }, [taskView]);
+  const query = saved?.kind === 'notes' ? saved.q : '';
+  return <NoteSearch key={`${search}:${query}`} initialQuery={query} />;
+}
+
+function NoteSearch({ initialQuery }: { initialQuery: string }) {
   const version = useVault();
   const lang = useLang();
-  const [q, setQ] = useState('');
+  const [q, setQ] = useState(initialQuery);
   const [serverHits, setServerHits] = useState<{ q: string; ids: string[] } | null>(null);
   const [serverLoading, setServerLoading] = useState(false);
   const [buildingProgress, setBuildingProgress] = useState<number | null>(null);

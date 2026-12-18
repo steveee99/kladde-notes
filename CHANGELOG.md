@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+- New: Cockpit dashboards and note blocks can display navigation buttons that follow live variables and quick filters. Style and arrange links to notes, saved searches, app views, and external services.
+
 ## [2.43.0] – 2026-12-16
 
 - Changed: In online mode (`KLADDE_MODE=online`), note lists, tags, calendar planner, daily task carry-over, home project cards, weekly review, web-clip/recipe duplicate checks, memory overview, saved search counts, custom note-type property renames, and note search fields now work over all notes (including unloaded catalog entries), and renaming or merging tags runs as a server operation across all matching notes.

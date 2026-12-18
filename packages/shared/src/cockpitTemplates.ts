@@ -1,4 +1,4 @@
-import { defaultDashboard, normalizeDashboard, type CockpitDashboard, type CockpitParamValue, type CockpitProvider, type Localized } from './cockpit.js';
+import { cockpitNavTarget, defaultDashboard, normalizeDashboard, type CockpitDashboard, type CockpitParamValue, type CockpitProvider, type Localized } from './cockpit.js';
 
 /*
  * The gallery of dashboard templates: each asks for a few values (a repository, a GitLab group, a Jira project),
@@ -16,7 +16,7 @@ export interface DashboardTemplateParam {
   placeholder?: string;
   required?: boolean;
   /** How it is checked: a GitLab path, a Jira project key, a comma-separated list of refs or paths, or free text */
-  kind: 'path' | 'jiraKey' | 'list' | 'text';
+  kind: 'path' | 'jiraKey' | 'list' | 'text' | 'url';
 }
 
 export interface DashboardTemplate {
@@ -43,6 +43,11 @@ function trimSlashes(s: string): string {
 const PATH_RE = /^[A-Za-z0-9_.][A-Za-z0-9_./-]{0,250}$/;
 const JIRA_KEY_RE = /^[A-Z][A-Z0-9_]{1,19}$/;
 const REF_RE = /^[A-Za-z0-9_][A-Za-z0-9_./+-]{0,199}$/;
+
+const serviceBase = (value: string): string => {
+  const target = cockpitNavTarget(value.trim());
+  return target?.kind === 'external' && !/[?#]/.test(target.value) ? target.value.replace(/\/$/, '') : '';
+};
 
 const splitList = (v: string) =>
   v
@@ -75,7 +80,7 @@ export function templateProblems(t: DashboardTemplate, values: Record<string, st
           ? JIRA_KEY_RE.test(v)
           : p.kind === 'list'
             ? splitList(v).length <= 10 && splitList(v).every((x) => REF_RE.test(x) && !x.includes('..'))
-            : true;
+            : p.kind === 'url' ? serviceBase(v) !== '' : true;
     if (!ok) out[p.var] = 'invalid';
   }
   return out;
@@ -406,9 +411,10 @@ export function reviewDashboard(group: string, lang: 'de' | 'en' = 'de'): Cockpi
 // ------------------------------------------------------------------ Jira
 
 /** A Jira project: throughput, release progress, what is due, open bugs, load per assignee; with repositories the tickets' merge requests */
-export function jiraDashboard(projectKey: string, lang: 'de' | 'en' = 'de', extra: { repos?: string } = {}): CockpitDashboard {
+export function jiraDashboard(projectKey: string, lang: 'de' | 'en' = 'de', extra: { repos?: string; jiraUrl?: string } = {}): CockpitDashboard {
   const de = lang === 'de';
   const key = projectKey.trim().toUpperCase();
+  const base = serviceBase(extra.jiraUrl ?? '');
   const repos = splitList(extra.repos ?? '').map(trimSlashes);
   const pq = 'project = {{var:project}}';
   const jira = (jql: string) => ({ kind: 'jira.issues', params: { jql } });
@@ -418,6 +424,14 @@ export function jiraDashboard(projectKey: string, lang: 'de' | 'en' = 'de', extr
     columns: 3,
     vars: { project: key, ...(repos.length ? { repos: repos.join(', ') } : {}) },
     widgets: [
+      ...(base ? [{
+        kind: 'nav',
+        title: de ? 'Jira öffnen' : 'Open Jira',
+        buttons: [
+          { label: '{{var:project}}', destination: `${base}/browse/{{var:project}}`, icon: 'jira', style: 'filled', hideWhenEmpty: true },
+          { label: de ? 'Offene Tickets' : 'Open issues', destination: `${base}/issues/?jql=project%20%3D%20{{var:project}}%20AND%20statusCategory%20!%3D%20Done`, icon: 'link' },
+        ],
+      }] : []),
       { kind: 'heading', title: de ? 'Überblick' : 'Overview', ...(key ? { subtitle: key } : {}) },
       {
         title: de ? 'Erledigt pro Woche' : 'Done per week',
@@ -561,9 +575,10 @@ export const DASHBOARD_TEMPLATES: DashboardTemplate[] = [
     providers: ['jira'],
     params: [
       { var: 'project', label: L('Jira-Projekt', 'Jira project'), placeholder: 'PAY', required: true, kind: 'jiraKey', hint: L('Der Projektschlüssel, z. B. PAY', 'The project key, e.g. PAY') },
+      { var: 'jiraUrl', label: L('Jira-Basis-URL (optional)', 'Jira base URL (optional)'), placeholder: 'https://jira.example.com', kind: 'url', hint: L('Erstellt Navigationsbuttons zum Projekt und seinen offenen Tickets', 'Adds navigation buttons for the project and its open issues') },
       { var: 'repos', label: L('GitLab-Repositories (optional)', 'GitLab repositories (optional)'), placeholder: 'gruppe/api, gruppe/web', kind: 'list', hint: L('Für Tickets mit ihren Merge Requests', 'For issues with their merge requests') },
     ],
-    build: (v, lang) => jiraDashboard(v.project ?? '', lang, { repos: v.repos }),
+    build: (v, lang) => jiraDashboard(v.project ?? '', lang, { repos: v.repos, jiraUrl: v.jiraUrl }),
   },
 ];
 

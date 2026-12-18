@@ -10,7 +10,7 @@ import { vault } from '../data/vault';
 import { navigate } from '../lib/router';
 import { tl, useLang } from '../lib/i18n';
 import { SlidersHorizontal } from '../lib/icons';
-import { WidgetCard } from './CockpitWidget';
+import { LayoutCard, WidgetCard } from './CockpitWidget';
 import { WidgetEditor } from './CockpitWidgetEditor';
 
 /** The note's variables (resolved) and properties, as the widget's parameters read them */
@@ -32,6 +32,7 @@ export function CockpitBlock({ src, doc, scope, onConfigure }: { src: string; do
       <SlidersHorizontal size={15} />
     </button>
   );
+  if (isLayoutWidget(widget)) return <LayoutCard widget={widget} vars={vars} actions={configure} />;
   return <WidgetCard widget={widget} vars={vars} embedded actions={configure} onConnect={() => navigate('/cockpit')} />;
 }
 
@@ -40,5 +41,5 @@ export function CockpitBlockEditor({ src, doc, scope, onSave, onClose }: { src: 
   const lang = useLang();
   const vars = useNoteVars(doc, scope);
   const widget = useMemo(() => (src === null ? null : parseCockpitBlock(src) ?? blankWidget('gitlab.mrs', lang)), [src, lang]);
-  return <WidgetEditor widget={widget} vars={vars} onSave={(w) => !isLayoutWidget(w) && onSave(cockpitBlockMarkdown(w))} onClose={onClose} />;
+  return <WidgetEditor widget={widget} vars={vars} onSave={(w) => onSave(cockpitBlockMarkdown(w))} onClose={onClose} />;
 }

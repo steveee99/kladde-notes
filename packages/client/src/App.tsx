@@ -3,7 +3,7 @@ import { createRoot } from 'react-dom/client';
 import { AccountExportView } from './views/AccountExport';
 import { applyAccentOf } from './lib/accent';
 import { openNoteLink } from './lib/panes';
-import { SplitNoteView } from './views/SplitView';
+import { CockpitSplitView, SplitNoteView } from './views/SplitView';
 import { INBOX_FOLDER, isHiddenPath, Me, projectTitleOfMeta, runQuery, splitPath, ZETTEL_ID_PATTERN, type AutoLinkCandidate } from '@kladde/shared';
 import { api, ApiError, uploadFile } from './lib/api';
 import { match, navigate, usePath } from './lib/router';
@@ -386,7 +386,7 @@ export function App() {
   else if (monthDate) page = <PeriodicEmptyView key={`m${monthDate.date}`} kind="month" date={monthDate.date} />;
   else if (path === '/calendar') page = <CalendarView />;
   else if (path === '/habits') page = <HabitsView />;
-  else if (path === '/cockpit' || path.startsWith('/cockpit/')) page = <CockpitView id={match(path, '/cockpit/:id')?.id} />;
+  else if (path === '/cockpit' || path.startsWith('/cockpit/')) page = <CockpitSplitView><CockpitView id={match(path, '/cockpit/:id')?.id} /></CockpitSplitView>;
   // A Jira ticket opened by a click: a note that is never saved
   else if (match(path, '/jira/:key') && /^[A-Z][A-Z0-9_]*-\d+$/.test(decodeURIComponent(match(path, '/jira/:key')!.key)))
     page = <JiraTicketPage key={path} ticketKey={decodeURIComponent(match(path, '/jira/:key')!.key)} />;
