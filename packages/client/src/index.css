@@ -395,6 +395,9 @@ html[data-pinch-zoom='off'] {
 html.keyboard-open {
   height: var(--kb-vh, 100%) !important;
 }
+html.keyboard-open .bottom-bar {
+  display: none;
+}
 /* Fallback if iOS still keeps the short layout (lib/viewport.ts): the strip below it shows the canvas, so it takes the bottom bar's color */
 html.short-viewport {
   background: rgb(var(--surface-container-low));
@@ -2845,6 +2848,10 @@ span.cm-checkbox {
     width: 28px;
     height: 34px;
   }
+}
+/* Right above the on-screen keyboard: no room to give away */
+html.keyboard-open[data-theme='werkbank'] .note-toolbar {
+  @apply bottom-1 mb-1;
 }
 /*
  * Headings: note titles, the editor's h1–h3 and page titles are set in Inter (optical sizes) at a heavier weight

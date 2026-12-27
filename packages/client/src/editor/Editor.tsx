@@ -343,6 +343,11 @@ export function Editor({ docKey, value, readOnly = false, stamp = 0, onChange, o
           markdown({ base: markdownLanguage, codeLanguages: languages, extensions: [statusTaskList], addKeymap: false }),
           proseTheme,
           EditorView.lineWrapping,
+          // Phones: the formatting bar floats over the end of the note (NoteView), the caret stays above it
+          EditorView.scrollMargins.of(() => {
+            const bar = document.querySelector<HTMLElement>('.note-toolbar')?.offsetHeight;
+            return bar ? { bottom: bar + 24 } : null;
+          }),
           noteIdFacet.of(docKey),
           previewConf.current.of(previewExtensions(sourceRef.current)),
           lockConf.current.of(readOnlyExtensions(lockedRef.current)),
