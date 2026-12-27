@@ -121,7 +121,9 @@ export function fitKeyboardViewport() {
     frame = 0;
     const editing = !!document.activeElement?.matches('input, textarea, select, [contenteditable="true"]');
     const covered = editing && window.innerHeight - vv.height > 100;
-    full = { width: window.innerWidth, height: window.innerWidth === full.width ? Math.max(full.height, window.innerHeight) : window.innerHeight };
+    // Turned while typing: the new full height is not known yet, the old width comes close
+    const known = window.innerWidth === full.width ? full.height : wasOpen ? full.width : 0;
+    full = { width: window.innerWidth, height: Math.max(known, window.innerHeight) };
     const open = covered || (editing && isCoarsePointer() && full.height - window.innerHeight > 100);
     root.classList.toggle('keyboard-open', open);
     if (covered) {

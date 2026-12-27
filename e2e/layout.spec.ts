@@ -70,6 +70,18 @@ for (const platform of ['Android', 'iOS']) {
     await page.keyboard.type('two');
     await expectInView();
 
+    if (platform === 'Android') {
+      // Turning the device keeps the keyboard open
+      const turned = { width: height, height: width - 180 };
+      await page.setViewportSize(turned);
+      await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(turned.width);
+      await page.waitForTimeout(200);
+      await expect(page.locator('html')).toHaveClass(/keyboard-open/);
+      await page.setViewportSize({ width, height: visible });
+      await page.waitForTimeout(200);
+      await expect(nav).toBeHidden();
+    }
+
     await setHeight(height);
     await expect(nav).toBeVisible();
   });
