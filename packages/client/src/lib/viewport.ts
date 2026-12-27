@@ -89,7 +89,8 @@ export function pinViewport() {
  * header bar, could no longer be reached. While the keyboard is open the app is made exactly as tall as
  * the visible area (`html.keyboard-open`, `--kb-vh`) and the window stays at the top, so every
  * scroll happens inside the app's own scroll areas. Android resizes the layout itself
- * (interactive-widget=resizes-content), so the gap stays below the threshold there.
+ * (interactive-widget=resizes-content), so there the class comes from the lost layout height and only
+ * hides the bottom navigation (index.css).
  */
 export function fitKeyboardViewport() {
   const vv = window.visualViewport;
@@ -97,12 +98,17 @@ export function fitKeyboardViewport() {
   const root = document.documentElement;
   let frame = 0;
   let wasOpen = false;
+  /** Tallest layout seen at this width: what the keyboard takes away on Android is measured against it */
+  let full = { width: window.innerWidth, height: window.innerHeight, guessed: false };
   /** Once the app has shrunk, the caret may sit below the visible area: scroll its container */
   const revealCaret = () => {
     const sel = document.getSelection();
     const el = document.activeElement as HTMLElement | null;
     if (!sel?.rangeCount || !el) return;
-    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    const range = sel.getRangeAt(0);
+    let rect = range.getBoundingClientRect();
+    // On an empty line the range has no box: take the line's
+    if (!rect.height && range.startContainer instanceof Element && range.startContainer.matches('.cm-line')) rect = range.startContainer.getBoundingClientRect();
     if (!rect.height) return;
     const overflow = rect.bottom - (vv.height - 72);
     const underTop = rect.top - 72;
@@ -114,15 +120,20 @@ export function fitKeyboardViewport() {
   const update = () => {
     frame = 0;
     const editing = !!document.activeElement?.matches('input, textarea, select, [contenteditable="true"]');
-    const open = editing && window.innerHeight - vv.height > 100;
+    const covered = editing && window.innerHeight - vv.height > 100;
+    // Turned while typing: the new full height is not known yet, the old width comes close until the field is left
+    if (window.innerWidth !== full.width) full = { width: window.innerWidth, height: wasOpen ? full.width : 0, guessed: wasOpen };
+    else if (full.guessed && !editing) full = { ...full, height: 0, guessed: false };
+    full.height = Math.max(full.height, window.innerHeight);
+    const open = covered || (editing && isCoarsePointer() && full.height - window.innerHeight > 100);
     root.classList.toggle('keyboard-open', open);
-    if (open) {
+    if (covered) {
       root.style.setProperty('--kb-vh', `${Math.round(vv.height)}px`);
       if (window.scrollY !== 0 || vv.offsetTop !== 0) window.scrollTo(0, 0);
-      if (!wasOpen) requestAnimationFrame(revealCaret);
     } else {
       root.style.removeProperty('--kb-vh');
     }
+    if (open && !wasOpen) requestAnimationFrame(revealCaret);
     wasOpen = open;
   };
   const schedule = () => {

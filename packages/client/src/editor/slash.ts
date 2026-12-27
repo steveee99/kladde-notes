@@ -17,7 +17,7 @@ interface SlashCommand {
   keywords: string;
   /** Markdown to insert; `|` is the cursor (or the selected range `|…|`). A function is evaluated at insert time */
   template?: string | (() => string);
-  /** Cursor range inside the template instead of `|` marks (tables keep their pipes) */
+  /** Cursor range inside the template instead of `|` marks (diagrams keep their pipes) */
   select?: [number, number];
   /** Block templates start on their own line */
   block?: boolean;
@@ -33,17 +33,25 @@ interface SlashCommand {
 export type FileInserter = (view: EditorView, files: File[], pos: number) => void;
 
 function commands(insertFiles: FileInserter, lang: Lang): SlashCommand[] {
-  const tableTpl = tl(lang, 'editor.slash.tableTemplate');
-  const firstPipeEnd = tableTpl.indexOf('|', 2);
   return [
     { label: tl(lang, 'editor.slash.h1'), detail: '#', keywords: 'h1 heading titel ueberschrift', template: '# |', block: true },
     { label: tl(lang, 'editor.slash.h2'), detail: '##', keywords: 'h2 heading ueberschrift', template: '## |', block: true },
     { label: tl(lang, 'editor.slash.h3'), detail: '###', keywords: 'h3 heading ueberschrift', template: '### |', block: true },
+    // Before the table of contents: /table picks the table
+    {
+      label: tl(lang, 'editor.slash.table'),
+      detail: '3 × 2',
+      keywords: 'table grid tabelle',
+      run: (view, from, to) => {
+        view.dispatch({ changes: { from, to, insert: '' } });
+        // The cursor goes below an empty line: next to the table it would keep the source open, and text there would become a row
+        insertBlock(view, from, `${tl(lang, 'editor.slash.tableTemplate')}\n`);
+      },
+    },
     { label: tl(lang, 'editor.slash.toc'), detail: '##TOC##', keywords: 'toc inhaltsverzeichnis table of contents outline gliederung', template: '##TOC##\n|', block: true },
     { label: tl(lang, 'editor.slash.list'), detail: '-', keywords: 'aufzählung bullet list ul punkte', template: '- |', block: true },
     { label: tl(lang, 'editor.slash.orderedList'), detail: '1.', keywords: 'numbered ordered ol zahlen nummerierte liste', template: '1. |', block: true },
     { label: tl(lang, 'editor.slash.task'), detail: '- [ ]', keywords: 'todo task checkbox checkliste aufgabe', template: '- [ ] |', block: true },
-    { label: tl(lang, 'editor.slash.table'), detail: '3 × 2', keywords: 'table grid tabelle', template: tableTpl, select: [2, Math.max(2, firstPipeEnd - 1)], block: true },
     { label: tl(lang, 'editor.slash.quote'), detail: '>', keywords: 'quote blockquote zitat', template: '> |', block: true },
     { label: tl(lang, 'editor.slash.callout'), detail: '> [!note]', keywords: 'callout hinweis note info box admonition', template: `> [!note] |${tl(lang, 'callout.note')}|\n> `, block: true, callout: true },
     { label: tl(lang, 'editor.slash.calloutTip'), detail: '> [!tip]', keywords: 'callout tipp tip hint', template: `> [!tip] |${tl(lang, 'callout.tip')}|\n> `, block: true, callout: true },

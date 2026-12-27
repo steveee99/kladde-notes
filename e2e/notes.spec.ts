@@ -24,3 +24,17 @@ test('creates and edits a note, and renaming it rewrites the links to it', async
   await editor(page).getByText(renamed).click();
   await expect.poll(() => noteIdOf(page)).toBe(targetId);
 });
+
+test('/table inserts a rendered table and leaves the cursor below it', async ({ page }) => {
+  const id = await createNote(page, `Table ${uid()}`, 'Intro');
+  await page.keyboard.press('Enter');
+  await page.keyboard.type('/table');
+  await expect(page.locator('.cm-tooltip-autocomplete li').first()).toContainText('3 × 2');
+  // CodeMirror ignores Enter for a moment after the menu opened (interactionDelay)
+  await page.waitForTimeout(150);
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.wz-table-editable')).toBeVisible();
+  await page.keyboard.type('Below');
+  await expect(page.locator('.wz-table-editable')).toBeVisible();
+  await expectOnServer(page.request, id, /Intro\n\| Column 1 [^]*\|\n\nBelow/);
+});

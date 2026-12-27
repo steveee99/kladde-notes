@@ -36,7 +36,7 @@ export function insertBlock(view: EditorView, pos: number, block: string) {
   const before = doc.sliceString(line.from, at).trim() ? '\n' : '';
   const after = doc.sliceString(at, line.to).trim() ? '\n' : '';
   const insert = `${before}${block}\n${after}`;
-  view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length - after.length }, userEvent: 'input' });
+  view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length - after.length }, userEvent: 'input', scrollIntoView: true });
   view.focus();
 }
 
