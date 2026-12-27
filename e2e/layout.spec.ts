@@ -77,6 +77,16 @@ for (const platform of ['Android', 'iOS']) {
       await expect.poll(() => page.evaluate(() => window.innerWidth)).toBe(turned.width);
       await page.waitForTimeout(200);
       await expect(page.locator('html')).toHaveClass(/keyboard-open/);
+      // Keyboard closed, field left: the real height (browser bars take their part) replaces the estimate
+      await page.setViewportSize({ width: height, height: width - 110 });
+      await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+      await expect(page.locator('html')).not.toHaveClass(/keyboard-open/);
+      await page.waitForTimeout(200);
+      await editor(page).focus();
+      await page.waitForTimeout(200);
+      await expect(page.locator('html')).not.toHaveClass(/keyboard-open/);
+      await page.setViewportSize({ width: height, height: width - 260 });
+      await expect(page.locator('html')).toHaveClass(/keyboard-open/);
       await page.setViewportSize({ width, height: visible });
       await page.waitForTimeout(200);
       await expect(nav).toBeHidden();

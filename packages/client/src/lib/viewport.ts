@@ -99,7 +99,7 @@ export function fitKeyboardViewport() {
   let frame = 0;
   let wasOpen = false;
   /** Tallest layout seen at this width: what the keyboard takes away on Android is measured against it */
-  let full = { width: window.innerWidth, height: window.innerHeight };
+  let full = { width: window.innerWidth, height: window.innerHeight, guessed: false };
   /** Once the app has shrunk, the caret may sit below the visible area: scroll its container */
   const revealCaret = () => {
     const sel = document.getSelection();
@@ -121,9 +121,10 @@ export function fitKeyboardViewport() {
     frame = 0;
     const editing = !!document.activeElement?.matches('input, textarea, select, [contenteditable="true"]');
     const covered = editing && window.innerHeight - vv.height > 100;
-    // Turned while typing: the new full height is not known yet, the old width comes close
-    const known = window.innerWidth === full.width ? full.height : wasOpen ? full.width : 0;
-    full = { width: window.innerWidth, height: Math.max(known, window.innerHeight) };
+    // Turned while typing: the new full height is not known yet, the old width comes close until the field is left
+    if (window.innerWidth !== full.width) full = { width: window.innerWidth, height: wasOpen ? full.width : 0, guessed: wasOpen };
+    else if (full.guessed && !editing) full = { ...full, height: 0, guessed: false };
+    full.height = Math.max(full.height, window.innerHeight);
     const open = covered || (editing && isCoarsePointer() && full.height - window.innerHeight > 100);
     root.classList.toggle('keyboard-open', open);
     if (covered) {
