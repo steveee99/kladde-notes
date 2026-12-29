@@ -4,6 +4,8 @@ All user-visible changes to Kladde.
 
 ## [Unreleased]
 
+## [2.45.0] – 2026-12-29
+
 - Fixed: While the on-screen keyboard is open, the bottom navigation is hidden, the formatting bar sits right above the keyboard and the line you type in stays above the bar.
 - Fixed: `/table` offers the table first instead of the table of contents, and the new table shows as a table right away, with the cursor below it.
 
